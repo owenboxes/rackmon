@@ -372,6 +372,7 @@ async function modelSettingsFixture(t:TestContext, layoutStore?:'app-data'|'proj
  return{root,runtime,ptyArgs,chatArgs,url,headers,post,get,change,launch};
 }
 
+const codexTitleArgs=['-c','tui.terminal_title=["session-id","run-state"]'];
 function withoutClaudeStatusLineSettings(args:string[]){
  const index=args.indexOf('--settings');
  if(index===-1)return args;
@@ -399,7 +400,7 @@ test('model settings append default PTY arguments and changes apply only to the 
  const [claudeArgs,...otherArgs]=ptyArgs;
  assert.deepEqual([withoutClaudeStatusLineSettings(claudeArgs),...otherArgs],[
   ['existing-arg','--session-id',runtime.snapshot().desks[0].claudeSessionId,'--model','claude-opus-5-5','--effort','medium'],
-  ['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium'],
+  ['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',...codexTitleArgs],
   ['existing-arg','--model','gemini-4-neon-medium','--effort','medium']
  ]);
  for(const terminal of [claude,codex,agy]){
@@ -415,10 +416,10 @@ test('model settings append default PTY arguments and changes apply only to the 
  assert.ok(updated.next.codex.fallbackReason);
  assert.deepEqual(JSON.parse(await readFile(join(root,'model-settings.json'),'utf8')),updated.policy);
  const next=await launch('codex',3);
- assert.deepEqual(ptyArgs[3],['existing-arg','-m','gpt-x']);
+ assert.deepEqual(ptyArgs[3],['existing-arg','-m','gpt-x',...codexTitleArgs]);
  assert.deepEqual(next.launchSettings?.source,{model:'user',effort:'user'});
  assert.equal(next.launchSettings?.modelArg,'gpt-x');
- assert.deepEqual(ptyArgs[1],['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium']);
+ assert.deepEqual(ptyArgs[1],['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',...codexTitleArgs]);
  assert.deepEqual(runtime.snapshot().terminals.find(terminal=>terminal.id===codex.id)?.launchSettings,codex.launchSettings);
 });
 
@@ -485,7 +486,7 @@ test('model settings enforce write request guards and keep policy paths private'
   assert.ok(!response.includes('model-settings.json'));
  }
  assert.deepEqual((await launch('codex',0)).launchSettings?.source,{model:'app',effort:'app'});
- assert.deepEqual(ptyArgs[0],['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium']);
+ assert.deepEqual(ptyArgs[0],['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',...codexTitleArgs]);
 });
 
 test('model settings stay disabled without a layout and preserve the original CLI arguments',async t=>{
@@ -812,7 +813,7 @@ test('exact model catalog and saved selections reach the next launch',async t=>{
  ]);
  for(const [deskId,agent,provider,model,args,effortArg] of [
   [0,'claude','claude-code','claude-opus-5-5',['--model','claude-opus-5-5','--effort','high'],'high'],
-  [1,'codex','codex','gpt-6.2-sol',['-m','gpt-6.2-sol','-c','model_reasoning_effort=high'],'high'],
+  [1,'codex','codex','gpt-6.2-sol',['-m','gpt-6.2-sol','-c','model_reasoning_effort=high',...codexTitleArgs],'high'],
   [2,'antigravity','antigravity','gemini-4-neon-high',['--model','gemini-4-neon-high','--effort','high'],'high'],
  ] as const){
   const response=await change({kind:'agent',agent,model,effort:'high'});

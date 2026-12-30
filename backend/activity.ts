@@ -1,10 +1,11 @@
 import {randomBytes,createHmac,timingSafeEqual} from 'node:crypto';
+import {isConversationUUID} from '../shared/conversations.js';
 type LimitWindow={usedPercent:number;resetsAt:number};
 export type ClaudeLimitsEvent={type:'claude-limits';sessionId:string;fiveHour:LimitWindow|null;weekly:LimitWindow|null};
 export type AgyQuotaWindow={remaining:number;resetsAt:number};
 const agyQuotaKeys=['gemini5h','geminiWeekly','thirdParty5h','thirdPartyWeekly'] as const;
 type AgyQuota=Record<typeof agyQuotaKeys[number],AgyQuotaWindow|null>;
-type AgyStateEvent={type:'agy-state';state:'busy'|'idle'|'unknown';quota?:AgyQuota};
+type AgyStateEvent={type:'agy-state';state:'busy'|'idle'|'unknown';conversationId?:string;quota?:AgyQuota};
 export type ActivityEvent={type:'UserPromptSubmit'|'Stop'}|{type:'agent-turn-complete';threadId:string;turnId:string}|AgyStateEvent|ClaudeLimitsEvent;
 
 function validAgyWindow(value:unknown){
@@ -17,6 +18,7 @@ function validAgyWindow(value:unknown){
 }
 
 function validAgyState(event:AgyStateEvent){
+ if(Object.hasOwn(event,'conversationId')&&!isConversationUUID(event.conversationId))return false;
  if(!['busy','idle','unknown'].includes(event.state))return false;
  if(!Object.hasOwn(event,'quota'))return true;
  const quota=event.quota;

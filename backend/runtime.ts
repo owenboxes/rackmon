@@ -25,6 +25,7 @@ import {Onboarding,type AuthSpawn} from './onboarding.js';
 import {TokenTotals} from './token-totals.js';
 import {errorClass,type ErrorLog} from './crash-log.js';
 import {ClaudeTokenRecords,CodexTokenRecords,claudeTokenRoot,codexTokenRoot,isSessionRecordId} from './pty-token-records.js';
+import {CodexTitle,codexSession} from './codex-title.js';
 
 export interface PtyHandle {write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
 export interface Provider {id:ProviderId;name:string;file:string|null;args:string[]}
@@ -68,7 +69,28 @@ function agyUsageWindow(window:AgyQuotaWindow|null,now:number){
   const expires=window.remaining===1&&window.resetsAt===0?now+600000:window.resetsAt*1000;
   return {usedPercent:Math.round(10000-window.remaining*10000)/100,resetsAt:new Date(expires).toISOString()};
 }
-interface Entry {info:ManagedTerminal;pty:PtyHandle;output:string;events:EventEmitter;claudeSessionId?:string;codexTokenRoot?:string;deskChat?:HeaderChat|CodexDeskTurn|AgyDeskTurn;stoppingPty?:boolean;personalSessionId?:string;conversationId?:string;persistPersonal?:boolean;touchNeeded?:boolean}
+// AGY took 212–406 ms from Enter to busy on an idle PC, before HTTP delivery. Allow for load and transport.
+const queuedTurnWaitMs=3000;
+class TerminalSession {
+ identity?:string;
+ completed=false;
+ draft=false;
+ queued=0;
+ revision=0;
+ idleTimer?:NodeJS.Timeout;
+ constructor(public expected?:string){}
+ cancelWait(){clearTimeout(this.idleTimer);this.idleTimer=undefined;}
+ input(data:string){
+  // Only consume complete terminal replies. Never keep the user's text.
+  const text=data.replace(/\x1b(?:\[(?:[IO]|\??\d+;\d+R|[?>][\d;]+c|0n|\?\d+u)|\](?:10|11|12);rgb:[\da-fA-F/]+(?:\x07|\x1b\\))/g,'');
+  if(!text)return false;
+  this.revision++;
+  this.queued+=text.match(/\r/g)?.length??0;
+  this.draft=!/\r\n?$/.test(text);
+  return true;
+ }
+}
+interface Entry {session?:TerminalSession;info:ManagedTerminal;pty:PtyHandle;output:string;events:EventEmitter;claudeSessionId?:string;codexTokenRoot?:string;deskChat?:HeaderChat|CodexDeskTurn|AgyDeskTurn;stoppingPty?:boolean;personalSessionId?:string;conversationId?:string;persistPersonal?:boolean;touchNeeded?:boolean}
 export class ConversationTargetError extends Error {
   constructor(public readonly code:'TARGET_CHANGED'|'SESSION_RUNNING'){
     super(code==='TARGET_CHANGED'?'대화 대상이 바뀌었어요. 대화 목록을 다시 확인해 주세요.':'이 대화가 다른 곳에서 실행 중이에요.');this.name='ConversationTargetError';
@@ -235,7 +257,10 @@ export class RuntimeManager {
       if((event.type==='Stop'||event.type==='UserPromptSubmit')&&entry.info.provider!=='claude-code')return;
       if(event.type==='agy-state'&&entry.info.provider!=='antigravity')return;
       const state=event.type==='agy-state'?event.state:event.type==='UserPromptSubmit'?'busy':'idle';
-      if(event.type==='agy-state'&&entry.info.activity===state)return;
+      if(event.type==='agy-state'){
+        if(entry.info.statusSupported)this.sessionState(entry,event.conversationId?.toLowerCase(),event.state);
+        return;
+      }
       entry.info.activity=state;entry.info.activityAt=new Date().toISOString();
       if(event.type==='Stop'&&this.pendingModels.delete(id)){
         const policy=this.currentPolicy();
@@ -499,7 +524,8 @@ export class RuntimeManager {
     if(this.closed||info.state!=='running'||!info.launchSettings)return;
     const agent=info.provider==='claude-code'?'claude':info.provider;
     const next=resolveModelSettings({agent,policy});
-    if(next.modelArg===info.launchSettings.modelArg){this.pendingModels.delete(info.id);return;}
+    if(next.modelArg===info.launchSettings.modelArg){entry.session?.cancelWait();this.pendingModels.delete(info.id);return;}
+    if(entry.session){void this.switchSession(entry,entry.session);return;}
     const trusted=agent==='claude'&&entry.claudeSessionId&&info.approvalSupported;
     if(trusted&&info.activity==='idle'){this.resumeTerminal(entry);return;}
     const message=trusted&&info.activity==='busy'?'모델 변경 대기 중이에요. 응답이 끝난 뒤 같은 세션으로 다시 열어요.':
@@ -509,6 +535,83 @@ export class RuntimeManager {
     if(trusted&&info.activity==='busy')this.pendingModels.add(info.id);
   }
   private pendingModels=new Set<string>();
+  private waitForQueuedTurn(entry:Entry,session:TerminalSession){
+    session.cancelWait();
+    if(!session.queued||session.draft||entry.info.activity!=='idle'||!this.pendingModels.has(entry.info.id))return;
+    // A slash command, empty line or paste can submit Enter without starting a turn.
+    session.idleTimer=setTimeout(()=>{
+      session.idleTimer=undefined;
+      if(this.closed||entry.info.state!=='running'||!this.pendingModels.has(entry.info.id))return;
+      session.queued=0;
+      const policy=this.currentPolicy();if(policy)this.terminalModel(entry,policy);
+    },queuedTurnWaitMs);
+    session.idleTimer.unref?.();
+  }
+  private sessionState(entry:Entry,identity:string|undefined,state:'idle'|'busy'|'unknown'){
+    const {session,info}=entry;
+    if(!session||this.closed||entry.stoppingPty||info.state!=='running')return;
+    if(session.identity===identity&&info.activity===state)return;
+    session.cancelWait();
+    session.revision++;
+    if(session.identity!==identity){
+      // /new changes the identity without starting a model turn.
+      if(session.identity&&identity&&state==='idle'&&session.queued)session.queued--;
+      session.identity=identity;session.completed=false;
+      if(identity&&session.expected){
+        session.completed=session.expected.startsWith(identity);
+        if(!session.completed)this.terminalNote(entry,'다시 연 세션 번호가 달라요. 대화를 확인해 주세요.');
+        session.expected=undefined;
+      }
+    }else if(identity&&state==='idle'&&info.activity==='busy')session.completed=true;
+    if(state==='busy'&&info.activity!=='busy'&&session.queued)session.queued--;
+    info.activity=state;info.activityAt=new Date().toISOString();
+    if(state==='idle'&&this.pendingModels.has(info.id)){
+      const policy=this.currentPolicy();if(policy)this.terminalModel(entry,policy);
+    }
+    this.changed();
+  }
+  private async switchSession(entry:Entry,session:TerminalSession){
+    const {info}=entry,desk=this.desks[info.deskId],identity=session.identity;
+    if(entry.stoppingPty)return;
+    this.pendingModels.add(info.id);
+    if(info.activity==='busy'||session.draft||session.queued){
+      if(!session.idleTimer)this.waitForQueuedTurn(entry,session);
+      this.terminalNote(entry,'모델 변경 대기 중이에요. 입력한 글과 대기 중인 메시지의 응답이 끝나면 다시 열어요.');return;
+    }
+    const uncertain=()=>this.terminalNote(entry,'세션 번호나 상태를 확인할 수 없어 현재 터미널을 유지해요.');
+    if(info.activity!=='idle'||!identity){uncertain();return;}
+    if(!session.completed){this.terminalNote(entry,'아직 완료된 대화 기록이 없어 현재 터미널을 유지해요. 첫 응답 뒤에 다시 확인해요.');return;}
+    const revision=++session.revision;
+    const id=info.provider==='codex'?await codexSession(entry.codexTokenRoot,identity,info.cwd):identity;
+    if(this.closed||info.state!=='running'||entry.stoppingPty||!this.pendingModels.has(info.id))return;
+    if(revision!==session.revision){
+      if(session.draft||session.queued)this.terminalNote(entry,'입력이 있어 모델 변경 대기 중이에요.');
+      return;
+    }
+    if(!id||this.creationBusy||desk?.terminalId!==info.id||this.pendingDesks.has(desk.id)){uncertain();return;}
+    // The file may have changed again while walking the session records.
+    const policy=this.currentPolicy();
+    if(!policy||resolveModelSettings({agent:info.provider==='codex'?'codex':'antigravity',policy}).modelArg===info.launchSettings?.modelArg){
+      this.pendingModels.delete(info.id);return;
+    }
+    try{this.assertSessionAvailable(info.provider,id,undefined,false,entry);}
+    catch{this.terminalNote(entry,'다른 곳에서 사용 중인 세션이라 현재 터미널을 유지해요.');return;}
+    const resume=()=>{
+      if(this.closed||desk.terminalId!==info.id||!this.pendingDesks.has(desk.id)){this.pendingDesks.delete(desk.id);return;}
+      const result=this.start({provider:info.provider,cwd:info.cwd,deskId:desk.id,displayName:info.displayName,resumeSessionId:id,target:{...desk}})
+        .finally(()=>this.pendingDesks.delete(desk.id));
+      const key=randomUUID();
+      this.launches.set(key,{hash:key,result});
+      void result.catch(()=>{this.terminalNote(entry,'같은 세션을 다시 열지 못했어요. 세션을 확인해 주세요.');this.changed();})
+        .finally(()=>this.launches.delete(key));
+    };
+    this.pendingDesks.add(desk.id);entry.stoppingPty=true;entry.events.once('exit',resume);
+    this.terminalNote(entry,'새 모델로 같은 세션을 다시 열어요.');
+    try{entry.pty.kill();}catch{
+      entry.stoppingPty=false;entry.events.off('exit',resume);this.pendingDesks.delete(desk.id);
+      this.terminalNote(entry,'모델 변경을 중단했어요. 터미널을 확인해 주세요.');
+    }
+  }
   private resumeTerminal(entry:Entry){
     const {info,claudeSessionId}=entry,desk=this.desks[info.deskId];
     if(this.closed||this.creationBusy||info.state!=='running'||info.activity!=='idle'||!claudeSessionId||entry.stoppingPty||
@@ -738,7 +841,7 @@ export class RuntimeManager {
     if(previous)return previous.hash===hash?previous.result:Promise.reject(Error('같은 실행 키로 다른 세션을 만들 수 없어요.'));
     if(this.launches.size>=100||this.pendingDesks.has(input.deskId)||[...this.entries.values()].some(e=>e.info.deskId===input.deskId&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=8)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 8개를 넘었어요.'));
     this.pendingDesks.add(input.deskId);
-    const result=this.start(input).finally(()=>this.pendingDesks.delete(input.deskId));this.launches.set(input.key,{hash,result});return result;
+    const result=this.start({...input,resumeSessionId:undefined}).finally(()=>this.pendingDesks.delete(input.deskId));this.launches.set(input.key,{hash,result});return result;
   }
   reopen(input:{deskId:number;key:string;resume?:boolean}):Promise<ManagedTerminal>{
     if(this.closed||this.creationBusy)return Promise.reject(Error('앱이 종료 중이므로 CLI를 시작할 수 없어요.'));
@@ -813,10 +916,14 @@ export class RuntimeManager {
       current.projectCwd=cwd;this.clearMismatchedProject(current);await this.persist();this.changed();return this.snapshot();
     }finally{this.pendingDesks.delete(desk.id);}
   }
-  private assertSessionAvailable(provider:ProviderId,sessionId:string,reserved?:Set<string>,editing=false){
+  private assertSessionAvailable(provider:ProviderId,sessionId:string,reserved?:Set<string>,editing=false,except?:Entry){
     const key=provider+':'+sessionId.toLowerCase();
     if(this.pendingSessions.has(key)&&!reserved?.has(key)||[...this.entries.values()].some(entry=>{
-      if(entry.info.provider!==provider||entry.info.state!=='running'&&!entry.stoppingPty&&!(editing&&(entry.deskChat instanceof HeaderChat&&!entry.deskChat.exitedState||this.chats.get(entry.info.id)?.exitedState===false)))return false;
+      if(entry===except||entry.info.provider!==provider||entry.info.state!=='running'&&!entry.stoppingPty&&!(editing&&(entry.deskChat instanceof HeaderChat&&!entry.deskChat.exitedState||this.chats.get(entry.info.id)?.exitedState===false)))return false;
+      if(entry.session){
+        const identity=entry.session.expected??entry.session.identity;
+        return !!identity&&sessionId.toLowerCase().startsWith(identity);
+      }
       const current=entry.deskChat?entry.personalSessionId:entry.claudeSessionId;
       return current?.toLowerCase()===sessionId.toLowerCase();
     }))throw new ConversationTargetError('SESSION_RUNNING');
@@ -892,7 +999,8 @@ export class RuntimeManager {
     let pty:PtyHandle|undefined;let chat:HeaderChat|CodexDeskTurn|AgyDeskTurn|undefined;let launchSettings:LaunchSettings|undefined;
     let restartReserved=false;
     const releaseRestart=()=>{if(restartReserved){restartReserved=false;this.pendingDesks.delete(input.deskId);}};
-    const recordRoot=notifySupported&&!input.chat?codexTokenRoot(env):undefined;
+    const title=provider.id==='codex'&&!input.chat&&policyFile?new CodexTitle():undefined;
+    const recordRoot=title||notifySupported&&!input.chat?codexTokenRoot(env):undefined;
     const transcriptRoot=claudeSessionId&&!input.chat?claudeTokenRoot(env):undefined;
     try{
       if(personalDesk){
@@ -981,14 +1089,25 @@ export class RuntimeManager {
         const spawn=this.options.spawn||(await import('node-pty')).spawn;
         if(this.closed)throw Error();
         if(policyFile){
-          const {policy}=await loadPolicy(policyFile);
-          if(this.closed)throw Error();
+          const loaded=await loadPolicy(policyFile);
+          if(this.closed||input.resumeSessionId&&!claudeSessionId&&(!('source' in loaded)||loaded.source!=='file'))throw Error();
+          const {policy}=loaded;
           const agent=provider.id==='claude-code'?'claude':provider.id;
           const resolved=resolveModelSettings({agent,policy});
           let {modelArg,effortArg,fallbackReason}=resolved;
           try{args.push(...toArgs(agent,resolved));}
-          catch{modelArg=null;effortArg=null;fallbackReason='모델·effort 실행 인자를 만들 수 없어요';}
+          catch{
+            if(input.resumeSessionId&&!claudeSessionId)throw Error();
+            modelArg=null;effortArg=null;fallbackReason='모델·effort 실행 인자를 만들 수 없어요';
+          }
           launchSettings={modelArg,effortArg,source:resolved.source,fallbackReason};
+        }
+        if(title)args.push('-c','tui.terminal_title=["session-id","run-state"]');
+        if(input.resumeSessionId&&!claudeSessionId){
+          if(!isConversationUUID(input.resumeSessionId)||!launchSettings)throw Error();
+          if(title){args.unshift('resume');args.push(input.resumeSessionId);}
+          else if(statusSupported)args.push('--conversation',input.resumeSessionId);
+          else throw Error();
         }
         pty=spawn(provider.file,args,{name:'xterm-256color',cols:100,rows:28,cwd,env,useConpty:true});
       }
@@ -1002,6 +1121,7 @@ export class RuntimeManager {
     const info:ManagedTerminal={id,provider:input.provider,cwd,deskId:input.deskId,state:'running',createdAt:new Date().toISOString(),exitCode:null,fullAccess,approvalSupported,displayName:typeof input.displayName==='string'?input.displayName.trim().slice(0,80):'',activity:'unknown',notifySupported,notifyNote,statusSupported,statusNote,limitsSupported,limitsNote};
     if(launchSettings)info.launchSettings={...launchSettings,at:info.createdAt};
     const entry:Entry={info,pty,output:'',events:new EventEmitter(),claudeSessionId,codexTokenRoot:recordRoot};entry.events.setMaxListeners(20);this.entries.set(info.id,entry);
+    if(title||statusSupported)entry.session=new TerminalSession(input.resumeSessionId);
     entry.conversationId=input.conversation?.id;
     registered=true;if(reservation)this.pendingSessions.delete(reservation);
     const invalidateRun=()=>{if(this.desks[input.deskId].terminalId===id)this.deskChatRunIds.delete(input.deskId);};
@@ -1036,8 +1156,16 @@ export class RuntimeManager {
       chat.events.on('process-resumed',()=>{releaseRestart();info.state='running';info.activity='idle';info.activityAt=new Date().toISOString();this.changed();});
       chat.events.on('state',({state})=>{info.activityAt=new Date().toISOString();if(state==='exited'){releaseRestart();info.state='exited';this.disposeApproval(id);entry.events.emit('exit',null);}else info.activity=state;this.changed();});
     }else if(claudeSessionId)this.claudeTokens.register(id,transcriptRoot,claudeSessionId);
-    pty.onData(data=>{const safe=redactTerminal(data);entry.output=(entry.output+safe).slice(-65536);entry.events.emit('data',safe);});
-    pty.onExit(({exitCode})=>{if(info.state==='running'||entry.stoppingPty)invalidateRun();entry.stoppingPty=false;info.state='exited';info.exitCode=exitCode;this.disposeApproval(id);this.finishPtyTokens(id);try{entry.pty.kill();}catch{}entry.events.emit('exit',exitCode);this.changed();if(!input.chat)void this.returnPersonalDesk(input.deskId,id);});
+    pty.onData(data=>{title?.read(data,(prefix,state)=>this.sessionState(entry,prefix,state));const safe=redactTerminal(data);entry.output=(entry.output+safe).slice(-65536);entry.events.emit('data',safe);});
+    pty.onExit(({exitCode})=>{
+      if(entry.session?.expected&&!this.closed&&info.state==='running')this.terminalNote(entry,'같은 세션을 다시 열지 못했어요. 세션을 확인해 주세요.');
+      const switching=entry.session&&entry.stoppingPty;
+      if(info.state==='running'||entry.stoppingPty)invalidateRun();
+      entry.stoppingPty=false;info.state='exited';info.exitCode=exitCode;
+      this.disposeApproval(id);this.finishPtyTokens(id);try{entry.pty.kill();}catch{}
+      entry.events.emit('exit',exitCode);this.changed();
+      if(!input.chat&&!switching)void this.returnPersonalDesk(input.deskId,id);
+    });
     if(!personal)this.deskChatRunIds.delete(input.deskId);
     Object.assign(this.desks[input.deskId],{terminalId:info.id,projectCwd:cwd,provider:info.provider,displayName:info.displayName,...(claudeSessionId&&!personal?{claudeSessionId}:{})});
     this.clearMismatchedProject(this.desks[input.deskId]);
@@ -1057,9 +1185,14 @@ export class RuntimeManager {
     }
   }
   terminal(id:string){const entry=this.entries.get(id);if(!entry)throw Error('앱에서 시작한 터미널을 찾을 수 없어요.');return entry;}
-  input(id:string,data:string){const e=this.terminal(id);if(e.info.state!=='running'||typeof data!=='string'||Buffer.byteLength(data)>8192)throw Error('터미널 입력을 처리할 수 없어요.');e.pty.write(data);}
+  input(id:string,data:string){
+    const e=this.terminal(id);
+    if(e.info.state!=='running'||e.session&&e.stoppingPty||typeof data!=='string'||Buffer.byteLength(data)>8192)throw Error('터미널 입력을 처리할 수 없어요.');
+    if(e.session?.input(data))this.waitForQueuedTurn(e,e.session);
+    e.pty.write(data);
+  }
   resize(id:string,cols:number,rows:number){const e=this.terminal(id);if(!Number.isInteger(cols)||!Number.isInteger(rows)||cols<20||cols>300||rows<5||rows>150)throw Error('올바르지 않은 터미널 크기예요.');if(e.info.state==='running')e.pty.resize(cols,rows);}
-  private disposeApproval(id:string){this.pendingModels.delete(id);this.codexThreads.delete(id);this.activity.remove(id);this.approvals.cancelTerminal(id);const cleanup=this.hookCleanup.get(id);this.hookCleanup.delete(id);if(cleanup)this.cleanups.push(cleanup());}
+  private disposeApproval(id:string){this.entries.get(id)?.session?.cancelWait();this.pendingModels.delete(id);this.codexThreads.delete(id);this.activity.remove(id);this.approvals.cancelTerminal(id);const cleanup=this.hookCleanup.get(id);this.hookCleanup.delete(id);if(cleanup)this.cleanups.push(cleanup());}
   private finishPtyTokens(id:string){
     for(const records of [this.codexTokens,this.claudeTokens]){
       const read=records.finish(id);
@@ -1069,6 +1202,7 @@ export class RuntimeManager {
   stop(id:string){
     const e=this.terminal(id);
     if(e.deskChat){e.deskChat.stop();return{...e.info};}
+    if(e.session&&e.stoppingPty){this.pendingDesks.delete(e.info.deskId);return{...e.info};}
     if(e.info.state==='running'){
       this.disposeApproval(id);
       if(this.desks[e.info.deskId].terminalId===id)this.deskChatRunIds.delete(e.info.deskId);
@@ -1077,7 +1211,7 @@ export class RuntimeManager {
     }
     return{...e.info};
   }
-  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}}}
+  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.session?.cancelWait();e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}}}
 }
 export function redactTerminal(data:string):string{
   // Never enable OSC clipboard writes; terminal text is memory-only and isolated from the public timeline.

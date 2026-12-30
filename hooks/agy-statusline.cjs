@@ -24,6 +24,8 @@ async function notify(raw){
   thirdPartyWeekly:quotaWindow(data?.quota?.['3p-weekly'],at)
  };
  const event={type:'agy-state',state:mapAgyState(data?.agent_state)};
+ const idValue=data?.conversation_id;
+ if(typeof idValue==='string'&&idValue.length===36&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(idValue))event.conversationId=idValue;
  if(Object.values(quota).some(Boolean))event.quota=quota;
  data=null;
  const url=new URL(process.env.AGENT_WORLD_EVENT_URL||'');if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.pathname!=='/api/hooks/activity')return;
