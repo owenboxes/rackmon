@@ -137,13 +137,16 @@ AI가 바뀌면 결과도 달라지므로 **같은 AI, 같은 모델의 다른 �
 |---|---|
 | 연결 | `id`, `task`, `tenant`, `team`, `performedBy` |
 | 실행 | `agent`, `model`, `effort`, `step`(구현·검사·리뷰), `startedAt`, `seconds`, `toolCalls` |
-| 사용량 | `input`, `cached`, `cacheWrite`, `output`, `usd`, `usdSource`(cli·price-table·unknown) |
+| 사용량 | `input`, `cached`, `cacheWrite`, `cacheWrite1h`, `output`, `usd`, `usdSource`(cli·price-table·unknown) |
 | 결과 | `result`(pass·fail·stopped·unknown), `firstPass`, `rework`, `tag` |
 | 품질 | `quality`(complete·partial), `lessons` |
 
 - **모르는 값은 0이 아니라 `null`이다.** 중간에 멈춘 호출은 사용량이 남지 않으므로 `partial`로 표시한다.
 - 세 AI의 토큰은 같은 기준으로 바꿔 저장한다. `input`은 캐시를 뺀 새 입력이다.
 - 단가는 `config/prices.json`에 출처 주소, 확인한 날짜와 함께 둔다. 단가가 없는 모델은 금액을 만들지 않는다.
+- 긴 요청의 추가 요금은 호출 하나의 크기로 정해진다. 호출별 기록이 없으면 기본 단가로 계산하고 **최소 금액**으로 표시한다.
+- 단가에 적용 종료일이 있으면 그 뒤의 실행은 새 단가를 넣을 때까지 금액을 만들지 않는다.
+- 성공률과 비용은 실행이 아니라 **과제 단위**로 계산한다.
 - 1단계는 기존 Supervisor 기록을 읽기만 해서 이 형식으로 바꾼다. Supervisor가 직접 기록하는 것은 2단계에서 한다.
 
 ### 보여줄 값
