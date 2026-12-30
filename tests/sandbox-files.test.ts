@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {syncBuiltinESMExports} from 'node:module';
 import childProcess, {execFileSync} from 'node:child_process';
 import {SandboxFiles} from '../backend/sandbox-files.js';
+import {createApprovals} from '../backend/approval-flow.js';
 
 const base = execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
 const add = (path: string) => [path, '100644', 'AP8='];
@@ -233,4 +234,142 @@ test('apply checks the PC tree, restores earlier edits on error, and handles bin
   assert.equal(readFileSync(join(dir, 'unrelated'), 'utf8'), 'mine');
   assert.ok(!existsSync(file));
   assert.ok(readFileSync(join(dir, 'tests/new/item')).equals(Buffer.from([0, 255])));
+});
+
+const file644 = (path: string, text: string) => [path, '100644', Buffer.from(text).toString('base64')];
+const drop = (path: string) => [path, '0', ''];
+const worklog = 'tests/worklog.test.ts';
+const lessons = 'tests/lessons.test.ts';
+const layered = (applied: Buffer[]) => new SandboxFiles('.', base, ['tests'], applied);
+
+test('seed writes the applied overlay into every folder and collect reports only the new changes', async t => {
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  if (childProcess.spawnSync(python, ['-I', '-c', 'from hashlib import file_digest']).status !== 0) {
+    return t.skip('Python 3.11 이상이 필요합니다.');
+  }
+  const root = mkdtempSync(join(tmpdir(), 'aw-seed-'));
+  t.after(() => rmSync(root, {recursive: true, force: true, maxRetries: 3}));
+  const box = join(root, 'box').replaceAll('\\', '/');
+  const local = layered([wire(file644('tests/added.txt', 'one'), drop(lessons)), wire(file644(worklog, 'two'))]);
+  const real = (check?: (child: {stdout: PassThrough}, input: Buffer) => void) => {
+    const host = fake();
+    const exec = host.exec;
+    host.exec = (name, args) => {
+      const child = exec(name, args);
+      child.stdin.once('data', input => {
+        const script = args[3].replaceAll('/tmp/aw', box);
+        const folder = args[4]?.replace('/tmp/aw', box);
+        const result = childProcess.spawnSync(python, ['-I', '-c', script, ...(folder ? [folder] : [])],
+          {input, timeout: 120000, maxBuffer: 2 ** 26});
+        assert.equal(result.status, 0, String(result.stderr));
+        child.stdout.write(result.stdout);
+        check?.(child, input);
+      });
+      return child;
+    };
+    return host;
+  };
+  await local.put(real(), 'work', ['worker1']);
+  for (const agent of ['main', 'worker1']) {
+    assert.equal(readFileSync(join(box, agent, 'tests/added.txt'), 'utf8'), 'one');
+    assert.equal(readFileSync(join(box, agent, worklog), 'utf8'), 'two');
+    assert.ok(!existsSync(join(box, agent, lessons)));
+  }
+  writeFileSync(join(box, 'main/tests/added.txt'), 'three');
+  const patch = await local.collect(real(), 'work');
+  assert.deepEqual(JSON.parse(patch.toString()).slice(1), [file644('tests/added.txt', 'three')]);
+});
+
+test('patches are judged against base plus the applied overlay', async () => {
+  const local = layered([wire(file644('tests/added.txt', 'one'), drop(lessons))]);
+  const judge = (...rows: unknown[]) => local.collect(fake(Buffer.concat([wire(...rows), Buffer.from('\n0')])), 'work');
+  await judge(drop('tests/added.txt'));
+  await judge(file644(lessons, 'again'));
+  await assert.rejects(judge(drop(lessons)), /삭제/);
+  assert.throws(() => layered([Buffer.from('["wrong"]')]), /기준/);
+  assert.throws(() => layered([wire(drop('tests/nothing'))]), /삭제/);
+});
+
+test('apply stays strict against base plus overlay across a goal and after a restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-over-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const seeded = fake();
+  await files().put(seeded, 'work');
+  for (const [path, , data] of JSON.parse(seeded.inputs[0].toString())[2]) {
+    mkdirSync(dirname(join(dir, path)), {recursive: true});
+    writeFileSync(join(dir, path), Buffer.from(data, 'base64'));
+  }
+  const spawn = childProcess.spawnSync;
+  const mock = t.mock.method(childProcess, 'spawnSync', (exe: string, args: string[], opts: childProcess.SpawnSyncOptions) =>
+    spawn(exe, args, {...opts, cwd: process.cwd()}));
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const make = (applied: Buffer[] = []) => new SandboxFiles(dir, base, ['tests'], applied);
+  const checked = async (local: SandboxFiles, patch: Buffer) => {
+    const result = await local.check(fake(), reservation(fake()), request, patch, ['check']);
+    assert.ok(result.ok);
+    return result.hash;
+  };
+  const text = (path: string) => readFileSync(join(dir, path), 'utf8');
+
+  // Two tasks of one wave are checked before either is applied.
+  const first = make(), second = make(), same = make();
+  const a = wire(file644(worklog, 'A'), file644('tests/from-a', 'a'), drop(lessons));
+  const b = wire(file644('tests/from-b', 'b'));
+  const overwrite = wire(file644(worklog, 'other'));
+  const hashA = await checked(first, a), hashB = await checked(second, b), hashO = await checked(same, overwrite);
+  first.apply(a, hashA);
+  assert.throws(() => second.apply(b, hashB), /기준/);
+  // A path changed by an applied patch after this check is never overwritten.
+  assert.throws(() => same.apply(overwrite, hashO, [a]), /검사/);
+  for (const [path, mine] of [[worklog, 'mine'], ['tests/from-a', 'mine'], [lessons, 'mine']]) {
+    const before = existsSync(join(dir, path)) ? text(path) : undefined;
+    writeFileSync(join(dir, path), mine);
+    assert.throws(() => second.apply(b, hashB, [a]), /기준/, path);
+    assert.equal(text(path), mine);
+    if (before === undefined) rmSync(join(dir, path));
+    else writeFileSync(join(dir, path), before);
+  }
+  second.apply(b, hashB, [a]);
+  assert.equal(text('tests/from-b'), 'b');
+
+  // A dependent task starts from both; a new process restores the recorded check by its digest.
+  const c = wire(file644('tests/from-a', 'c'), drop('tests/from-b'));
+  const hashC = await checked(make([a, b]), c);
+  const restarted = make([a, b]);
+  assert.throws(() => restarted.apply(c, hashC), /검사/);
+  assert.throws(() => restarted.restore(c, hashA), /해시/);
+  restarted.restore(c, hashC);
+  restarted.apply(c, hashC);
+  assert.equal(text('tests/from-a'), 'c');
+  assert.ok(!existsSync(join(dir, 'tests/from-b')) && !existsSync(join(dir, lessons)));
+
+  // The integration check runs an empty patch on base plus everything applied.
+  const box = fake();
+  assert.ok((await make([a, b, c]).check(box, reservation(box), request, wire(), ['check'])).ok);
+  assert.ok(box.inputs[0].includes(Buffer.from('c').toString('base64')));
+});
+
+test('the diff is built from the patch and its headers satisfy the approval rules', async t => {
+  const applied = wire(file644('tests/added.txt', 'one\ntwo\nthree\n'));
+  const patch = wire(file644('tests/added.txt', 'one\n2\nthree\n'), file644('tests/new file.txt', 'new\n'),
+    file644('tests/empty.txt', ''), add('tests/binary'), drop(lessons));
+  const {files: changed, diff} = layered([applied]).diff(patch);
+  assert.deepEqual(changed, ['tests/added.txt', 'tests/new file.txt', 'tests/empty.txt', 'tests/binary', lessons]);
+  assert.match(diff, /diff --git a\/tests\/added\.txt b\/tests\/added\.txt\n--- a\/tests\/added\.txt\n\+\+\+ b\/tests\/added\.txt\n@@[^\n]*\n one\n-two\n\+2\n three\n/);
+  assert.match(diff, /new file mode 100644\n--- \/dev\/null\n\+\+\+ b\/tests\/new file\.txt\n@@[^\n]*\n\+new\n/);
+  assert.match(diff, /Binary files \/dev\/null and b\/tests\/binary differ\n/);
+  assert.match(diff, /deleted file mode 100644\n--- a\/tests\/lessons\.test\.ts\n\+\+\+ \/dev\/null\n@@/);
+  assert.ok(!diff.includes('aw-diff'));
+  // The real rules see every listed file, and notice the removed tests.
+  const dir = mkdtempSync(join(tmpdir(), 'aw-approve-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const approvals = createApprovals({ask: async () => ({ok: true, value: {decision: 'approve', reason: '좋습니다.'}}),
+    file: join(dir, 'approvals.jsonl'), readOrg: async () => ({org: {version: 1 as const, tenants: [{id: 'tenant:t', name: 't',
+      topCoordinator: {id: 'role:top', kind: 'top' as const, agent: 'claude' as const}, teams: [{id: 'team:t', name: 't', owns: ['tests'],
+        coordinator: {id: 'role:lead', kind: 'team-coordinator' as const, agent: 'claude' as const}, members: []}]}]}})});
+  const decision = await approvals.decide({goal: '시험', task: {id: 'task:t', team: 'team:t', risk: 'low', owns: ['tests']},
+    hash: 'a', diff, files: changed, checks: {ok: true}, authors: ['role:lead'], reversible: true});
+  assert.ok(!decision.reason.includes('일치하지'), decision.reason);
+  assert.match(readFileSync(join(dir, 'approvals.jsonl'), 'utf8'), /deleteTests/);
 });

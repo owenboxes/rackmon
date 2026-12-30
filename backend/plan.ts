@@ -155,6 +155,7 @@ export function checkPlan(
       error('tasks', '작업 목록이 필요합니다.');
       return {ok: false, errors};
     }
+    if (value.tasks.length === 0) error('tasks', '작업이 1개 이상 필요합니다.');
     if (value.tasks.length > MAX_TASKS) {
       error('tasks', '작업은 최대 20개까지 가능합니다.');
     }

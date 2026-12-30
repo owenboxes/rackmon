@@ -40,7 +40,10 @@ test('A3/A4 list order, unknown reset, multiple windows and expired resets never
   if (waiting.kind === 'wait') assert.equal(waiting.until, now+500);
   const unknown = decide({blocks: accounts.map(a => blocked(a.id))});
   assert.equal(unknown.kind, 'wait');
-  if (unknown.kind === 'wait') assert.equal(unknown.until, undefined);
+  if (unknown.kind === 'wait') assert.equal(unknown.until, now+18_000_000);
+  // A block without a reset time ends five hours after it was recorded.
+  assert.equal(decide({blocks: [{...blocked('account:one'), at: now-18_000_000}]}).kind, 'stay');
+  assert.equal(decide({blocks: [{...blocked('account:one'), at: now-17_999_999}]}).kind, 'switch');
   const both = decide({readings: {'account:one': {at: now, five_hour: {percent: 100, resetAt: now-1}, seven_day: {percent: 100}}}});
   assert.equal(both.kind, 'switch');
 });
@@ -160,7 +163,7 @@ export async function liveAccountSwitch() {
       files: task => ({
         put: name=>run(box.execRoot(name,['/bin/sh','-c','mkdir -p /tmp/aw/main && chown agent:agent /tmp/aw/main'])),
         collect:async()=>Buffer.from(JSON.stringify([task.base,['note','100644','YQ==']])),
-        check:async()=>({ok:true,hash:'live-turn-check'}),apply:()=>{},
+        check:async()=>({ok:true,hash:'live-turn-check'}),apply:()=>{},restore:()=>{},diff:()=>({files:[],diff:''}),
       }),
     });
     const task = {id:'task:account-switch-live',team:'team:account-switch-live',tenant:'tenant:account-switch-live',
@@ -169,7 +172,7 @@ export async function liveAccountSwitch() {
       agents:[{role:'role:lead',cli:'claude' as const,model:'claude-haiku-4-5',
         prompt:'Do not use tools. Remember the word '+word+'. Reply only READY.'}]};
     const first=await runner.run(task); assert.equal(first.status,'pass');
-    await new AccountBlocks(join(dir,'teams','account-blocks.json')).block({account:ids[0],agent:'claude',at:Date.now(),reason:'limit'});
+    await new AccountBlocks(join(dir,'teams','account-blocks.dat')).block({account:ids[0],agent:'claude',at:Date.now(),reason:'limit'});
     task.agents[0].prompt='Without tools, reply only with the word I asked you to remember earlier.';
     const second=await runner.run(task,true); assert.equal(second.status,'pass');
     assert.equal(first.agents[0].session,second.agents[0].session);

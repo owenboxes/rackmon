@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync, readdirSync, copyFileSync} from 'node:fs';
+import {mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync, readdirSync, copyFileSync, existsSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {CheckError} from '../backend/sandbox-files.js';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -74,7 +76,7 @@ test('A5/C/D1 limit waits or stops without ordinary retry or another call on res
 test('C login-change confirmation clears only Codex and refuses another running Codex team', async t => {
   const f = fixture(t, 'codex'); f.fault('limit');
   await f.runner.run(f.task);
-  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.json'));
+  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.dat'));
   await blocks.block({account: 'account:one', agent: 'claude', reason: 'limit', at: Date.now()});
   const other = {...f.runner.status(f.task.id), status: 'running'};
   writeFileSync(join(f.dir, 'other.json'), JSON.stringify(other));
@@ -98,7 +100,7 @@ test('C login-change confirmation clears only Codex and refuses another running 
 
 test('C known Codex reset blocks every resume until expiry with no new calls', async t => {
   const f=fixture(t,'codex');f.fault('limit');await f.runner.run(f.task);
-  const file=join(f.dir,'account-blocks.json'),blocks=new AccountBlocks(file),resetAt=Date.now()+60000;
+  const file=join(f.dir,'account-blocks.dat'),blocks=new AccountBlocks(file),resetAt=Date.now()+60000;
   await blocks.block({account:'codex-pc',agent:'codex',at:Date.now(),resetAt,reason:'limit'});
   const state=await f.restart().run(f.task,true);
   assert.equal(state.status,'waiting');assert.equal(state.waitUntil,resetAt);assert.equal(f.sessions.length,1);
@@ -111,7 +113,7 @@ test('D1 waiting after a crashed team stops its old sandbox and releases its res
   const f=fixture(t,'codex');await f.runner.run(f.task);
   const state=f.runner.status(f.task.id);state.status='running';state.agents[0].active=true;
   writeFileSync(join(f.dir,'x.json'),JSON.stringify(state));
-  await new AccountBlocks(join(f.dir,'account-blocks.json')).block({account:'codex-pc',agent:'codex',at:Date.now(),reason:'limit'});
+  await new AccountBlocks(join(f.dir,'account-blocks.dat')).block({account:'codex-pc',agent:'codex',at:Date.now(),reason:'limit'});
   const before=f.events.length;
   const waiting=await f.restart().run(f.task,true);
   assert.equal(waiting.status,'waiting');assert.equal(waiting.agents[0].active,false);
@@ -134,7 +136,7 @@ test('B2 account-limit handling preserves the requested model through switching 
   for (const wait of [false,true]) {
     const f=fixture(t);f.task.accountSwitch={claude:true};
     await f.runner.run(f.task);
-    if(wait) await new AccountBlocks(join(f.dir,'account-blocks.json')).block({account:'account:two',agent:'claude',at:Date.now(),reason:'limit'});
+    if(wait) await new AccountBlocks(join(f.dir,'account-blocks.dat')).block({account:'account:two',agent:'claude',at:Date.now(),reason:'limit'});
     f.runner.model(f.task.id,'role:x','claude-sonnet-5-5');f.fault('limit');
     const result=await f.runner.run(f.task,true);
     assert.equal(result.status,wait?'waiting':'pass');
@@ -148,7 +150,7 @@ test('B2 account-limit handling preserves the requested model through switching 
 test('A3/A4/B3/D all blocked waits without memory admission and expiry resumes the same session', async t => {
   const f = fixture(t); f.task.accountSwitch = {claude: true};
   await f.runner.run(f.task);
-  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.json')), now = Date.now();
+  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.dat')), now = Date.now();
   for (const account of f.task.accounts!) await blocks.block({account, agent: 'claude', at: now, resetAt: now+60000, reason: 'limit'});
   const before = f.events.filter(e => e === 'reserve').length;
   const waiting = await f.restart().run(f.task, true);
@@ -158,7 +160,7 @@ test('A3/A4/B3/D all blocked waits without memory admission and expiry resumes t
   assert.equal(f.events.filter(e => e === 'reserve').length, before);
   assert.equal(f.sessions.length, 1);
   // Simulate time passing in the persisted host-owned record, without sleeping.
-  writeFileSync(join(f.dir, 'account-blocks.json'), JSON.stringify(blocks.read().map(b => ({...b, resetAt: now-1}))));
+  writeFileSync(join(f.dir, 'account-blocks.dat'), JSON.stringify(blocks.read().map(b => ({...b, resetAt: now-1}))));
   assert.equal((await f.restart().run(f.task, true)).status, 'pass');
   assert.equal(new Set(f.sessions).size, 1);
 });
@@ -170,7 +172,7 @@ test('A2/E team token, USD and time limits never switch or create account blocks
     const state = await f.runner.run(f.task);
     assert.equal(state.status, 'stopped');
     assert.equal(state.switches?.length ?? 0, 0);
-    assert.equal(new AccountBlocks(join(f.dir, 'account-blocks.json')).read().length, 0);
+    assert.equal(new AccountBlocks(join(f.dir, 'account-blocks.dat')).read().length, 0);
   }
 });
 
@@ -215,6 +217,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
   let fault = '', calls = 0, used = 0, tokens = 10, empty = false, history: any[] = [];
   let alert: (s: string) => void, during: () => void = () => {};
+  const seen: {call: string; owns: string[]; applied: string[]}[] = [];
   function step(s: string) {
     events.push(s);
     if (fault === s) throw Error('private-error');
@@ -232,14 +235,18 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     box: {async create() {step('create'); return 'box'}, async start() {step('boot')}, async stop() {step('off')},
       async remove() {step('remove')}, async status() {return 'stopped' as const}},
     tools: {async install() {step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {return Buffer.alloc(0)}},
-    files: () => ({
-      async put() {step('put')},
-      apply() {step('apply')},
+    files: (source: {owns: string[]}, applied: Buffer[]) => ({
+      async put() {step('put'); seen.push({call: 'put', owns: source.owns, applied: applied.map(String)})},
+      apply(_patch: Buffer, _hash: string, now: Buffer[]) {step('apply'); seen.push({call: 'apply', owns: source.owns, applied: now.map(String)})},
+      restore(patch: Buffer, saved: string) {assert.equal(digest(patch), saved)},
+      diff(patch: Buffer) {return {files: ['a'], diff: 'diff of ' + patch}},
       async collect() {step('collect'); return Buffer.from(JSON.stringify(empty ? [task.base] : [task.base, ['a', '100644', 'YQ==']]))},
-      async check() {
+      async check(patch: Buffer) {
         step('check');
+        seen.push({call: 'check', owns: source.owns, applied: applied.map(String)});
+        if (fault === 'red') throw new CheckError(false, 1, Buffer.alloc(0), Buffer.alloc(0));
         if (fault === 'busy') return {ok: false as const, reason: '메모리 부족'};
-        return {ok: true as const, hash: 'digest'};
+        return {ok: true as const, hash: digest(patch)};
       },
     }),
     async recover() {step('recover')}, async history() {return history},
@@ -315,7 +322,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
   };
   const runner = new TeamRunner(dir, deps);
-  return {task, runner, dir, events, sent, sessions, restart: () => new TeamRunner(dir, deps),
+  return {task, runner, dir, events, sent, sessions, seen, restart: () => new TeamRunner(dir, deps),
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
@@ -523,10 +530,15 @@ test('a successful tool turn checks fresh changes and returns a verified patch f
   assert.ok(r.hash);
   assert.equal(f.events.indexOf('off')<f.events.indexOf('check'), true);
   await assert.rejects(f.runner.apply(f.task.id, 'wrong'));
-  await assert.rejects(f.restart().apply(f.task.id, r.hash!));
+  const saved = join(f.dir, 'x.json.patch'), patch = readFileSync(saved);
+  writeFileSync(saved, '[]');
+  await assert.rejects(f.restart().apply(f.task.id, r.hash!), /다릅니다/);
   assert.ok(!f.events.includes('apply'));
-  await f.runner.apply(f.task.id, r.hash!);
+  writeFileSync(saved, patch);
+  await f.restart().apply(f.task.id, r.hash!);
   assert.ok(f.events.includes('apply'));
+  assert.ok(!existsSync(saved));
+  assert.deepEqual(readFileSync(join(f.dir, 'x.json.applied')), patch);
 });
 
 test('organization narrows limits and ownership, and rejects extra unregistered roles', async t => {
@@ -682,3 +694,71 @@ test('apply cannot remove a sandbox while a separate runner resumes the same tas
   assert.ok(!f.events.includes('apply'));
   assert.ok(!f.events.includes('remove'));
 });
+
+test('later tasks start from applied patches only, and their ids are part of the task identity', async t => {
+  const f = fixture(t);
+  const first = await f.runner.run(f.task);
+  const next: Task = {...f.task, id: 'task:y', applied: ['task:x']};
+  await assert.rejects(f.runner.run(next), /선행 과제/);
+  assert.equal(f.events.filter(e => e === 'reserve').length, 1);
+  await f.runner.apply(f.task.id, first.hash!);
+  const patch = readFileSync(join(f.dir, 'x.json.applied'), 'utf8');
+  const second = await f.restart().run(next);
+  assert.equal(second.status, 'pass');
+  assert.deepEqual(f.seen.filter(s => s.call === 'check').at(-1)!.applied, [patch]);
+  await assert.rejects(f.restart().run({...next, applied: []}, true), /같은 과제/);
+  // Applying compares against everything applied so far, and refuses ids that never were.
+  await assert.rejects(f.runner.apply(next.id, second.hash!, ['task:z']), /선행 과제/);
+  await f.runner.apply(next.id, second.hash!, ['task:x']);
+  assert.deepEqual(f.seen.at(-1), {call: 'apply', owns: ['a'], applied: [patch]});
+  writeFileSync(join(f.dir, 'x.json.applied'), '[]');
+  await assert.rejects(f.runner.run({...f.task, id: 'task:z', applied: ['task:x']}), /선행 과제/);
+  await assert.rejects(f.runner.run({...f.task, id: 'task:w', applied: ['task:w']}), /선행 과제/);
+});
+
+test('the combined result is checked on base plus applied patches without a model call', async t => {
+  const f = fixture(t);
+  await f.runner.apply(f.task.id, (await f.runner.run(f.task)).hash!);
+  const turns = f.sessions.length, ask = () => f.restart().checkApplied({tenant: f.task.tenant, base: f.task.base, check: f.task.check}, ['task:x']);
+  assert.deepEqual(await ask(), {status: 'pass'});
+  assert.deepEqual(f.seen.at(-1)!.owns, []);
+  assert.equal(f.seen.at(-1)!.applied.length, 1);
+  f.fault('busy');
+  assert.deepEqual(await ask(), {status: 'waiting', reason: '메모리 부족'});
+  f.fault('red');
+  assert.equal((await ask()).status, 'failed');
+  f.fault('check');
+  await assert.rejects(ask(), 'a broken sandbox is not a failed check');
+  assert.equal(f.sessions.length, turns);
+});
+
+test('the approver gets the files and diff of exactly the checked bytes', async t => {
+  const f = fixture(t);
+  const state = await f.runner.run(f.task);
+  const saved = join(f.dir, 'x.json.patch'), patch = readFileSync(saved, 'utf8');
+  assert.equal(createHash('sha256').update(patch).digest('hex'), state.hash);
+  assert.deepEqual(f.restart().changes(f.task.id), {hash: state.hash, files: ['a'], diff: 'diff of ' + patch});
+  writeFileSync(saved, patch + ' ');
+  assert.throws(() => f.runner.changes(f.task.id), /다릅니다/);
+  writeFileSync(saved, patch);
+  await f.runner.apply(f.task.id, state.hash!);
+  assert.equal(f.runner.changes(f.task.id).hash, state.hash);
+});
+
+test('account records are not listed as tasks, and an unknown reset expires after five hours', async t => {
+  const f = fixture(t, 'codex'); f.fault('limit');
+  const waiting = await f.runner.run(f.task);
+  assert.equal(waiting.status, 'waiting');
+  const file = join(f.dir, 'account-blocks.dat'), [block] = new AccountBlocks(file).read();
+  assert.equal(block.resetAt, undefined);
+  assert.equal(waiting.waitUntil, block.at + 5 * 3600000);
+  assert.deepEqual(waiting.waitingAccounts, [{account: 'codex-pc'}]);
+  assert.match(waiting.reason!, /시각을 모릅니다/);
+  assert.deepEqual(readdirSync(f.dir).filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_-]*\.json$/.test(name)), ['x.json']);
+  assert.equal((await f.restart().run(f.task, true)).status, 'waiting');
+  writeFileSync(file, JSON.stringify([{...block, at: Date.now() - 5 * 3600000}]));
+  f.fault('');
+  assert.equal((await f.restart().run(f.task, true)).status, 'pass');
+});
+
+function digest(bytes: Buffer) { return createHash('sha256').update(bytes).digest('hex'); }

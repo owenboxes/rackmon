@@ -117,14 +117,14 @@ function expectFail(res: ReturnType<typeof checkPlan>): {path: string; message: 
   return res.errors;
 }
 
-test('accepts a valid plan and empty task list', () => {
+test('accepts a valid plan and refuses an empty task list', () => {
   const org = makeOrg();
   const res = expectOk(checkPlan(org, 'tenant:main', makePlan()));
   assert.equal(res.plan.tasks.length, 1);
   assert.deepEqual(res.waves, [['task:web-1']]);
 
-  const empty = expectOk(checkPlan(org, 'tenant:main', makePlan([])));
-  assert.deepEqual(empty.waves, []);
+  const empty = expectFail(checkPlan(org, 'tenant:main', makePlan([])));
+  assert.ok(empty.some(e => e.path === 'tasks'));
 });
 
 test('rule 1: rejects bad shapes, unknown fields, empty strings, length caps, collects all errors without leaking values or throwing', () => {

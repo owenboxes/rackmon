@@ -28,6 +28,9 @@ export function readingBlock(account: Account, reading: Reading | undefined, clo
     resetAt: full.every(w => instant(w!.resetAt)) ? Math.max(...full.map(w => w!.resetAt!)) : undefined};
 }
 
+// A rejection without a reset time ends after five hours, so that one real call can find out again.
+export const blockEnd = (block: Block) => block.resetAt ?? block.at+5*3600000;
+
 // No sandbox or model selection: callers pass accounts for exactly one AI.
 export function decideAccount(input: {accounts: Account[]; current: string; enabled?: boolean;
   blocks: Block[]; readings: Record<string, Reading | undefined>}, clock: () => number): Decision {
@@ -36,7 +39,7 @@ export function decideAccount(input: {accounts: Account[]; current: string; enab
   if (!accounts.length || new Set(accounts.map(a => a.agent)).size !== 1 || !accounts.some(a => a.id === current))
     throw Error('같은 AI의 등록된 계정을 확인하세요.');
   const blocked = accounts.filter(a => blocks.some(b => b.account === a.id && b.agent === a.agent &&
-    (b.resetAt === undefined || b.resetAt > now)) || !!readingBlock(a, readings[a.id], () => now));
+    blockEnd(b) > now) || !!readingBlock(a, readings[a.id], () => now));
   if (!blocked.some(a => a.id === current)) return {kind: 'stay', account: current};
   if (enabled !== true) return {kind: 'stay', account: current, blocked: true, reason: '계정 한도에 도달했고 자동 전환이 꺼져 있습니다.'};
   const start = accounts.findIndex(a => a.id === current);
@@ -45,8 +48,8 @@ export function decideAccount(input: {accounts: Account[]; current: string; enab
     if (!blocked.some(b => b.id === a.id)) return {kind: 'switch', account: a.id};
   }
   const resets = [...blocks, ...accounts.flatMap(a => readingBlock(a, readings[a.id], () => now) ?? [])]
-    .filter(b => accounts.some(a => a.id === b.account && a.agent === b.agent) && b.resetAt !== undefined && b.resetAt > now)
-    .map(b => b.resetAt!);
+    .filter(b => accounts.some(a => a.id === b.account && a.agent === b.agent) && blockEnd(b) > now)
+    .map(blockEnd);
   return {kind: 'wait', accounts: blocked.map(a => a.id), until: resets.length ? Math.min(...resets) : undefined};
 }
 

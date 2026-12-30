@@ -1,12 +1,14 @@
 import {spawnSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
+import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {Admission} from './admission.js';
 import type {Sandbox} from './sandbox.js';
 
 type Runner = Pick<Sandbox, 'exec'>;
 type Row = [string, string, string];
+type Files = Map<string, [mode: string, body: string]>;
 const limit = 8 * 2 ** 20;
 const tailBytes = 8192;
 const root = '/tmp/aw';
@@ -83,6 +85,80 @@ function snapshot(dir: string, base: string) {
   return {rows, index, tree, commit, head};
 }
 
+// Applied patches and the one under judgement follow the same rules; only the latter is limited to owns.
+function readPatch(bytes: Buffer, base: string, files: Files, owns?: string[]): Row[] {
+  if (bytes.length > limit) throw new Error('변경분 크기가 한도를 넘었습니다.');
+  let patch;
+  try {
+    patch = JSON.parse(decode(bytes));
+  } catch {
+    throw new Error('변경분 형식을 읽을 수 없습니다.');
+  }
+  if (!Array.isArray(patch) || patch[0] !== base) throw new Error('기준 커밋이 다릅니다.');
+  if (patch.length > 10001) throw new Error('변경분의 파일 수가 한도를 넘었습니다.');
+  const register = paths();
+  const seen = new Set<string>();
+  for (const path of files.keys()) register(path);
+  return patch.slice(1).map((row, i) => {
+    try {
+      if (!Array.isArray(row) || row.length !== 3 || !row.every(value => typeof value === 'string')) {
+        throw new Error('변경분 형식이 잘못됐습니다.');
+      }
+      const [path, mode, body] = row;
+      register(path);
+      if (seen.has(path)) throw new Error('경로가 중복됩니다.');
+      seen.add(path);
+      if (owns && !owns.some(owner => path === owner || path.startsWith(owner + '/'))) {
+        throw new Error('담당 범위를 벗어난 경로입니다.');
+      }
+      const old = files.get(path);
+      if (mode === 'large') throw new Error('파일 크기가 한도를 넘었습니다.');
+      if (mode === '0') {
+        if (!old || body) throw new Error('삭제 형식이 잘못됐습니다.');
+      } else if (mode !== (old?.[0] ?? '100644')) {
+        throw new Error('링크, 하위 저장소 또는 권한 변경은 허용되지 않습니다.');
+      }
+      if (Buffer.from(body, 'base64').toString('base64') !== body) throw new Error('파일 형식이 잘못됐습니다.');
+      return [path, mode, body];
+    } catch (error) {
+      throw new Error('변경분 ' + (i + 1) + '번째 항목에서 ' + (error as Error).message);
+    }
+  });
+}
+
+// The files a task sees: the base commit with the already applied patches laid over it, oldest first.
+function layer(base: string, start: Files, applied: Buffer[]) {
+  const files: Files = new Map(start), rows: Row[] = [];
+  for (const patch of applied) for (const row of readPatch(patch, base, files)) {
+    const [path, mode, body] = row;
+    if (mode === '0') files.delete(path);
+    else files.set(path, [mode, body]);
+    rows.push(row);
+  }
+  return {files, rows};
+}
+
+// Hunks of two byte strings. It runs outside any repository, on two fixed file names in an empty folder.
+function hunks(folder: string, before: Buffer, after: Buffer) {
+  writeFileSync(join(folder, 'before'), before);
+  writeFileSync(join(folder, 'after'), after);
+  const result = spawnSync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv', '--', 'before', 'after'], {
+    cwd: folder, windowsHide: true, maxBuffer: 64 * 2 ** 20,
+    env: {PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CEILING_DIRECTORIES: tmpdir()},
+  });
+  if (result.status !== 0 && result.status !== 1) throw new Error('변경 내용을 만들지 못했습니다.');
+  const text = result.stdout.toString('utf8');
+  const start = text.search(/^@@/m);
+  return start < 0 ? '' : text.slice(start);
+}
+
+// Bytes that are not text are only named, never shown in a lossy form.
+function readable(bytes: Buffer) {
+  try {return !bytes.includes(0) && decode(bytes) !== undefined;}
+  catch {return false;}
+}
+
 // 출력은 신뢰할 수 없는 진단 자료다. 오류 문장과 분리해 메모리에만 둔다.
 export class CheckError extends Error {
   readonly timedOut: boolean;
@@ -156,7 +232,7 @@ function run(box: Runner, name: string, args: string[], input?: Buffer, checkTim
 const seed = String.raw`
 import base64,json,os,subprocess,sys
 from pathlib import Path
-tree,commit,rows,agents,changes=json.load(sys.stdin)
+tree,commit,rows,agents,changes,applied=json.load(sys.stdin)
 root=Path('/tmp/aw')
 root.mkdir()
 main=root/'main'
@@ -182,13 +258,13 @@ git('update-index','-z','--index-info',data=b''.join(index))
 if git('write-tree').decode()!=tree: sys.exit(1)
 head=git('hash-object','-w','-t','commit','--stdin',data=commit.encode())
 Path('.git/HEAD').write_bytes(head+b'\n')
-for row in rows+changes: write(row)
+for row in rows+applied+changes: write(row)
 for agent in agents:
     os.chdir(main)
     git('worktree','add','--detach','--no-checkout',root/agent,head)
     os.chdir(root/agent)
     git('read-tree','HEAD')
-    for row in rows: write(row)
+    for row in rows+applied: write(row)
 `;
 
 // 무시 여부만 빈 인덱스와 기준 커밋의 규칙으로 판별한다. 작업 저장소의 설정과 파일은 읽지 않는다.
@@ -276,9 +352,13 @@ export class SandboxFiles {
   private readonly base: string;
   private readonly owns: string[];
   private readonly source: ReturnType<typeof snapshot>;
+  private readonly applied: Buffer[];
+  private readonly start: Files;
+  private readonly current: ReturnType<typeof layer>;
   private checked?: string;
 
-  constructor(dir: string, base: string, owns: string[]) {
+  // applied: patches of earlier tasks that were approved and applied to the folder without a commit.
+  constructor(dir: string, base: string, owns: string[], applied: Buffer[] = []) {
     this.dir = resolve(dir);
     this.base = base;
     this.owns = owns.map(path => {
@@ -287,12 +367,15 @@ export class SandboxFiles {
       return name;
     });
     this.source = snapshot(this.dir, base);
+    this.start = new Map(this.source.rows.map(([path, mode, body]) => [path, [mode, body]]));
+    this.applied = applied.map(patch => Buffer.from(patch));
+    this.current = layer(base, this.start, this.applied);
   }
 
   private async load(box: Runner, name: string, agents: string[], changes: Row[]) {
     const {tree, commit, rows} = this.source;
     await run(box, name, ['python3', '-I', '-c', seed],
-      Buffer.from(JSON.stringify([tree, commit, rows, agents.map(agentName), changes])));
+      Buffer.from(JSON.stringify([tree, commit, rows, agents.map(agentName), changes, this.current.rows])));
   }
 
   async put(box: Runner, name: string, agents: string[] = []) {
@@ -301,51 +384,15 @@ export class SandboxFiles {
   }
 
   private parse(bytes: Buffer): Row[] {
-    if (bytes.length > limit) throw new Error('변경분 크기가 한도를 넘었습니다.');
-    let patch;
-    try {
-      patch = JSON.parse(decode(bytes));
-    } catch {
-      throw new Error('변경분 형식을 읽을 수 없습니다.');
-    }
-    if (!Array.isArray(patch) || patch[0] !== this.base) throw new Error('기준 커밋이 다릅니다.');
-    if (patch.length > 10001) throw new Error('변경분의 파일 수가 한도를 넘었습니다.');
-    const register = paths();
-    const seen = new Set<string>();
-    const {index} = this.source;
-    for (const path of index.keys()) register(path);
-    return patch.slice(1).map((row, i) => {
-      try {
-        if (!Array.isArray(row) || row.length !== 3 || !row.every(value => typeof value === 'string')) {
-          throw new Error('변경분 형식이 잘못됐습니다.');
-        }
-        const [path, mode, body] = row;
-        register(path);
-        if (seen.has(path)) throw new Error('경로가 중복됩니다.');
-        seen.add(path);
-        if (!this.owns.some(owner => path === owner || path.startsWith(owner + '/'))) {
-          throw new Error('담당 범위를 벗어난 경로입니다.');
-        }
-        const old = index.get(path);
-        if (mode === 'large') throw new Error('파일 크기가 한도를 넘었습니다.');
-        if (mode === '0') {
-          if (!old || body) throw new Error('삭제 형식이 잘못됐습니다.');
-        } else if (mode !== (old?.slice(0, 6) ?? '100644')) {
-          throw new Error('링크, 하위 저장소 또는 권한 변경은 허용되지 않습니다.');
-        }
-        if (Buffer.from(body, 'base64').toString('base64') !== body) throw new Error('파일 형식이 잘못됐습니다.');
-        return [path, mode, body];
-      } catch (error) {
-        throw new Error('변경분 ' + (i + 1) + '번째 항목에서 ' + (error as Error).message);
-      }
-    });
+    return readPatch(bytes, this.base, this.current.files, this.owns);
   }
 
   async collect(box: Runner, name: string, agent = 'main') {
-    const {rows, head} = this.source;
-    const files = Object.fromEntries(rows.map(([path, mode, data]) => [path, [mode, digest(Buffer.from(data, 'base64'))]]));
+    const {head} = this.source;
+    const rows = [...this.current.files];
+    const files = Object.fromEntries(rows.map(([path, [mode, data]]) => [path, [mode, digest(Buffer.from(data, 'base64'))]]));
     const rules = Object.fromEntries(rows.filter(([path]) => path === '.gitignore' || path.endsWith('/.gitignore'))
-      .map(([path, , data]) => [path, data]));
+      .map(([path, [, data]]) => [path, data]));
     const output = await run(box, name, ['python3', '-I', '-c', scan, root + '/' + agentName(agent)],
       Buffer.from(JSON.stringify([this.base, head, files, rules])));
     const split = output.lastIndexOf(10);
@@ -391,24 +438,57 @@ export class SandboxFiles {
     return {ok: true as const, hash: this.checked};
   }
 
-  apply(patch: Buffer, approvedHash: string) {
+  // What an approver reads, made from the same bytes that were checked.
+  diff(patch: Buffer) {
+    const changes = this.parse(patch);
+    const folder = mkdtempSync(join(tmpdir(), 'aw-diff-'));
+    try {
+      const parts = changes.map(([path, mode, body]) => {
+        const old = this.current.files.get(path);
+        const before = Buffer.from(old?.[1] ?? '', 'base64'), after = Buffer.from(body, 'base64');
+        const head = 'diff --git a/' + path + ' b/' + path + '\n' +
+          (!old ? 'new file mode ' + mode + '\n' : mode === '0' ? 'deleted file mode ' + old[0] + '\n' : '');
+        const names = [old ? 'a/' + path : '/dev/null', mode === '0' ? '/dev/null' : 'b/' + path];
+        if (!readable(before) || !readable(after)) return head + 'Binary files ' + names[0] + ' and ' + names[1] + ' differ\n';
+        return head + '--- ' + names[0] + '\n+++ ' + names[1] + '\n' + hunks(folder, before, after);
+      });
+      return {files: changes.map(([path]) => path), diff: parts.join('')};
+    } finally {rmSync(folder, {recursive: true, force: true, maxRetries: 3});}
+  }
+
+  // For a check this program recorded before a restart. The caller keeps the hash apart from the patch.
+  restore(patch: Buffer, savedHash: string) {
+    if (digest(patch) !== savedHash) throw new Error('저장한 변경분과 해시가 다릅니다.');
+    this.checked = savedHash;
+  }
+
+  // applied: every patch now in the folder, including ones applied after this task was checked.
+  apply(patch: Buffer, approvedHash: string, applied: Buffer[] = this.applied) {
     const bytes = Buffer.from(patch);
     if (!this.checked) throw new Error('최종 검사를 먼저 통과해야 합니다.');
     if (this.checked !== approvedHash) throw new Error('승인된 변경분과 다릅니다.');
     if (this.checked !== digest(bytes)) throw new Error('검사한 변경분과 해시가 다릅니다.');
-    const changes = this.parse(bytes);
+    const now = layer(this.base, this.start, applied).files;
+    // Patches carry whole files, so a path another task changed since the check must not be written.
+    for (const [path] of this.parse(bytes)) {
+      if (now.get(path)?.join() !== this.current.files.get(path)?.join()) {
+        throw new Error('검사한 뒤 반영된 다른 변경과 같은 파일이 겹칩니다. 다시 검사하세요.');
+      }
+    }
+    const changes = readPatch(bytes, this.base, now, this.owns);
     try {
-      this.clean(changes);
+      this.clean(changes, now);
     } catch {
       throw new Error('작업 폴더가 기준 커밋과 다르거나 경로가 안전하지 않습니다.');
     }
-    applyFiles(this.dir, changes, this.source.index);
+    applyFiles(this.dir, changes, now);
     this.checked = undefined;
   }
 
-  private clean(changes: Row[]) {
+  private clean(changes: Row[], files: Files) {
     const read = (...args: string[]) => decode(git(this.dir, args));
     const {index, rows} = this.source;
+    // HEAD and the index never move, because applying writes files only.
     if (read('rev-parse', 'HEAD').trim() !== this.base || read('rev-parse', '--show-prefix').trim()) throw new Error();
     const staged = read('ls-files', '-zs').split('\0').slice(0, -1);
     if (staged.length !== index.size || staged.some(line => {
@@ -428,7 +508,7 @@ export class SandboxFiles {
       }
       return lstatSync(dir);
     };
-    for (const [path, mode, data] of rows) {
+    for (const [path, [mode, data]] of files) {
       const stat = inspect(path);
       if (!stat?.isFile() || (process.platform !== 'win32' && Boolean(stat.mode & 0o111) !== (mode === '100755'))) throw new Error();
       const bytes = readFileSync(join(this.dir, path));
@@ -436,17 +516,18 @@ export class SandboxFiles {
       if (!bytes.equals(expected) && (bytes.includes(0) || expected.includes(13) ||
           !Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1').equals(expected))) throw new Error();
     }
-    for (const [path] of changes) if (!index.has(path) && inspect(path)) throw new Error();
+    for (const [path] of rows) if (!files.has(path) && inspect(path)?.isFile()) throw new Error();
+    for (const [path] of changes) if (!files.has(path) && inspect(path)) throw new Error();
   }
 }
 
-function applyFiles(dir: string, rows: Row[], index: Map<string, string>) {
+function applyFiles(dir: string, rows: Row[], existing: Files) {
   const undo: (() => void)[] = [];
   const backups: string[] = [];
   try {
     for (const [path, mode, body] of rows) {
       const target = join(dir, path);
-      if (index.has(path)) {
+      if (existing.has(path)) {
         const backup = target + '.' + randomUUID();
         renameSync(target, backup);
         backups.push(backup);
