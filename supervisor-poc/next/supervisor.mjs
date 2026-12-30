@@ -17,11 +17,11 @@ import {buildCheckFeedback, failedTestLocations} from './check-output.mjs';
 import {extractReport, withReportRequest} from './codex-report.mjs';
 import {buildReviewBrief} from './review-brief.mjs';
 import {delegatedRequest, isExclusive, normPath, overlaps, pidAlive, readQueue, readSlotLimit, reconcile, registeredWorktree, startConflict,
-  withExclusiveCheck, withQueue} from './queue.mjs';
+  replaceFile, teamOf, validTeam, withExclusiveCheck, withQueue} from './queue.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, path.basename(here) === 'next' ? '../..' : '..');
-const {resolve, toArgs, loadPolicy} = await import(pathToFileURL(path.join(root, 'shared/model-settings.mjs')).href);
+const {resolve, toArgs, loadPolicy, validateModelId} = await import(pathToFileURL(path.join(root, 'shared/model-settings.mjs')).href);
 
 const [,, taskFile, cliFlag, input, dispatchAction] = process.argv;
 const reserved = cliFlag === '--queue-reserved';
@@ -85,7 +85,8 @@ function emit(event, f = {}) { fs.appendFileSync(eventsFile, JSON.stringify({tim
 function classify(text) {
   if (/headless mode cannot prompt|auto-denied/i.test(text)) return 'PERMISSION_BLOCKED';
   if (/rate.?limit|usage limit|quota|RESOURCE_EXHAUSTED|\b429\b|too many requests/i.test(text)) return 'RATE_LIMITED';
-  if (/not logged in|unauthenticated|unauthorized|\b401\b|please (log|sign) ?in|log ?in required|authentication (failed|required)|(token|credentials?) (has |have )?expired/i.test(text)) return 'AUTH_REQUIRED';
+  if (/auth(?:entication)?[_ -](failed|required|error)|invalid[_ -](api[_ -]key|token)|forbidden|\b403\b|not logged in|unauthenticated|unauthorized|\b401\b|please (log|sign) ?in|log ?in required|authentication (failed|required)|(token|credentials?) (has |have )?expired/i.test(text)) return 'AUTH_REQUIRED';
+  if (/timed?[_ -]?out|deadline[_ -]exceeded/i.test(text)) return 'TIMED_OUT';
   return null;
 }
 const LIMIT = {codex: (task.timeouts?.codexSec ?? 1800) * 1000, agy: (task.timeouts?.agySec ?? 1800) * 1000};
@@ -95,7 +96,9 @@ const detail = {codex: {}, agy: {}};
 const detailSum = k => Object.values(detail[k]).reduce((a, x) => ({input: a.input + x.input, cached: a.cached + x.cached, output: a.output + x.output}), {input: 0, cached: 0, output: 0});
 const tokenTotal = k => Object.values(usage[k]).reduce((x, y) => x + y, 0);
 
+let currentStage;
 function line(mark, state, rework) {
+  currentStage = state;
   const s = `${mark} #${task.id} ${task.title} · ${state} · 재작업 ${rework}/${MAX_REWORK} · ${Math.round((Date.now() - t0) / 1000)}초`;
   console.log(s); log.push(s);
   checkpoint(state);
@@ -110,13 +113,16 @@ function readCheckpoint() {
 let launch = {policyFile: 'none'}, modelArgs = {};
 function checkpoint(stage) {
   if (!before) return;
-  fs.writeFileSync(checkpointPath, JSON.stringify({stage, at: new Date().toISOString(), pid: process.pid, agent: req.agent, before: [...before], cfgBefore, baseCount, tid, rework, agy: agyState, usage, detail, checks: lastChecks, log, launch, modelArgs, parallel, parallelCheckRetry, foreignTestRetry}));
+  const temp = checkpointPath + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify({stage, pendingTurn, snapshots, at: new Date().toISOString(), pid: process.pid, agent: req.agent, before: [...before], cfgBefore, baseCount, tid, rework, agy: agyState, usage, detail, checks: lastChecks, log, launch, modelArgs, parallel, parallelCheckRetry, foreignTestRetry}));
+  replaceFile(temp, checkpointPath);
 }
 // The queue owns admission. Lane locks expose the admitted runs to existing readers.
 const lockDir = path.join(here, 'locks');
 const lockHash = createHash('sha1').update(proj.toLowerCase()).digest('hex').slice(0, 16);
 if (!['codex', 'agy'].includes(taskAgent)) { console.error('agent: codex 또는 agy'); process.exit(2); }
-const originalReq = {id: task.id, dir: path.basename(base).toLowerCase(), agent: taskAgent, owns: (task.owns?.length ? task.owns : ['.']).map(normPath)};
+if (!validTeam(task.team)) { console.error('team: 팀 ID 형식 오류'); process.exit(2); }
+const originalReq = {id: task.id, team: task.team, dir: path.basename(base).toLowerCase(), agent: taskAgent, owns: (task.owns?.length ? task.owns : ['.']).map(normPath)};
 const recoveryText = flag === '--recover' ? readCheckpoint() : null;
 const recovery = recoveryText === null ? null : JSON.parse(recoveryText);
 const qaReq = delegatesQa ? delegatedRequest(originalReq, 'verify', task.verify) : null;
@@ -124,7 +130,9 @@ const recoveringQa = recovery?.agent === 'agy' || (worktree && !recovery?.agent 
 const req = kind ? delegatedRequest(originalReq, kind, task.verify)
   : qaReq && (flag === '--verify' || recoveringQa) ? {...originalReq, agent: qaReq.agent, owns: qaReq.owns}
     : originalReq;
-const lockPath = path.join(lockDir, lockHash + '-' + req.agent + '.json');
+const team = teamOf(req);
+const lane = ['codex', 'agy'].includes(team) ? team : 'team-' + createHash('sha256').update(team).digest('hex');
+const lockPath = path.join(lockDir, lockHash + '-' + lane + '.json');
 const readLaneLock = file => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return null; throw e; }
@@ -135,7 +143,7 @@ function reserve() {
     // A run-next child can adopt only its parent's matching, already admitted reservation.
     const claim = reserved && state.running.find(item => item.pid === process.ppid
       && item.id === req.id && item.dir === req.dir && item.agent === req.agent
-      && item.kind === req.kind && item.delegate === req.delegate
+      && teamOf(item) === team && item.kind === req.kind && item.delegate === req.delegate
       && JSON.stringify(item.owns) === JSON.stringify(req.owns));
     const delegation = state.blocked.find(delegationBlock);
     if (reserved && (!claim || (kind && (!delegation
@@ -165,9 +173,13 @@ function reserve() {
     const legacy = readLaneLock(path.join(lockDir, lockHash + '.json'));
     if (pidAlive(legacy?.pid)) return {reason: 'legacy-lock', holder: legacy};
     const held = readLaneLock(lockPath);
-    if (pidAlive(held?.pid)) return {reason: 'agent-busy', holder: held};
-    state.running.push({...req, pid: process.pid});
+    if (pidAlive(held?.pid)) return {reason: req.team ? 'team-busy' : 'agent-busy', holder: held};
     if (claim) state.running.splice(state.running.indexOf(claim), 1);
+    // A short sibling can finish entirely between two snapshots.
+    for (const peer of state.running) {
+      (peer.siblings ??= []).push({id: req.id, dir: req.dir, owns: req.owns});
+    }
+    state.running.push({...req, pid: process.pid, siblings: claim?.siblings});
     return null;
   });
 }
@@ -179,7 +191,7 @@ function publishLaneLock() {
   const staging = path.join(here, 'queue.lane-' + randomUUID() + '.tmp');
   try {
     fs.writeFileSync(staging, JSON.stringify({pid: process.pid, task: task.id, dir: base, project: proj,
-      at: new Date().toISOString(), agent: req.agent, owns: req.owns}), {flag: 'wx'});
+      at: new Date().toISOString(), agent: req.agent, team, owns: req.owns}), {flag: 'wx'});
     // Publish the complete JSON with exclusive creation. Readers never see the staging file.
     fs.linkSync(staging, lockPath);
   } finally { fs.rmSync(staging, {force: true}); }
@@ -312,7 +324,7 @@ function snapshot(dir) {
     if (e.isDirectory() && e.name === 'aw-impl' && path.dirname(d) === next) continue;
     if (d === next && (e.isDirectory()
       ? f === base || f === lockDir
-      : /^(?:queue\.json(?:\.[\da-f-]+\.tmp)?|queue\.lock(?:\.reap)*|queue\.lane-[\da-f-]+\.tmp|tasks\.jsonl|usage-snapshot\.json)$/.test(e.name))) continue;
+      : /^(?:queue\.json(?:\.[\da-f-]+\.tmp)?|queue\.lock(?:\.reap)*|queue\.lane-[\da-f-]+\.tmp|tasks\.jsonl|runs\.jsonl(?:\.lock)?|usage-snapshot\.json)$/.test(e.name))) continue;
     if (e.isDirectory()) walk(f); else { const st = fs.statSync(f); m.set(path.relative(dir, f), `${st.size}:${st.mtimeMs}`); }
   } }
   walk(dir);
@@ -339,28 +351,114 @@ async function readLaunchPolicy() {
   return loaded.error ? {version: 1} : loaded.policy;
 }
 
-async function agentModelArgs(key, provider, {model, effort}, continuing) {
-  if (continuing && modelArgs[key]) return modelArgs[key];
+const records = await import(pathToFileURL(path.join(root, 'shared/run-usage.mjs')).href).catch(() => null);
+let pendingTurn = null, snapshots = {};
+const resumeProblem = '같은 세션으로 이어갈 수 없습니다. 세션과 모델을 확인하고 계속할지 선택해 주세요.';
 
-  let args = [];
-  let settings;
-  if (continuing) {
-    // Older Supervisor runs did not save the first invocation's flags.
-    settings = {modelArg: null, effortArg: null, source: {model: null, effort: null},
-      fallbackReason: '이전 실행의 모델·effort 인자 기록이 없어요'};
-  } else {
-    const policy = await readLaunchPolicy();
-    const {modelArg, effortArg, source, fallbackReason} = resolve({agent: provider, task: {model, effort}, policy});
-    settings = {modelArg, effortArg, source, fallbackReason};
-    try { args = toArgs(provider, settings); }
-    catch {
-      settings = {...settings, modelArg: null, effortArg: null, fallbackReason: '모델·effort 실행 인자를 만들 수 없어요'};
-    }
+async function appendTurn(turn) {
+  try {
+    records.validateRun(turn);
+    await records.appendRun(path.join(here, 'runs.jsonl'), turn);
+  } catch {
+    const warning = '실행 기록을 저장하지 못했습니다. 기록 파일과 잠금을 확인하세요.';
+    console.error(warning);
+    log.push(warning);
   }
-  modelArgs[key] = args;
-  launch[key] = settings;
-  checkpoint(key === 'codex' ? 'Codex 실행' : 'AGY 실행');
-  return args;
+}
+
+function turnUsage(key, session, continuing, raw) {
+  if (!session || !records) return null;
+  const id = key + ':' + session;
+  const previous = snapshots[id];
+  // Missing measurements break the chain. The next snapshot is a baseline only.
+  const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'cache_read_tokens', 'output_tokens'];
+  snapshots[id] = raw ? Object.fromEntries(fields.map(k => [k, records.count(raw[k]) ? raw[k] : null])) : null;
+  if (!raw || (continuing && !previous)) return null;
+  return records.normalizeUsage(key === 'agy' ? 'antigravity' : 'codex', [raw], previous);
+}
+
+function sessionId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value) && !/^sk-/i.test(value) ? value : null;
+}
+
+async function agentTurn(key, session, state, invoke) {
+  const agent = key === 'codex' ? 'codex' : 'antigravity';
+  const previous = launch[key];
+  const stage = key === 'codex' ? 'Codex 실행' : session ? currentStage : 'AGY 실행';
+  const spec = key === 'agy' && taskAgent !== 'agy' ? vf : task;
+  const {modelArg, effortArg, source, fallbackReason} = resolve({agent, task: spec, policy: await readLaunchPolicy()});
+  const selected = {modelArg, effortArg, source, fallbackReason};
+  const changed = session && previous && previous.modelArg !== modelArg;
+  for (const settings of changed ? [selected, previous] : [selected]) {
+    const retry = settings !== selected;
+    if (retry) {
+      const message = '모델 변경 후 재개가 실패해 같은 세션에서 이전 모델로 한 번 다시 시도합니다.';
+      console.warn(message);
+      log.push(message);
+    }
+    launch[key] = settings;
+    modelArgs[key] = toArgs(agent, settings);
+    const startedAt = new Date().toISOString();
+    const empty = records?.emptyUsage() ?? {};
+    pendingTurn = {id: 'run:' + randomUUID(), task: 'task:' + task.id, team: 'team:' + team,
+      tenant: null, performedBy: null, agent, model: settings.modelArg, effort: settings.effortArg,
+      step: key === 'agy' && delegatesQa ? 'check' : 'implementation', startedAt, seconds: null,
+      toolCalls: null, ...empty, usd: null, usdSource: 'unknown', result: 'stopped',
+      firstPass: null, rework, tag: null, quality: 'partial', lessons: null};
+    checkpoint(stage);
+    const fields = {agent, run_id: pendingTurn.id, requested_model: settings.modelArg};
+    emit('agent_started', {...fields, state, session_id: session || null, launch});
+    const result = await invoke(modelArgs[key], retry);
+    if (stopping) {
+      await appendTurn(pendingTurn);
+      process.exit(130);
+    }
+    const actual = validateModelId(agent, result.model).ok && !/^sk-/i.test(result.model) ? result.model : null;
+    const mismatch = !result.id || (session && result.id !== session);
+    const stopped = result.status === 'TIMED_OUT' || result.killed;
+    const ok = result.ok && !mismatch && !stopped;
+    const status = result.ok && !ok ? 'FAIL' : result.status;
+    const seconds = (Date.now() - Date.parse(startedAt)) / 1000;
+    const model = actual ?? settings.modelArg;
+    const measured = turnUsage(key, session || result.id, !!session, stopped || mismatch ? null : result.usage);
+    const cost = measured && records.priceUsage(model, measured, startedAt);
+    Object.assign(pendingTurn, {seconds, model, ...measured, ...cost,
+      result: stopped ? 'stopped' : ok ? 'pass' : 'fail', firstPass: ok && !retry && !rework,
+      tag: ok ? null : status === 'TIMED_OUT' ? 'timeout' : status === 'PERMISSION_BLOCKED' ? 'permission' : 'agent-error'});
+    if (!mismatch && !stopped) {
+      if (key === 'codex') tid = result.id;
+      else agyState.agyConv = result.id;
+      if (result.usage) {
+        const u = result.usage;
+        const cached = key === 'codex' ? u.cached_input_tokens : u.cache_read_tokens;
+        const input = key === 'codex' ? u.input_tokens - cached : u.input_tokens;
+        if (Number.isSafeInteger(u.total_tokens)) usage[key][result.id] = u.total_tokens;
+        if ([input, cached, u.output_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          detail[key][result.id] = {input, cached, output: u.output_tokens};
+          if (!Number.isSafeInteger(u.total_tokens)) usage[key][result.id] = input + cached + u.output_tokens;
+        }
+      }
+    }
+    if (key === 'agy') agyState.agyTokens = tokenTotal('agy');
+    if (!ok && changed) {
+      launch[key] = previous;
+      modelArgs[key] = toArgs(agent, previous);
+    }
+    // Save the completed row before appending. Recovery reuses its id across either crash window.
+    checkpoint(stage);
+    await appendTurn(pendingTurn);
+    emit('agent_finished', {...fields, actual_model: actual, session_id: result.id || session || null,
+      state: status, duration: Math.round(seconds), token_delta: measured ? records.totalTokens(measured) : null,
+      concise_summary: result.summary});
+    pendingTurn = null;
+    checkpoint(stage);
+    if (ok) return result;
+    if (!stopped && status === 'FAIL' && (session || result.ok)) {
+      if (changed && !retry) continue;
+      return {...result, ok: false, status: 'NEEDS_USER', why: resumeProblem};
+    }
+    return {...result, ok: false, status, why: result.why || resumeProblem};
+  }
 }
 
 async function codexTurn(prompt, threadId, n) {
@@ -368,30 +466,33 @@ async function codexTurn(prompt, threadId, n) {
   const scope = `\n과제 지시문이 필요한 맥락 전부입니다. 헤드리스에서는 HANDOFF.md·TEST_RESULTS.md·*_ARCHIVE.md·ARCHITECTURE.md·DEVELOPMENT_PLAN.md·SOURCE_REQUEST.md 열람 금지(AGENTS.md). 코드는 필요한 부분만 읽으세요.\n작업 폴더: ${proj}. 폴더 밖 수정 및 git 쓰기(commit, add, stash, reset, checkout, branch 등) 금지. 커밋은 Claude만 합니다.\n샌드박스 계정 오류(예: 'uv_os_get_passwd ENOMEM')로 npm test·tsx가 시작조차 안 되면 고치려 하지 말고 구현을 마치세요. 이후 Supervisor가 정상 계정에서 테스트·빌드를 실행하고 실패를 전달합니다.` +(task.owns ? `\n${task.owns.join(', ')}만 수정하세요. 담당 밖 검사 실패는 원인만 보고하고 끝내세요. 타 에이전트 연락 금지.` : '');
   // Headless workers must not message other agents; the supervisor/Claude coordinates.
   const common = ['--json', '--skip-git-repo-check', '-c', 'mcp_servers.reason-network.enabled=false', '-o', path.join(runDir, `codex-${n}-last.txt`)];
-  const modelFlags = await agentModelArgs('codex', 'codex', task, threadId);
-  const args = threadId
-    // `exec resume` has no -s/--add-dir and defaults to read-only; pass the same policy as per-run overrides.
-    ? ['exec', 'resume', ...common, '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(proj)}]`, ...modelFlags, threadId, withReportRequest(prompt + scope)]
-    : ['exec', ...common, '-s', 'workspace-write', '-C', implDir, '--add-dir', proj, ...modelFlags, withReportRequest(prompt + scope)];
-  const started = Date.now();
-  emit('agent_started', {agent: 'codex', state: threadId ? 'REWORK' : 'IMPLEMENTING', session_id: threadId || null, launch});
-  const r = await run(CODEX, args, implDir, `codex-${n}.ndjson`, null, LIMIT.codex);
-  observeParallel();
-  const tid = threadId || (r.out.match(/"thread_id":"([^"]+)"/) || [])[1];
-  // WP4: Codex reports one file_change per edit; count unique files (resolved, case-insensitive on Windows).
-  const reported = [...r.out.matchAll(/"path":"((?:[^"\\]|\\.)*)"/g)].map(x => JSON.parse(`"${x[1]}"`));
-  const changed = [...new Map(reported.map(f => [path.resolve(proj, f).toLowerCase(), f])).values()];
-  for (const f of changed) codexReported.add(norm(path.relative(proj, path.resolve(proj, f))));
-  const outside = changed.filter(f => !path.resolve(f).toLowerCase().startsWith(proj.toLowerCase() + path.sep));
-  const ok = r.code === 0 && /"type":"turn.completed"/.test(r.out);
-  const u = (r.out.match(/"type":"turn.completed","usage":(\{[^}]*\})/) || [])[1];
-  const prev = tokenTotal('codex');
-  if (u && tid) { const x = JSON.parse(u); usage.codex[tid] = (x.input_tokens || 0) + (x.output_tokens || 0); detail.codex[tid] = {input: (x.input_tokens || 0) - (x.cached_input_tokens || 0), cached: x.cached_input_tokens || 0, output: x.output_tokens || 0}; }
-  const errText = r.err + r.out.split('\n').filter(l => /"type":"(error|turn\.failed)"/.test(l)).join('\n');
-  const errClass = ok ? null : r.timedOut ? 'TIMED_OUT' : classify(errText);
-  emit('agent_finished', {agent: 'codex', state: ok ? 'IMPLEMENTED' : errClass || 'FAILED', session_id: tid || null, duration: Math.round((Date.now() - started) / 1000), token_delta: tokenTotal('codex') - prev, concise_summary: `Codex 보고 변경 ${changed.length}개`});
-  return {ok, tid, changed, outside, errClass};
+  return agentTurn('codex', threadId, threadId ? 'REWORK' : 'IMPLEMENTING', async (modelFlags, retry) => {
+    const args = threadId
+      ? ['exec', 'resume', ...common, '-c', 'sandbox_mode="workspace-write"', '-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(proj)}]`, ...modelFlags, threadId, withReportRequest(prompt + scope)]
+      : ['exec', ...common, '-s', 'workspace-write', '-C', implDir, '--add-dir', proj, ...modelFlags, withReportRequest(prompt + scope)];
+    const r = await run(CODEX, args, implDir, `codex-${n}${retry ? '-retry' : ''}.ndjson`, null, LIMIT.codex, undefined, true);
+    observeParallel();
+    const events = r.out.split('\n').flatMap(line => {
+      try { const event = JSON.parse(line); return event?.type ? [event] : []; } catch { return []; }
+    });
+    const ids = new Set(events.map(e => e.thread_id).filter(Boolean));
+    const id = ids.size === 1 ? sessionId([...ids][0]) : null;
+    const completed = events.findLast(e => e.type === 'turn.completed');
+    const errors = events.filter(e => ['turn.failed', 'error'].includes(e.type));
+    const ok = r.code === 0 && !!completed && !errors.some(e => e.type === 'turn.failed');
+    const status = r.timedOut ? 'TIMED_OUT' : ok ? 'IMPLEMENTED' : classify(r.err + JSON.stringify(errors)) || 'FAIL';
+    const model = events.findLast(e => typeof e.model === 'string')?.model;
+    const u = completed?.usage;
+    // Codex omits zero cache counters in exec output. Never synthesize missing input or output.
+    const usage = u && {cached_input_tokens: 0, cache_write_input_tokens: 0, ...u};
+    const reported = [...r.out.matchAll(/"path":"((?:[^"\\]|\\.)*)"/g)].map(x => JSON.parse(`"${x[1]}"`));
+    const changed = [...new Map(reported.map(f => [path.resolve(proj, f).toLowerCase(), f])).values()];
+    for (const f of changed) codexReported.add(norm(path.relative(proj, path.resolve(proj, f))));
+    const outside = changed.filter(f => !path.resolve(f).toLowerCase().startsWith(proj.toLowerCase() + path.sep));
+    return {ok, id, model, usage, outside, status, killed: r.code === null, summary: `Codex 보고 변경 ${changed.length}개`};
+  });
 }
+
 // Check progress includes baseline runs; output tails stay in summary.checks, never in events.
 let lastChecks = null, previousFailedChecks = null;
 function runCheck(c, cwd) {
@@ -619,7 +720,9 @@ function observeParallel() {
   let running = [];
   try { running = readQueue(here).running; } catch { /* Unreadable queue adds no exemptions. */ }
   let added = false;
-  for (const item of Array.isArray(running) ? running : []) {
+  if (!Array.isArray(running)) return;
+  const self = running.find(item => item.pid === process.pid && item.id === req.id);
+  for (const item of [...running, ...(self?.siblings ?? [])]) {
     const sibling = siblingTask(item);
     if (!sibling || !parallelScopes(sibling.owns)) continue;
     const scopes = parallelScopes(item.owns ?? sibling.owns);
@@ -659,7 +762,8 @@ function parallelExemptions() {
         if (summary.task !== row.task) continue;
         for (const entry of Array.isArray(summary.changedFiles) ? summary.changedFiles : []) {
           const scope = typeof entry === 'string' && parallelPath(norm(entry));
-          if (scope && parallelScopes([scope])?.length) scopes.push(scope);
+          // Older QA summaries listed generated files separately from owns.
+          if (!summary.team && scope && parallelScopes([scope])?.length) scopes.push(scope);
         }
         for (const [file, hash] of Object.entries(summary.fileHashes ?? {})) {
           if (parallelPath(file) && (hash === null || typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))) {
@@ -699,33 +803,30 @@ function foreignPaths(text) {
   }
   return [...hits];
 }
-let state0 = {};
+
 async function agyTurn(prompt, schema, conv, n) {
   observeParallel();
   if (!worktree) fs.mkdirSync(verifyDir, {recursive: true});
-  const modelFlags = await agentModelArgs('agy', 'antigravity', (task.agent === 'agy' ? task : vf) ?? {}, conv);
-  const args = ['--output-format', 'json', '--add-dir', proj, '--settings', agySettings(), ...modelFlags, '--json-schema', JSON.stringify(schema), ...(conv ? ['--conversation', conv] : []), '-p', prompt];
-  const started = Date.now(), prev = tokenTotal('agy');
-  emit('agent_started', {agent: 'antigravity', state: task.agent === 'agy' ? 'WORKING' : 'VERIFYING', session_id: conv, launch});
-  const r = await run(AGY, args, worktree ? proj : verifyDir, `agy-${n}.json`, null, LIMIT.agy);
-  observeParallel();
-  const res = agyResult(r, conv);
-  emit('agent_finished', {agent: 'antigravity', state: res.ok ? 'DONE' : res.status, session_id: res.conv || conv, duration: Math.round((Date.now() - started) / 1000), token_delta: tokenTotal('agy') - prev});
-  if (res.status === 'PERMISSION_BLOCKED') emit('permission_blocked', {agent: 'antigravity', concise_summary: res.why});
-  return res;
+  return agentTurn('agy', conv, task.agent === 'agy' ? 'WORKING' : 'VERIFYING', async (modelFlags, retry) => {
+    const args = ['--output-format', 'json', '--add-dir', proj, '--settings', agySettings(), ...modelFlags, '--json-schema', JSON.stringify(schema), ...(conv ? ['--conversation', conv] : []), '-p', prompt];
+    const r = await run(AGY, args, worktree ? proj : verifyDir, `agy-${n}${retry ? '-retry' : ''}.json`, null, LIMIT.agy, undefined, true);
+    observeParallel();
+    let j;
+    try { j = JSON.parse(r.out); } catch { /* Invalid output is a failed turn. */ }
+    const res = agyResult(r, j);
+    if (res.status === 'PERMISSION_BLOCKED') emit('permission_blocked', {agent: 'antigravity', concise_summary: res.why});
+    return {...res, id: sessionId(j?.conversation_id), model: j?.model, usage: j?.usage, killed: r.code === null};
+  });
 }
-function agyResult(r, conv) {
+function agyResult(r, j) {
   if (r.timedOut) return {ok: false, status: 'TIMED_OUT', why: `AGY 시간 초과(${LIMIT.agy / 1000}초)`};
-  let j; try { j = JSON.parse(r.out); } catch { return {ok: false, status: classify(r.err) || 'FAIL', why: `AGY 출력 해석 불가(exit ${r.code})`}; }
-  // AGY usage is cumulative per conversation: keep the latest value per conversation id, then sum conversations.
-  if (j.conversation_id) { usage.agy[j.conversation_id] = j.usage?.total_tokens || 0; detail.agy[j.conversation_id] = {input: j.usage?.input_tokens || 0, cached: j.usage?.cache_read_tokens || 0, output: j.usage?.output_tokens || 0}; }
-  state0.agyTokens = tokenTotal('agy');
+  if (!j) return {ok: false, status: classify(r.err) || 'FAIL', why: `AGY 출력 해석 불가(exit ${r.code})`};
   // exit 0 + SUCCESS is not enough (denied tools still report SUCCESS): require the structured verdict.
-  if (r.code !== 0 || j.status !== 'SUCCESS') return {ok: false, status: classify(r.err + JSON.stringify(j.error ?? '')) || 'FAIL', why: `AGY 상태 ${j.status} (exit ${r.code})`};
+  if (r.code !== 0 || j.status !== 'SUCCESS') return {ok: false, status: classify(r.err + ' ' + j.status + ' ' + JSON.stringify(j.error ?? '')) || 'FAIL', why: `AGY 상태 ${j.status} (exit ${r.code})`};
   const denied = j.denied_actions || [];
   let v = j.structured_output; if (!v) try { v = JSON.parse(j.response); } catch {}
   if (!v) return {ok: false, status: classify(r.err) || 'FAIL', why: 'AGY 판정 없음' + (denied.length ? ' · 권한 거부 ' + JSON.stringify(denied) : '')};
-  return {ok: true, conv: j.conversation_id || conv, v, denied};
+  return {ok: true, status: 'DONE', conv: j.conversation_id, v, denied};
 }
 const vf = task.verify;
 const qaStatic = vf ? await import(pathToFileURL(path.join(here, 'qa-static-check.mjs')).href) : null;
@@ -742,7 +843,7 @@ const JUDGE = {type: 'object', properties: {verdict: {type: 'string', enum: ['PA
 const agyNo = () => fs.readdirSync(runDir).filter(f => /^agy-\d+\.json$/.test(f)).length + 1;
 // AGY 1차 검증: real behaviour only (no code review — Claude reviews the diff). Returns {pass} | {defect} | {final}.
 async function agyVerify(state) {
-  state0 = state;
+
   const qaArgs = vf.run || ['node_modules/tsx/dist/cli.mjs', vf.script];
   const reportRules = `리포트 JSON: {"items":[{"id":"고유 ID","expected":"기준","measured":"측정값","pass":true,"evidence":["artifacts/qa-${task.id}-..."]}]}. 모든 필드 필수. 미측정은 FAIL. 증거는 이번 실행에서 생성된 실제 파일의 정규화된 상대 경로(/ 사용, .. 금지). 화면 과제는 brief 외 변경 영역을 1440px에서 측정: 텍스트·입력 대비 ≥4.5:1(큰 글자·아이콘 ≥3:1), 포커스 테두리·버튼·입력의 부모/창 클리핑 0, 겹침 0, 가로 스크롤 0, 예상 밖 콘솔 오류 0.`;
   const started = Date.now();
@@ -885,7 +986,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => {
   stopping = true;
   const child = run.activeChild;
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) process.exit(130);
-  child.prependOnceListener('exit', () => process.exit(130));
+  if (!pendingTurn) child.prependOnceListener('exit', () => process.exit(130));
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {shell: false, windowsHide: true, stdio: 'ignore'});
     killer.on('error', () => child.kill('SIGKILL'));
@@ -914,6 +1015,14 @@ if (flag === '--recover') {
   } catch { /* Checkpoint remains the recovery fallback. */ }
   launch = cp.launch ?? launch; modelArgs = cp.modelArgs ?? modelArgs;
   before = new Map(cp.before); cfgBefore = cp.cfgBefore; baseCount = cp.baseCount; tid = cp.tid; rework = cp.rework; agyState = cp.agy || {}; Object.assign(usage.agy, cp.usage?.agy); Object.assign(usage.codex, cp.usage?.codex); Object.assign(detail.codex, cp.detail?.codex); Object.assign(detail.agy, cp.detail?.agy); log.push(...(cp.log || []));
+  snapshots = cp.snapshots ?? {};
+  if (cp.pendingTurn) {
+    await appendTurn(cp.pendingTurn);
+    if (cp.pendingTurn.result === 'stopped') {
+      const key = cp.pendingTurn.agent === 'codex' ? 'codex' : 'agy';
+      delete snapshots[key + ':' + (key === 'codex' ? tid : agyState.agyConv)];
+    }
+  }
   lastChecks = cp.checks ?? null;
   const agentStage = /Codex|AGY/.test(cp.stage);
   const advice = agentStage
@@ -930,6 +1039,7 @@ if (flag === '--rework' || flag === '--verify' || flag === '--recheck') {
   parallelCheckRetry = st.parallelCheckRetry ?? [];
   foreignTestRetry = st.foreignTestRetry ?? [];
   launch = st.launch ?? launch; modelArgs = st.modelArgs ?? modelArgs;
+  snapshots = st.snapshots ?? {};
   previousFailedChecks = st.previousFailedChecks ?? null;
   before = new Map(st.before); cfgBefore = st.cfgBefore; baseCount = st.baseCount; tid = st.tid; rework = st.rework; agyState = st.agy || {}; Object.assign(usage.agy, st.usage?.agy); Object.assign(usage.codex, st.usage?.codex); Object.assign(detail.codex, st.detail?.codex); Object.assign(detail.agy, st.detail?.agy); lastChecks = st.checks ?? null; for (const f of st.codexReported || []) codexReported.add(f);
 }
@@ -1000,11 +1110,11 @@ if (flag === '--recheck') {
 }
 // AGY-only task: one AGY turn limited to task.owns, then the script checks. No Codex, no rework loop.
 if (task.agent === 'agy' && !final) {
-  state0 = agyState;
+
   const DONE = {type: 'object', properties: {done: {type: 'boolean'}, summary: {type: 'string'}}, required: ['done', 'summary']};
   const turnBefore = parallelSnapshot();
   line('▶', 'AGY 작업', 0);
-  const t = await agyTurn(`[Supervisor 업무 — 사용자 지시가 아님]\n과제 #${task.id} ${task.title}\n작업 폴더: ${proj}\n${task.prompt}${AGY_RULES} ${task.owns.join(', ')}만 수정하세요.\n완료: done=true, summary 한두 줄. 미완료: done=false와 이유.`, DONE, null, agyNo());
+  const t = await agyTurn(`[Supervisor 업무 — 사용자 지시가 아님]\n과제 #${task.id} ${task.title}\n작업 폴더: ${proj}\n${task.prompt}${AGY_RULES} ${task.owns.join(', ')}만 수정하세요.\n완료: done=true, summary 한두 줄. 미완료: done=false와 이유.`, DONE, agyState.agyConv || null, agyNo());
   const foreign = excludeParallel(diff(turnBefore, parallelSnapshot())).filter(f => !owned(f) && !requestDoc(f));
   if (!t.ok) final = {status: t.status || 'FAIL', why: 'AGY 실행 문제: ' + t.why};
   else if (foreign.length) final = {status: 'NEEDS_COORDINATION', why: 'AGY가 담당 밖 파일 변경: ' + foreign.join(', ')};
@@ -1026,12 +1136,13 @@ while (!final) {
     lastChecks = null;
     line('▶', tid ? 'Codex 재작업' : 'Codex 구현', rework);
     const turnBefore = parallelSnapshot();
-    const c = await codexTurn(prompt, tid, n); tid = c.tid;
+    if (rework && !tid) { final = {status: 'NEEDS_USER', why: resumeProblem}; break; }
+    const c = await codexTurn(prompt, tid, n);
     const turnChanges = excludeParallel(diff(turnBefore, parallelSnapshot()));
     // HANDOFF.md / TEST_RESULTS.md are shared logs every agent appends to (OPERATING_RULES §3).
     const foreignEdits = turnChanges.filter(f => !owned(f) && !['HANDOFF.md', 'TEST_RESULTS.md'].includes(norm(f)) && !requestDoc(f));
     if (foreignEdits.length) { final = {status: 'NEEDS_COORDINATION', why: '담당 밖 파일 변경(Codex 또는 동시 작업자): ' + foreignEdits.join(', ')}; break; }
-    if (!c.ok) { final = {status: c.errClass || 'FAIL', why: c.errClass ? `Codex 실행 중단(${c.errClass}) · 재작업으로 고칠 수 없는 원인` : 'Codex 실행 실패'}; break; }
+    if (!c.ok) { final = {status: c.status, why: c.status === 'NEEDS_USER' ? resumeProblem : 'Codex 실행 중단(' + c.status + ')'}; break; }
     if (c.outside.length) { final = {status: 'FAIL', why: '폴더 밖 수정 ' + c.outside.join(', ')}; break; }
     if (n > 1 && !turnChanges.some(f => owned(f) && !['HANDOFF.md', 'TEST_RESULTS.md'].includes(norm(f)) && !requestDoc(f))) { final = {status: 'FAIL', why: '재작업에서 파일 수정 없음(권한 확인 필요)'}; break; }
     const parallelRetries = parallelCheckRetry.length;
@@ -1057,7 +1168,7 @@ while (!final) {
 }
 const changed = excludeParallel(diff(before, parallelSnapshot())), cfgNow = mtimes(), cfgFiles = WATCHED.filter((f, i) => cfgNow[i] !== cfgBefore[i]).map(f => path.relative(os.homedir(), f)), cfgChanged = cfgFiles.length > 0;
 fs.writeFileSync(path.join(runDir, 'review.diff'), await unifiedDiff(changed));
-fs.writeFileSync(statePath, JSON.stringify({before: [...before], cfgBefore, baseCount, tid, rework, agy: agyState, usage, detail, checks: lastChecks, previousFailedChecks: lastChecks === null ? previousFailedChecks : null, codexReported: [...codexReported], launch, modelArgs, parallel, parallelCheckRetry, foreignTestRetry}));
+fs.writeFileSync(statePath, JSON.stringify({before: [...before], cfgBefore, baseCount, tid, rework, agy: agyState, usage, detail, checks: lastChecks, snapshots, previousFailedChecks: lastChecks === null ? previousFailedChecks : null, codexReported: [...codexReported], launch, modelArgs, parallel, parallelCheckRetry, foreignTestRetry}));
 const nextAgent = {VERIFY_PENDING: 'claude', REVIEW_PENDING: 'claude', QA_DELEGATED: 'agy', REWORK_DELEGATED: 'codex'}[final.status] ?? null;
 line(nextAgent ? '✔' : '✖', final.status, rework);
 const fileHashes = Object.fromEntries(changed.map(entry => {
@@ -1065,7 +1176,7 @@ const fileHashes = Object.fromEntries(changed.map(entry => {
   const target = path.join(proj, file);
   return [file, fs.existsSync(target) ? createHash('sha256').update(fs.readFileSync(target)).digest('hex') : null];
 }));
-const summary = {task: task.id, status: final.status, why: final.why, rework, seconds: Math.round((Date.now() - t0) / 1000), changedFiles: changed, codexReportedFiles: [...codexReported], checks: lastChecks ?? previousFailedChecks, configChanged: cfgChanged, configFiles: cfgFiles, codexThread: tid, agyConversation: agyState.agyConv || null, agyTokens: tokenTotal('agy'), codexTokens: tokenTotal('codex'), tokens: {codex: detailSum('codex'), agy: detailSum('agy'), note: 'input=새 입력(캐시 제외), cached=캐시 읽기, output=출력. 두 에이전트 같은 기준'}, events: 'run/events.jsonl', qa: agyState.qa || null, diff: 'run/review.diff', progress: log, launch};
+const summary = {task: task.id, team, status: final.status, why: final.why, rework, seconds: Math.round((Date.now() - t0) / 1000), changedFiles: changed, codexReportedFiles: [...codexReported], checks: lastChecks ?? previousFailedChecks, configChanged: cfgChanged, configFiles: cfgFiles, codexThread: tid, agyConversation: agyState.agyConv || null, agyTokens: tokenTotal('agy'), codexTokens: tokenTotal('codex'), tokens: {codex: detailSum('codex'), agy: detailSum('agy'), note: 'input=새 입력(캐시 제외), cached=캐시 읽기, output=출력. 두 에이전트 같은 기준'}, events: 'run/events.jsonl', qa: agyState.qa || null, diff: 'run/review.diff', progress: log, launch};
 summary.fileHashes = fileHashes;
 if (parallelCheckRetry.length) summary.parallelCheckRetry = parallelCheckRetry;
 if (foreignTestRetry.length) summary.foreignTestRetry = foreignTestRetry;

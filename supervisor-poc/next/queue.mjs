@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 export const SECURITY_FILES = ['backend/server.ts', 'backend/workplace-api.ts', 'backend/auto-approve.ts', 'backend/approval.ts', 'backend/runtime.ts', 'desktop/main.ts', 'desktop/policy.ts', 'desktop/preload.ts', 'desktop/supervisor-ipc.ts', 'hooks/'];
 const RULE_FILES = ['agents.md', 'operating_rules.md', 'claude.md', 'docs/header_rules.md'];
 export const USAGE_THRESHOLD = 80;
-export const USAGE_MAX_AGE_MS = 15 * 60 * 1000;
+export const USAGE_MAX_AGE_MS = 10 * 60 * 1000;
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 10000;
 
@@ -33,12 +33,20 @@ export function slotLimit(snapshot, now = Date.now()) {
   const {usedPercent, readAt} = snapshot?.fivehour ?? {};
   const age = now - (typeof readAt === 'string' ? Date.parse(readAt) : NaN);
   return Number.isFinite(usedPercent) && usedPercent >= 0 && usedPercent < USAGE_THRESHOLD
-    && age >= 0 && age <= USAGE_MAX_AGE_MS ? 2 : 1;
+    && age >= 0 && age < USAGE_MAX_AGE_MS ? 2 : 1;
 }
 
 export function readSlotLimit(here) {
   try { return slotLimit(JSON.parse(fs.readFileSync(path.join(here, 'usage-snapshot.json'), 'utf8'))); }
   catch { return 1; }
+}
+
+export function validTeam(team) {
+  return team === undefined || (typeof team === 'string' && /^(?:team:)?[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}$/.test(team) && !/^(?:team:)?sk-/i.test(team));
+}
+
+export function teamOf(item) {
+  return item.team?.replace(/^team:/, '') ?? item.agent;
 }
 
 export function startConflict(state, req, limit) {
@@ -49,8 +57,8 @@ export function startConflict(state, req, limit) {
   }
   const duplicate = running.find(item => item.id === req.id || item.dir === req.dir);
   if (duplicate) return conflict('duplicate', duplicate);
-  const sameAgent = running.find(item => item.agent === req.agent);
-  if (sameAgent) return conflict('agent-busy', sameAgent);
+  const sameTeam = running.find(item => teamOf(item) === teamOf(req));
+  if (sameTeam) return conflict(req.team || sameTeam.team ? 'team-busy' : 'agent-busy', sameTeam);
   if (running.length >= limit) return conflict('quota', running[0]);
   const exclusive = isExclusive(req.owns) ? running[0] : running.find(item => isExclusive(item.owns));
   if (exclusive) return conflict('exclusive', exclusive);
@@ -151,6 +159,17 @@ function tryLock(file) {
 
 const wait = new Int32Array(new SharedArrayBuffer(4));
 
+// Windows can briefly deny replacement while a status reader has the old file open.
+export function replaceFile(temp, file) {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(temp, file); return; }
+    catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 20) throw error;
+      Atomics.wait(wait, 0, 0, 10);
+    }
+  }
+}
+
 // Transactions are synchronous so the Supervisor exit handler can commit them.
 export function withQueue(here, fn) {
   const file = path.join(here, 'queue.json');
@@ -169,7 +188,7 @@ export function withQueue(here, fn) {
     try {
       fs.writeFileSync(temporary, JSON.stringify(state, null, 2) + '\n', {flag: 'wx'});
       if (!lock.ownsLock()) throw Error('queue.lock 소유권을 잃었습니다');
-      fs.renameSync(temporary, file);
+      replaceFile(temporary, file);
     } finally { fs.rmSync(temporary, {force: true}); }
     return result;
   } finally { lock.release(); }
@@ -209,6 +228,6 @@ export function registeredWorktree(root, target) {
 
 export function delegatedRequest(req, kind, verify) {
   const {id, dir, owns} = req;
-  return {id, dir, agent: kind === 'verify' ? 'agy' : 'codex', delegate: true, kind,
+  return {id, dir, team: req.team, agent: kind === 'verify' ? 'agy' : 'codex', delegate: true, kind,
     owns: kind === 'verify' ? [...new Set([...owns, normPath(verify.script), normPath(verify.report)])] : owns};
 }

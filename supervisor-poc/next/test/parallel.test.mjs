@@ -38,6 +38,8 @@ function sandbox(t) {
   for (const dir of [markers, path.join(project, 'shared'), home]) {
     fs.mkdirSync(dir, {recursive: true});
   }
+  fs.mkdirSync(path.join(project, 'config'));
+  for (const file of ['shared/run-usage.mjs', 'config/prices.json']) fs.copyFileSync(path.join(next, '../..', file), path.join(project, file));
   const modelSettings = path.join('shared', 'model-settings.mjs');
   fs.copyFileSync(path.join(next, '../..', modelSettings), path.join(project, modelSettings));
   for (const file of ['supervisor.mjs', 'dispatch.mjs', 'queue.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs',
@@ -77,12 +79,12 @@ function sandbox(t) {
     cliWith: (env, ...args) => launch('dispatch.mjs', args, {}, env),
     supervise: (name, env = {}, ...args) => launch('supervisor.mjs', [path.join(here, name, 'task.json'), ...args], {}, env),
     started: agent => path.join(markers, agent + '.started'),
-    start(agent, id, owns = [agent + '.txt'], checks = [], env = {}) {
+    start(agent, id, owns = [agent + '.txt'], checks = [], env = {}, team) {
       const dir = path.join(here, 'task-' + id);
       fs.mkdirSync(dir);
       const taskFile = path.join(dir, 'task.json');
       fs.writeFileSync(taskFile, JSON.stringify({
-        id, title: agent + ' parallel fixture', project: '../../..', agent,
+        id, title: agent + ' parallel fixture', project: '../../..', agent, team,
         prompt: 'Wait for release.', owns, checks,
       }));
       return launch('supervisor.mjs', [taskFile], {id, dir, agent, started: path.join(markers, agent + '.started')}, env);
@@ -1779,4 +1781,82 @@ test('PL integration checks current HEAD and stages only approved paths', {timeo
   assert.equal(fs.existsSync(tree), false);
   assert.equal(fs.existsSync(path.join(s.project, 'node_modules')), true);
   assert.ok(s.read(task + '/run/integrate.json'));
+});
+
+test('Teams require fresh, known usage', async () => {
+  const {slotLimit} = await import('../queue.mjs');
+  const now = Date.now();
+  for (const [age, usedPercent, limit] of [[600000, 2, 1], [601000, 2, 1], [599000, 2, 2], [500, null, 1]]) {
+    assert.equal(slotLimit({fivehour: {readAt: new Date(now - age).toISOString(), usedPercent}}, now), limit);
+  }
+});
+
+for (const mode of ['finish', 'foreign', 'crash']) test('Teams overlap two Codex processes ' + mode, {timeout}, async t => {
+  const s = sandbox(t);
+  s.snapshot();
+  function start(id, team, file) {
+    const run = s.start('codex', id, [file], [], {SUPERVISOR_FIXTURE_BUSY: team + '.started',
+      SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{file}])}, team);
+    run.started = s.started(team);
+    return run;
+  }
+  const one = start(601, 'red', 'one.txt');
+  await waitForStarts(t, one);
+  await expectCode(start(603, 'red', 'three.txt'), 3, /team-busy/);
+  await expectCode(start(604, 'blue', 'one.txt'), 3, /owns-overlap/);
+  const two = start(602, 'blue', 'two.txt');
+  await waitForStarts(t, one, two);
+  assert.deepEqual(s.read('queue.json').running.map(item => item.pid), [one.child.pid, two.child.pid]);
+  assert.equal(fs.readdirSync(path.join(s.here, 'locks')).length, 2);
+  if (mode === 'crash') {
+    one.child.kill('SIGKILL');
+    process.kill(Number(fs.readFileSync(one.started, 'utf8')), 'SIGKILL');
+    await one.done;
+    await expectCode(s.supervise('task-601', {}, '--recover'), 0);
+    assert.equal(s.read('task-601/run/summary.json').status, 'INTERRUPTED');
+    assert.equal(s.read('queue.json').running[0].pid, two.child.pid);
+    const record = s.read('runs.jsonl');
+    assert.equal(record.result, 'stopped');
+    assert.equal(record.input, null);
+    assert.equal(record.usd, null);
+    await expectCode(s.supervise('task-601', {}, '--recover'), 2);
+  }
+  if (mode === 'foreign') projectEdit(s, 'outside.txt');
+  s.release();
+  const status = mode === 'foreign' ? 'NEEDS_COORDINATION' : 'VERIFY_PENDING';
+  if (mode !== 'crash') await assertCompleted(one, status);
+  await assertCompleted(two, status);
+  assert.equal(fs.readdirSync(path.join(s.here, 'locks')).length, 0);
+  assert.equal(fs.readFileSync(path.join(s.here, 'runs.jsonl'), 'utf8').trim().split('\n').length, 2);
+});
+
+test('Teams run-next adopts a second Codex reservation and lists both', {timeout}, async t => {
+  const s = sandbox(t);
+  s.snapshot();
+  const one = s.start('codex', 701, ['one.txt'], [], {}, 'red');
+  await waitForStarts(t, one);
+  await expectCode(submit(s, specFor('team-two', 702, 'codex', {worktree: false, team: 'blue'}), 'enqueue'), 0);
+  const two = s.cliWith({SUPERVISOR_FIXTURE_BUSY: 'blue.started'}, 'run-next', 'codex');
+  await waitForStarts(t, Object.assign(two, {started: s.started('blue'), agent: 'codex'}));
+  const running = s.read('queue.json').running;
+  assert.equal(running.length, 2);
+  assert.notEqual(running[1].pid, two.child.pid);
+  assert.match(await expectCode(s.cli('list'), 0), /codex 실행 #701\(red\), #702\(blue\)/);
+  s.release();
+  await assertCompleted(one, 'VERIFY_PENDING');
+  await expectCode(two, 0);
+  assert.equal(s.read('team-two/run/summary.json').status, 'VERIFY_PENDING');
+});
+
+test('Teams preserve the project-wide legacy lock and delegation identity', {timeout}, async t => {
+  const s = sandbox(t);
+  const {delegatedRequest, canStart} = await import('../queue.mjs');
+  const task = {id: 801, dir: 'task-801', team: 'red', agent: 'codex', owns: ['one.txt']};
+  const qa = delegatedRequest(task, 'verify', {script: 'verify.js', report: 'qa.json'});
+  assert.equal(qa.team, task.team);
+  assert.equal(delegatedRequest(task, 'rework').team, task.team);
+  assert.equal(canStart({running: [qa], blocked: []}, {...task, id: 802, dir: 'task-802', owns: ['two.txt']}, 2), 'team-busy');
+  fs.mkdirSync(path.join(s.here, 'locks'));
+  fs.writeFileSync(s.lock('codex').replace('-codex.json', '.json'), JSON.stringify({pid: process.pid, task: 800}));
+  await expectCode(s.start('codex', 801, ['one.txt'], [], {}, 'red'), 3, /legacy-lock/);
 });

@@ -12,7 +12,7 @@ const markers = path.join(project, 'supervisor-poc', 'next', 't6-fixtures');
 const release = path.join(markers, process.env.SUPERVISOR_FIXTURE_RELEASE || 'release');
 const busy = process.env.SUPERVISOR_FIXTURE_BUSY && path.join(markers, process.env.SUPERVISOR_FIXTURE_BUSY);
 const skipEdits = process.env.SUPERVISOR_FIXTURE_EDITS_ONCE === '1' && fs.existsSync(path.join(markers, agent + '.started'));
-if (busy) fs.writeFileSync(busy, '');
+if (busy) fs.writeFileSync(busy, String(process.pid));
 fs.writeFileSync(path.join(markers, agent + '.started'), '');
 
 const deadline = Date.now() + 15000;

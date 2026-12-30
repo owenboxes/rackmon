@@ -118,7 +118,7 @@ test('MP lane hashes and tidy lock reads stay within each project', t => {
   assert.ok(source.includes("const proj = typeof task.project === 'string' ? path.resolve(base, task.project) : null;"));
   assert.ok(source.includes("const lockDir = path.join(here, 'locks');"));
   assert.ok(source.includes("const lockHash = createHash('sha1').update(proj.toLowerCase()).digest('hex').slice(0, 16);"));
-  assert.ok(source.includes("const lockPath = path.join(lockDir, lockHash + '-' + req.agent + '.json');"));
+  assert.ok(source.includes("const lockPath = path.join(lockDir, lockHash + '-' + lane + '.json');"));
   const locks = [a, b].map((project, i) => {
     const proj = path.resolve(project.taskDir, tasks[i].project);
     const hash = createHash('sha1').update(proj.toLowerCase()).digest('hex').slice(0, 16);

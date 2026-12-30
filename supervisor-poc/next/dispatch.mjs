@@ -26,7 +26,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import http from 'node:http';
 import {promisify} from 'node:util';
 import {SECURITY_FILES, delegatedRequest, gitOutput, normPath, overlaps, pickNext, pidAlive, readQueue, readSlotLimit,
-  reconcile, registeredWorktree, startConflict, withQueue} from './queue.mjs';
+  reconcile, registeredWorktree, startConflict, teamOf, validTeam, withQueue} from './queue.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, path.basename(here) === 'next' ? '../..' : '..');
@@ -45,7 +45,7 @@ const {EFFORTS, validateModelId} = !isMain || ['check', 'new', 'enqueue', 'run-n
 const INDEX = path.join(here, 'tasks.jsonl');
 const supervisorDir = path.join(root, 'supervisor-poc');
 const FORBIDDEN = ['supervisor-poc', 'research', 'data', 'node_modules', 'release', 'dist', '.git'];
-const KEYS = new Set(['name', 'id', 'title', 'agent', 'prompt', 'owns', 'checks', 'verify', 'timeouts', 'model', 'effort', 'allowSupervisorEdit', 'worktree']);
+const KEYS = new Set(['name', 'id', 'title', 'agent', 'team', 'prompt', 'owns', 'checks', 'verify', 'timeouts', 'model', 'effort', 'allowSupervisorEdit', 'worktree']);
 const VKEYS = new Set(['brief', 'script', 'report', 'refs', 'run', 'timeoutSec', 'model', 'effort']);
 
 const norm = p => p.replaceAll('\\', '/');
@@ -168,6 +168,7 @@ export function validate(s) {
   if (typeof s.prompt !== 'string' || s.prompt.length < 20) e.push('prompt: 필수(20자 이상)');
   if (typeof s.prompt !== 'string' || !/^RISK:\s*(low|mid|high)\b\s*—\s*\S/.test(s.prompt.split(/\r?\n/)[0])) e.push('prompt: 첫 줄에 RISK: low|mid|high — 이유 필수');
   const agent = s.agent ?? 'codex';
+  if (!validTeam(s.team)) e.push('team: 팀 ID 형식 오류');
   if (!['codex', 'agy'].includes(agent)) e.push('agent: codex 또는 agy');
   validateModelSettings(s, agent === 'agy' ? 'antigravity' : 'codex', '', e);
   if (!Array.isArray(s.owns) || !s.owns.length) e.push('owns: 담당 파일 목록 필수');
@@ -924,7 +925,7 @@ function readSpec(file) {
 }
 
 function taskRequest(spec) {
-  return {id: spec.id, dir: spec.name, agent: spec.agent ?? 'codex', owns: spec.owns.map(normPath)};
+  return {id: spec.id, dir: spec.name, team: spec.team, agent: spec.agent ?? 'codex', owns: spec.owns.map(normPath)};
 }
 
 function validateTask(spec, state, selected) {
@@ -1209,8 +1210,8 @@ async function runNext(agent) {
       req = taskRequest(spec);
       checkout = spec;
     }
-    if (req.id !== item.id || req.dir !== item.dir || req.agent !== item.agent
-      || JSON.stringify(req.owns) !== JSON.stringify(item.owns)) throw Error('대기열 등록 후 명세의 ID·폴더·담당·owns가 바뀜');
+    if (!validTeam(req.team) || teamOf(req) !== teamOf(item) || req.id !== item.id || req.dir !== item.dir || req.agent !== item.agent
+      || JSON.stringify(req.owns) !== JSON.stringify(item.owns)) throw Error('대기열 등록 후 명세의 ID·폴더·담당·owns·팀이 바뀜');
     if (checkout && !checkout.worktree) {
       dir = createTask(checkout);
       checkout = undefined;
@@ -1294,7 +1295,7 @@ function queueLine() {
   const state = readQueue(here);
   reconcile(state, pidAlive);
   const lanes = ['codex', 'agy'].map(agent => {
-    const running = state.running.filter(item => item.agent === agent).map(item => `#${item.id}`).join(', ');
+    const running = state.running.filter(item => item.agent === agent).map(item => `#${item.id}` + (item.team ? `(${teamOf(item)})` : '')).join(', ');
     const queued = state.items.filter(item => item.agent === agent && item.status === 'queued').length;
     return `${agent} 실행 ${running || '없음'} · 대기 ${queued}`;
   });

@@ -56,10 +56,16 @@ for (const edit of JSON.parse(process.env.SUPERVISOR_FIXTURE_EDITS || '[]')) {
   else fs.writeFileSync(file, edit.content || 'fixture changed contents\n');
 }
 if (agent === 'codex') {
-  console.log(JSON.stringify({type: 'thread.started', thread_id: 'fixture-thread'}));
-  console.log(JSON.stringify({type: 'turn.completed', usage: {input_tokens: 0, output_tokens: 0}}));
+  const {thread_id = 'fixture-thread', model, fail, usage, only} = JSON.parse(process.env.SUPERVISOR_FIXTURE_TURN || '{}');
+  console.log(JSON.stringify({type: 'thread.started', thread_id, model}));
+  if (fail && (!only || process.argv.includes(only))) {
+    console.log(JSON.stringify({type: 'turn.failed', error: fail}));
+    process.exit(1);
+  }
+  console.log(JSON.stringify({type: 'turn.completed', usage: usage ?? {input_tokens: 0, output_tokens: 0}}));
 } else {
-  console.log(JSON.stringify({status: 'SUCCESS', conversation_id: 'fixture-agy', structured_output:
+  const {conversation_id = 'fixture-agy', usage, model} = JSON.parse(process.env.SUPERVISOR_FIXTURE_TURN || '{}');
+  console.log(JSON.stringify({status: 'SUCCESS', conversation_id, usage, model, structured_output:
     phase === 'agy' ? {done: true, summary: 'fixture done'} :
     phase === 'prep' ? {ready: true, note: 'fixture ready'} :
     {verdict: process.env.SUPERVISOR_FIXTURE_QA_VERDICT || 'PASS', reason: 'fixture passed', evidence: []}}));
