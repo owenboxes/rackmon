@@ -29,7 +29,7 @@ Agent World를 **계층형 멀티 에이전트 시스템**으로 완성해 포�
 
 ## 다음 할 일
 1. 추가 시험 결과를 `FEASIBILITY.md`에 반영한다.
-2. 1단계 명세(`docs/specs/stage-1.md`)를 사용자에게 확인받는다. 그 전에는 구현하지 않는다.
+2. 승인된 1단계 명세(`docs/specs/stage-1.md`)를 `feat/stage-1` 브랜치에서 구현한다. 1-1과 1-4를 먼저 진행한다.
 
 ## 갱신 규칙
 - 작업이 끝나면 `node scripts/worklog.mjs add`로 기록한다. 이 문서는 단계나 다음 할 일이 바뀔 때만 해당 줄을 고친다.
