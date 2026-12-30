@@ -237,5 +237,97 @@
     ],
     "rev": 1,
     "history": []
+  },
+  {
+    "text": "Antigravity의 대화는 홈 폴더에 저장된다. 호출마다 임시 홈 폴더를 쓰면 다음 호출에서 대화를 이어갈 수 없다.",
+    "author": "claude",
+    "evidence": [
+      {
+        "type": "rework",
+        "ref": "docs/WORKLOG.md"
+      }
+    ],
+    "approver": null,
+    "flags": [],
+    "state": "trial",
+    "id": "lesson:agy-home",
+    "topic": "Antigravity 대화 유지",
+    "scope": "project",
+    "keywords": [
+      "agy",
+      "대화",
+      "홈 폴더"
+    ],
+    "rev": 1,
+    "history": []
+  },
+  {
+    "text": "이름이 low, medium, high로 끝나는 Antigravity 모델에는 effort 값을 따로 넘기지 않는다. 서로 다르면 매번 실패한다.",
+    "author": "claude",
+    "evidence": [
+      {
+        "type": "rework",
+        "ref": "docs/WORKLOG.md"
+      }
+    ],
+    "approver": null,
+    "flags": [],
+    "state": "trial",
+    "id": "lesson:agy-model-level",
+    "topic": "Antigravity 모델과 추론 강도",
+    "scope": "project",
+    "keywords": [
+      "agy",
+      "모델",
+      "effort"
+    ],
+    "rev": 1,
+    "history": []
+  },
+  {
+    "text": "자료를 여러 묶음으로 나눠 판정을 받으면 하나라도 통과가 아닐 때 전체를 통과가 아닌 것으로 처리한다. 마지막 답만 쓰지 않는다.",
+    "author": "claude",
+    "evidence": [
+      {
+        "type": "rework",
+        "ref": "docs/WORKLOG.md"
+      }
+    ],
+    "approver": null,
+    "flags": [],
+    "state": "trial",
+    "id": "lesson:split-answers",
+    "topic": "나눠 받은 판정",
+    "scope": "project",
+    "keywords": [
+      "판정",
+      "묶음",
+      "리뷰"
+    ],
+    "rev": 1,
+    "history": []
+  },
+  {
+    "text": "가짜 CLI는 실제 CLI가 거부하는 입력도 똑같이 거부하게 만든다. 가짜로만 통과한 기능은 실제 호출로 한 번 확인한다.",
+    "author": "claude",
+    "evidence": [
+      {
+        "type": "rework",
+        "ref": "docs/WORKLOG.md"
+      }
+    ],
+    "approver": null,
+    "flags": [],
+    "state": "trial",
+    "id": "lesson:real-cli-fakes",
+    "topic": "가짜 CLI 시험",
+    "scope": "project",
+    "keywords": [
+      "시험",
+      "가짜",
+      "CLI"
+    ],
+    "rev": 1,
+    "history": []
   }
 ]
