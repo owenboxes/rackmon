@@ -35,7 +35,7 @@ def release():
     fcntl.flock(lock, fcntl.LOCK_UN)
 def identity(pid):
     fields = Path('/proc', str(pid), 'stat').read_bytes().rsplit(b') ', 1)[1].split()
-    return fields[19], int(fields[1])
+    return fields[19], int(fields[1]), int(fields[6])
 def empty(group):
     return 'populated 0' in (group/'cgroup.events').read_text().splitlines()
 `;
@@ -165,23 +165,31 @@ def registered(pid):
     except (FileNotFoundError, ProcessLookupError):
         return False
 
+def inherited(parent, flags, st):
+    # /proc/PID/stat의 PF_FORKNOEXEC는 첫 exec가 성공하면 해제된다.
+    # 등록된 직계 부모와 같은 파일을 물려받은 동안만 판정을 미룬다.
+    if not flags & 0x40 or not registered(parent):
+        return False
+    try:
+        return os.path.samestat(Path('/proc', str(parent), 'exe').stat(), st)
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
 def suspect(pid, path, st, event=False):
     if st.st_size not in sizes or registered(pid):
         return False
     proc = Path('/proc', str(pid))
-    if not event:
-        # fork 직후에는 자식도 exec 전까지 부모의 실행 파일을 가리킨다.
-        time.sleep(.03)
     # OPEN_EXEC는 exec 완료보다 앞서 온다. 이전 프로그램의 인자를 신뢰하지 않는다.
     until = time.monotonic() + (.03 if event else 0)
     while True:
         try:
             if os.path.samestat((proc/'exe').stat(), st):
-                _, parent = identity(pid)
-                with (proc/'cmdline').open('rb') as cmd:
-                    args = cmd.read(4096).split(b'\0')
-                if args[0] and os.path.samestat((proc/'exe').stat(), st):
-                    break
+                _, parent, flags = identity(pid)
+                if not inherited(parent, flags, st):
+                    with (proc/'cmdline').open('rb') as cmd:
+                        args = cmd.read(4096).split(b'\0')
+                    if args[0] and os.path.samestat((proc/'exe').stat(), st):
+                        break
         except (FileNotFoundError, ProcessLookupError):
             return False
         if time.monotonic() >= until:

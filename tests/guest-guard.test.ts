@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
+import {spawnSync} from 'node:child_process';
 import {openGuard, recoverAgents} from '../backend/guest-guard.js';
 
 const claude = 'a'.repeat(64);
@@ -32,6 +33,60 @@ function fake(hashes: Parameters<typeof openGuard>[2] = {claude, ...suite}) {
   const open = () => openGuard(box, 'team', hashes, reason => alerts.push(reason));
   return {calls, lines, alerts, helper, box, send, open, stops: () => stops};
 }
+
+test('a slow fork inherits the registered image only until exec', async t => {
+  const f = fake();
+  const opening = f.open();
+  f.send('ready claude codex');
+  const guard = await opening;
+  const stopping = guard.stop();
+  f.send('empty 1');
+  await stopping;
+  // 실제 도우미의 /proc 판정 부분에 고정된 fork 및 exec 상태를 넣는다.
+  const helper = f.calls[0][3];
+  const script = String.raw`
+import io, os, time
+from pathlib import PurePosixPath
+class Path(PurePosixPath):
+    def stat(self):
+        return parent_image if str(self) == '/proc/10/exe' else image
+    def open(self, mode):
+        return io.BytesIO(b'claude\0-p\0')
+    def read_bytes(self):
+        if str(self) == '/run/10':
+            return registration
+        if self.name != 'stat':
+            raise FileNotFoundError()
+        return b'11 (a ) b) S 10 0 0 0 0 ' + str(flags).encode() + b' 0'*12 + b' 123'
+image = os.stat_result((0,1,1,0,0,0,100,0,0,0))
+other = os.stat_result((0,2,1,0,0,0,100,0,0,0))
+run, bins = Path('/run'), Path('/opt/aw-cli')
+known, sizes = {'hash':'claude'}, {100}
+def digest(path, st): return 'hash'
+${helper.slice(helper.indexOf('def identity('), helper.indexOf('def empty('))}
+${helper.slice(helper.indexOf('def registered('), helper.indexOf('def scan('))}
+for flags, registration, parent_image, alarm in (
+    (0x40, b'123', image, False),
+    (0, b'123', image, True),
+    (0x40, b'122', image, True),
+    (0x40, b'', image, True),
+    (0x40, b'123', other, True),
+    (0, b'', image, True),
+):
+    assert suspect(11, Path('/proc/11/exe'), image) == alarm
+# 같은 파일을 다시 exec하는 도중 받은 OPEN_EXEC도 놓치지 않는다.
+flags, registration, parent_image = 0x40, b'123', image
+def finish_exec(_):
+    global flags
+    flags = 0
+time.sleep = finish_exec
+assert suspect(11, Path('/proc/11/exe'), image, True)
+`;
+  const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-IS', '-'],
+    {input: script, windowsHide: true});
+  if ((result.error as NodeJS.ErrnoException)?.code === 'ENOENT') return t.skip('Python 없음');
+  assert.equal(result.status, 0);
+});
 
 test('readiness, separate streams, memory, one stop and team barrier', async () => {
   const f = fake();
