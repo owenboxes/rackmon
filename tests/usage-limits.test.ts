@@ -183,8 +183,46 @@ test('refresh shares one pending request, reuses the TTL cache and honors force'
   await forced;
 });
 
+test('a five-hour update preserves weekly usage and its original read time', () => {
+  const { limits, advance } = fixture();
+  limits.record('codex', { fivehour: null, weekly: { usedPercent: 70, resetsAt: weeklyReset } });
+  advance(60_000);
+  limits.record('codex', { fivehour: { usedPercent: 25, resetsAt: fivehourReset }, weekly: null });
+  assert.deepEqual(limits.snapshot().codex.weekly, { usedPercent: 70, resetsAt: weeklyReset, readAt });
+  assert.equal(limits.snapshot().codex.status, 'ok');
+});
+
+test('windows become stale independently at ten minutes even before reset', () => {
+  const { limits, advance } = fixture();
+  limits.record('claude', { fivehour: null, weekly: { usedPercent: 70, resetsAt: weeklyReset } });
+  advance(599_999);
+  assert.equal(limits.snapshot().claude.status, 'partial');
+  advance(1);
+  assert.deepEqual(limits.snapshot().claude, {
+    status: 'unavailable', fivehour: null, weekly: { stale: true, readAt },
+  });
+  limits.record('claude', { fivehour: { usedPercent: 0, resetsAt: fivehourReset }, weekly: null });
+  assert.equal(limits.snapshot().claude.status, 'partial');
+  assert.deepEqual(limits.snapshot().claude.weekly, { stale: true, readAt });
+});
+
+test('a late reading only updates windows older than itself', () => {
+  const { limits } = fixture();
+  limits.record('codex', { fivehour: { usedPercent: 90, resetsAt: fivehourReset }, weekly: null }, initialTime + 1000);
+  limits.record('codex', {
+    fivehour: { usedPercent: 10, resetsAt: fivehourReset },
+    weekly: { usedPercent: 70, resetsAt: weeklyReset },
+  }, initialTime);
+  assert.deepEqual(limits.snapshot(initialTime + 1000).codex, {
+    status: 'ok',
+    fivehour: { usedPercent: 90, resetsAt: fivehourReset, readAt: '2026-11-20T00:00:01.000Z' },
+    weekly: { usedPercent: 70, resetsAt: weeklyReset, readAt },
+  });
+});
+
 test('snapshot tracks independent sources and hides expired values but keeps read time', () => {
   const { limits } = fixture();
+  const fivehourReset = '2026-11-20T00:05:00.000Z';
   limits.record('claude', { fivehour: { usedPercent: 25, resetsAt: fivehourReset }, weekly: null }, initialTime);
   limits.record('agy:gemini', {
     fivehour: { usedPercent: 50, resetsAt: fivehourReset },

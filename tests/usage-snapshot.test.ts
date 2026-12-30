@@ -14,7 +14,7 @@ import { defaultDesks } from '../shared/workplace.js';
 import { slotLimit } from '../supervisor-poc/queue.mjs';
 
 const now = Date.parse('2026-11-26T00:10:00Z');
-const older = '2026-11-26T00:00:00Z';
+const older = '2026-11-26T00:01:00Z';
 const newer = '2026-11-26T00:05:00Z';
 const filename = 'usage-snapshot.json';
 const source = (usedPercent: number, readAt: string): UsageSourceSnapshot => ({
@@ -29,21 +29,35 @@ async function temporarySupervisorDir(t: TestContext) {
   return dir;
 }
 
-test('picks the highest usage and oldest read time from Codex and AGY Gemini', () => {
+test('picks the highest usage and oldest read time across providers', () => {
   assert.deepEqual(pickFivehour({
     codex: source(50, older),
     'agy-gemini': source(70, newer),
-    claude: source(99, '2026-11-25T23:30:00Z'),
-  }), { usedPercent: 70, readAt: older, sources: ['codex', 'agy-gemini'] });
+    claude: source(99, newer),
+  }), { usedPercent: 99, readAt: older, sources: ['codex', 'agy-gemini', 'claude'] });
 });
 
-test('skips writing without a Codex window that contains usage', async t => {
+test('Claude alone at 99 percent limits the Supervisor to one slot', async t => {
   const dir = await temporarySupervisorDir(t);
-  const agy = { 'agy-gemini': source(70, newer) };
-  assert.equal(await writeUsageSnapshot(dir, agy, now), false);
+  assert.equal(await writeUsageSnapshot(dir, { claude: source(99, newer) }, now), true);
+  const snapshot = JSON.parse(await readFile(join(dir, filename), 'utf8'));
+  assert.deepEqual(snapshot.fivehour, { usedPercent: 99, readAt: newer });
+  assert.equal(slotLimit(snapshot, now), 1);
+});
+
+test('AGY alone can report a real zero and excludes stale sources', () => {
+  assert.deepEqual(pickFivehour({
+    codex: { fivehour: { stale: true, readAt: older }, weekly: null, status: 'unavailable' },
+    'agy-3p': source(0, newer),
+  }), { usedPercent: 0, readAt: newer, sources: ['agy-3p'] });
+});
+
+test('skips writing when all five-hour readings are unknown', async t => {
+  const dir = await temporarySupervisorDir(t);
+  assert.equal(await writeUsageSnapshot(dir, {}, now), false);
   for (const fivehour of [{ readAt: older }, { stale: true as const, readAt: older }]) {
     assert.equal(await writeUsageSnapshot(dir, {
-      ...agy, codex: { fivehour, weekly: null, status: 'unavailable' },
+      codex: { fivehour, weekly: null, status: 'unavailable' },
     }, now), false);
   }
   assert.deepEqual(await readdir(dir), []);
@@ -58,6 +72,10 @@ test('writes a snapshot the Supervisor uses to enforce the 80 percent threshold'
   const snapshot = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(snapshot, {
     fivehour: { usedPercent: 70, readAt: older },
+    bySource: {
+      codex: { usedPercent: 50, readAt: older },
+      'agy-gemini': { usedPercent: 70, readAt: newer },
+    },
     sources: ['codex', 'agy-gemini'],
     writtenAt: '2026-11-26T00:10:00.000Z',
   });

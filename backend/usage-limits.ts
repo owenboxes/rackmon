@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { version } from '../package.json';
 
+const maxReadAgeMs = 10 * 60 * 1000;
+
 interface UsageWindow {
   usedPercent: number;
   resetsAt: string;
@@ -113,13 +115,17 @@ export class UsageLimits {
       if (!Number.isFinite(reset)) return null;
       return { usedPercent: window.usedPercent, resetsAt: new Date(reset).toISOString(), readAt };
     };
-    const fivehour = normalize(windows.fivehour);
-    const weekly = normalize(windows.weekly);
-    this.sources.set(source, { fivehour, weekly });
-    if (source === 'codex') {
-      const result: UsageRefreshResult = fivehour || weekly ? { ok: true } : { ok: false, reason: 'invalid-windows' };
-      this.lastRefresh = { at: now, result };
+    const current = this.sources.get(source) ?? { fivehour: null, weekly: null };
+    for (const key of ['fivehour', 'weekly'] as const) {
+      const next = normalize(windows[key]);
+      const previous = current[key];
+      if (!next || (previous && Date.parse(previous.readAt) > now)) continue;
+      current[key] = next;
+      if (source === 'codex' && (!this.lastRefresh || now >= this.lastRefresh.at)) {
+        this.lastRefresh = { at: now, result: { ok: true } };
+      }
     }
+    this.sources.set(source, current);
   }
 
   snapshot(now = this.now()): Record<string, UsageSourceSnapshot> {
@@ -127,7 +133,9 @@ export class UsageLimits {
       const failed = source === 'codex' && this.lastRefresh?.result.ok === false;
       const view = (window: UsageWindow | null): SnapshotWindow | null => {
         if (!window) return null;
-        if (Date.parse(window.resetsAt) < now) return { stale: true, readAt: window.readAt };
+        if (Date.parse(window.resetsAt) < now || now - Date.parse(window.readAt) >= maxReadAgeMs) {
+          return { stale: true, readAt: window.readAt };
+        }
         return failed ? { readAt: window.readAt } : { ...window };
       };
       const fivehour = view(windows.fivehour);
