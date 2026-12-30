@@ -187,7 +187,7 @@ CLI의 내장 하위 에이전트 대신 **프로그램이 하위 에이전트�
 | 2-5c Linux 도구 준비(최종 검사용 Node, 에이전트 CLI) | `backend/sandbox-tools.ts`, `backend/sandbox.ts`, 관련 시험 | 2-4, 2-5b |
 | 2-6 에이전트 실행기와 세션 유지 | `backend/agent-runner.ts`, `scripts/team.mjs`, 관련 시험 | G-2, G-3, 2-3, 2-4, 2-5a~2-5c |
 | 2-7 앱 대화의 모델 변경 | `backend/header-chat.ts`, `backend/desk-turn.ts`, `backend/runtime.ts`, `hooks/agy-statusline.cjs`, 관련 시험 | 2-2 |
-| 2-8 Supervisor: 대기열, 모델 변경, 실행 기록, Antigravity 역할 | `supervisor-poc/next/` | 2-1, 2-6 |
+| 2-8 Supervisor: 대기열, 모델 변경, 실행 기록, Antigravity 역할, 타입 검사 | `supervisor-poc/next/`, `scripts/`의 타입 오류, `tsconfig.supervisor.json`, `package.json`의 `typecheck` | 2-1, 2-6 |
 | 2-9 계정 자동 전환 | `backend/account-switch.ts`, 관련 시험 | G-4, 2-2, 2-6 |
 | 2-10 운영 Supervisor 교체 | `supervisor-poc/*.mjs` | 2-8과 사용자 승인 |
 
@@ -211,7 +211,7 @@ CLI의 내장 하위 에이전트 대신 **프로그램이 하위 에이전트�
 | 2-5c | 새 샌드박스에서 이 저장소의 `npm test`를 실행할 수 있음. 해시가 다른 도구는 거부. 작업 샌드박스의 파일을 쓰지 않음 |
 | 2-6 | 실제 모델로 모델을 바꿔도 세션 번호가 같고 앞의 내용을 기억. 답하는 중에 바꾸면 차례가 끝난 뒤 적용. 비용 한도가 있으면 단가를 모르는 모델로 바꿀 수 없음. 재개에 실패하면 새 세션을 만들지 않고 멈춤. "완료"라고 답했지만 파일이 부족하면 실패 |
 | 2-7 | 헤더 대화, 개인 대화, 터미널에서 세 AI 모두 모델 변경 뒤 세션 번호 유지. 세션 자동 교체가 실행되지 않음 |
-| 2-8 | Codex 과제 두 개가 서로 다른 팀에서 동시에 실행됨. 담당 파일이 겹치면 실행되지 않음. Antigravity 구현 과제는 거부. 빈 답은 실패. 기존 Supervisor 시험 통과 |
+| 2-8 | Codex 과제 두 개가 서로 다른 팀에서 동시에 실행됨. 담당 파일이 겹치면 실행되지 않음. Antigravity 구현 과제는 거부. 빈 답은 실패. 기존 Supervisor 시험 통과. `npm run typecheck`가 `supervisor-poc/next/*.mjs`와 `scripts/*.mjs`도 검사하고 오류가 0건. 오류를 `@ts-ignore`나 `any`로 덮지 않음 |
 | 2-9 | 한도에 닿은 계정에서만 한 번 전환하고 되돌아가기를 반복하지 않음. 꺼져 있으면 전환하지 않음. 모든 계정이 막히면 대기. 기록에 이메일이나 토큰이 없음 |
 | 전체 | 실제 모델로 두 팀을 동시에 실행해 과제를 끝내고, 여유 메모리가 5GB 아래로 내려가지 않음. `npm run typecheck`, `npm test`, `npm run test:supervisor` 통과 |
 
