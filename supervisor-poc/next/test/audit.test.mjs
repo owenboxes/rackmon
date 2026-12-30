@@ -92,20 +92,13 @@ function sandbox(t) {
   const scriptDir = path.join(dir, 'supervisor-poc/next'); fs.mkdirSync(scriptDir, {recursive: true});
   fs.mkdirSync(path.join(dir, 'shared'));
   fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(dir, 'shared/model-settings.mjs'));
-  fs.copyFileSync(path.join(next, 'supervisor.mjs'), path.join(scriptDir, 'supervisor.mjs'));
-  fs.copyFileSync(path.join(next, 'queue.mjs'), path.join(scriptDir, 'queue.mjs'));
-  fs.copyFileSync(path.join(next, 'qa-report.mjs'), path.join(scriptDir, 'qa-report.mjs'));
-  fs.copyFileSync(path.join(next, 'qa-static-check.mjs'), path.join(scriptDir, 'qa-static-check.mjs'));
-  fs.copyFileSync(path.join(next, 'check-output.mjs'), path.join(scriptDir, 'check-output.mjs'));
-  fs.copyFileSync(path.join(next, 'codex-report.mjs'), path.join(scriptDir, 'codex-report.mjs'));
-  fs.copyFileSync(path.join(next, 'review-brief.mjs'), path.join(scriptDir, 'review-brief.mjs'));
   const agentDir = path.join(scriptDir, 't6-agent'); fs.mkdirSync(agentDir);
-  fs.copyFileSync(path.join(next, 't6-audit/agent.mjs'), path.join(agentDir, 'agent.mjs'));
+  fs.copyFileSync(path.join(next, 't6-fixtures/agent.mjs'), path.join(agentDir, 'agent.mjs'));
   fs.mkdirSync(path.join(dir, 'artifacts'));
   return {dir, scriptDir, agent: path.join(agentDir, 'agent.mjs')};
 }
 
-test('AI-path audit uses sibling supervisor and fake agent, state stays in supervisor-poc', async t => {
+test('AI-path audit saves fake agent text without an implementation task, state stays in supervisor-poc', async t => {
   const s = sandbox(t), old = process.env.SUPERVISOR_TEST_AGENT;
   process.env.SUPERVISOR_TEST_AGENT = s.agent;
   t.after(() => {if (old === undefined) delete process.env.SUPERVISOR_TEST_AGENT; else process.env.SUPERVISOR_TEST_AGENT = old;});
@@ -117,8 +110,9 @@ test('AI-path audit uses sibling supervisor and fake agent, state stays in super
   assert.ok(!fs.existsSync(path.join(s.scriptDir, 'audit')));
   const facts = fs.readFileSync(path.join(s.dir, entries[0].facts), 'utf8');
   assert.match(facts, /Claude 토큰 정보 없음/); assert.doesNotMatch(facts, /Claude 검사 재실행/);
-  const task = JSON.parse(fs.readFileSync(path.join(s.dir, path.dirname(entries[0].facts), 'task.json')));
-  assert.match(task.prompt, /역할 쏠림/); assert.match(task.prompt, /diff 본문 열람 금지/);
+  assert.ok(!fs.existsSync(path.join(s.dir, path.dirname(entries[0].facts), 'task.json')));
+  assert.match(fs.readFileSync(path.join(s.dir, entries[0].report),'utf8'), /fixture audit/);
+  assert.match(audit.auditPrompt('', '', []), /diff 1차 리뷰/);
 });
 
 test('collected facts use all-time changedFiles but only window activity for token comparison', async t => {
@@ -178,14 +172,11 @@ test('busy audit records both attempts and short path writes report without supe
   const s = sandbox(t), here = path.join(s.dir, 'supervisor-poc');
   let calls = 0;
   await audit.runAudit({scriptDir: s.scriptDir, home: s.dir, git: async () => '', argv: ['--force', '--ai'], clock: () => now,
-    execute: async (exe, args) => {
-      assert.equal(args[0], path.join(s.scriptDir, 'supervisor.mjs'));
+    execute: async (prompt, files) => {
+      assert.match(prompt, /역할 쏠림/);
+      assert.ok(files[0][1]);
       if (++calls === 1) return {code: 3};
-      const task = JSON.parse(fs.readFileSync(args[1]));
-      fs.writeFileSync(path.join(s.dir, task.owns[0]), '# fixture');
-      fs.mkdirSync(path.join(path.dirname(args[1]), 'run'));
-      fs.writeFileSync(path.join(path.dirname(args[1]), 'run/summary.json'), JSON.stringify({status: 'REVIEW_PENDING', agyTokens: 0}));
-      return {code: 0};
+      return {code: 0, report: '# fixture'};
     }});
   const index = path.join(here, 'audit/index.jsonl');
   const rows = fs.readFileSync(index, 'utf8').trim().split('\n').map(JSON.parse);

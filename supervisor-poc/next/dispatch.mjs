@@ -169,7 +169,7 @@ export function validate(s) {
   if (typeof s.prompt !== 'string' || !/^RISK:\s*(low|mid|high)\b\s*—\s*\S/.test(s.prompt.split(/\r?\n/)[0])) e.push('prompt: 첫 줄에 RISK: low|mid|high — 이유 필수');
   const agent = s.agent ?? 'codex';
   if (!validTeam(s.team)) e.push('team: 팀 ID 형식 오류');
-  if (!['codex', 'agy'].includes(agent)) e.push('agent: codex 또는 agy');
+  if (agent !== 'codex') e.push('구현 과제는 Codex만 맡을 수 있습니다.');
   validateModelSettings(s, agent === 'agy' ? 'antigravity' : 'codex', '', e);
   if (!Array.isArray(s.owns) || !s.owns.length) e.push('owns: 담당 파일 목록 필수');
   else for (const o of s.owns) { const r = relErr(o, 'owns', s.allowSupervisorEdit); if (r) e.push(r); }
@@ -186,13 +186,12 @@ export function validate(s) {
   if (s.verify !== undefined) {
     const v = s.verify;
     validateModelSettings(v, 'antigravity', 'verify.', e);
-    if (agent === 'agy') e.push('verify: AGY 단독 과제에는 쓰지 않음');
     for (const k of Object.keys(v || {})) if (!VKEYS.has(k)) e.push(`verify: 알 수 없는 필드 ${k}`);
     if (typeof v?.brief !== 'string' || v.brief.length < 20) e.push('verify.brief: 필수(20자 이상)');
     if (!/^scripts\/verify-[\w-]+\.ts$/.test(v?.script || '')) e.push('verify.script: scripts/verify-*.ts 형식');
     if (!/^artifacts\/qa-[\w-]+\.json$/.test(v?.report || '')) e.push('verify.report: artifacts/qa-*.json 형식');
     if (s.id && v?.report && !v.report.startsWith(`artifacts/qa-${s.id}-`)) e.push(`verify.report: artifacts/qa-${s.id}-로 시작해야 함(증거 파일 수집 기준)`);
-    if (Array.isArray(s.owns) && s.owns.includes(v?.script)) e.push('verify.script는 owns(Codex 담당)에 넣지 않음 — AGY 담당');
+    if (Array.isArray(s.owns) && s.owns.includes(v?.script)) e.push('verify.script는 owns(Codex 담당)에 넣지 않음 — 샌드박스 검증 전용');
     for (const r of v?.refs || []) if (!fs.existsSync(path.join(root, r))) e.push(`verify.refs: 없는 파일 ${r}`);
   }
   if (s.timeouts && Object.keys(s.timeouts).some(k => !['codexSec', 'agySec'].includes(k) || !(s.timeouts[k] > 0))) e.push('timeouts: codexSec/agySec 양수');
@@ -1196,6 +1195,11 @@ async function runNext(agent) {
       }
     }
     if (!item) return null;
+    if (item.agent === 'agy' && item.kind !== 'verify') {
+      item.status = 'failed';
+      if (!state.failed.includes(item.id)) state.failed.push(item.id);
+      return {refused: true};
+    }
     let dir = path.join(here, item.dir), req, checkout;
     if (item.kind === 'verify' || item.kind === 'rework') {
       dir = choiceDir(item.dir);
@@ -1221,6 +1225,7 @@ async function runNext(agent) {
     return {dir, req, checkout};
   });
   if (!next) { console.log('실행할 항목 없음'); return; }
+  if ('refused' in next) throw Error('Antigravity는 구현 과제를 맡을 수 없습니다.');
   await runReserved(next);
 }
 

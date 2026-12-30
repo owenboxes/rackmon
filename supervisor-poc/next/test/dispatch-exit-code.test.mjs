@@ -23,7 +23,7 @@ function sandbox(t) {
   }
   fs.copyFileSync(path.join(next, '../..', modelSettings), path.join(project, modelSettings));
   for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs',
-    'codex-report.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
+    'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));
   }
   const id = 991233;

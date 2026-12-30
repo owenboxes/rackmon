@@ -75,8 +75,8 @@ test('the AGY audit prompt requests a judgment and verbatim evidence for R6', as
   const {here, home} = fixture(t);
   let prompt;
   await audit.runAudit({scriptDir: path.join(here, 'next'), home, git, argv: ['--force', '--ai'], clock: () => now,
-    execute: async (_exe, [, task]) => {
-      ({prompt} = JSON.parse(fs.readFileSync(task, 'utf8')));
+    execute: async text => {
+      prompt = text;
       return {code: 1, err: 'fixture only'};
     }});
   assert.ok(prompt.split('\n').some(line => line.trim() === "- R6: 사실 파일의 '구현자 수정 사유(R6)'를 보고 owns 밖 수정별 합당/부적절/확인 불가와 사유 원문을 표에 기록. 사유 없음(!)은 부적절(사유 미기재)."));

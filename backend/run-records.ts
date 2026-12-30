@@ -1,7 +1,7 @@
 import {readFile, realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {EFFORTS, validateModelId} from '../shared/model-settings.mjs';
-import {appendUnique, count, emptyUsage, positive, priceUsage, row, tags, timestamp, unknownCost,
+import {validateRun, appendUnique, count, emptyUsage, positive, priceUsage, row, tags, timestamp, unknownCost,
   type Row, type RunRecord} from '../shared/run-usage.mjs';
 import {checkedPath} from './pty-token-records.js';
 
@@ -43,10 +43,19 @@ export async function importSupervisor(folder: string, file: string) {
     tasks.set(dir, events);
   }
   const runs: RunRecord[] = [];
+  const native = new Set<string>();
+  for (const line of (await source(root, join(root, 'runs.jsonl'))).split('\n')) {
+    if (!line.trim()) continue;
+    const turn: unknown = parse(line);
+    validateRun(turn);
+    runs.push(turn);
+    if (turn.task) native.add(turn.task);
+  }
   for (const [dir, events] of tasks) {
     if (events.some(e => e.kind === 'direct' || e.kind === 'choice')) continue;
     const summary = parse(await source(root, join(root, dir, 'run', 'summary.json')) || '{}');
     const task = summary.task ?? events.find(e => count(e.task))?.task;
+    if (native.has(`task:${task}`)) continue;
     const action = events.filter(e => ['approved', 'closed', 'stopped', 'failed'].includes(String(e.action))).at(-1)?.action;
     const attempts = events.filter(e => ['new', 'run', 'verify', 'rework', 'recheck', 'recover'].includes(String(e.action)));
     if (!attempts.length && !action && !Object.keys(summary).length) continue;

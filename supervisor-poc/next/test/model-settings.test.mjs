@@ -31,7 +31,7 @@ function fixture(t, settings = {}) {
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, text);
   };
-  for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'review-brief.mjs']) {
+  for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs']) {
     write(path.join(here, file), fs.readFileSync(path.join(next, file)));
   }
   for (const file of ['shared/run-usage.mjs', 'config/prices.json']) write(path.join(root, file), fs.readFileSync(path.join(next, '../..', file)));
@@ -57,7 +57,7 @@ function fixture(t, settings = {}) {
   function invoke(module, ...args) {
     const result = spawnSync(process.execPath, [path.join(here, module), ...args], {
       cwd: root, encoding: 'utf8', timeout: 15000, windowsHide: true,
-      env: {...process.env, APPDATA: appdata, SUPERVISOR_TEST_AGENT: agent,
+      env: {...process.env, APPDATA: appdata, HOME: appdata, USERPROFILE: appdata, SUPERVISOR_TEST_AGENT: agent,
         SUPERVISOR_FIXTURE_PROJECT: root, SUPERVISOR_FIXTURE_EDITS: '[]', SUPERVISOR_FIXTURE_QA_REPORT: '',
         SUPERVISOR_FIXTURE_QA_VERDICT: 'SCRIPT_ERROR', ...extra},
     });
@@ -66,6 +66,7 @@ function fixture(t, settings = {}) {
   }
   const records = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   return {
+    retire: () => write(taskFile, JSON.stringify({...spec, agent:'agy', project:'../../..'})),
     replayCheckpoint: turn => {
       const state = JSON.parse(fs.readFileSync(path.join(runDir, 'state.json'), 'utf8'));
       write(path.join(runDir, 'checkpoint.json'), JSON.stringify({...state, stage: 'Codex 실행', pid: 0, pendingTurn: turn}));
@@ -88,7 +89,7 @@ function fixture(t, settings = {}) {
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const {launch, status} = JSON.parse(fs.readFileSync(path.join(runDir, 'summary.json'), 'utf8'));
       return {
-        launch, status, stderr: result.stderr, finishes: records(path.join(runDir, 'events.jsonl')).filter(event => event.event === 'agent_finished'),
+        brief: fs.readFileSync(path.join(runDir, 'review-brief.md'), 'utf8'), launch, status, stderr: result.stderr, finishes: records(path.join(runDir, 'events.jsonl')).filter(event => event.event === 'agent_finished'),
         turns: records(argvFile),
         starts: records(path.join(runDir, 'events.jsonl')).filter(event => event.event === 'agent_started'),
       };
@@ -108,6 +109,7 @@ function fixture(t, settings = {}) {
 }
 
 const policy = effort => ({version: 1, agents: {codex: {effort}}});
+const codexOnly = rows => rows.filter(row => row.agent === 'codex');
 const codexFlags = args => args.flatMap((arg, i) =>
   arg === '-m' || (arg === '-c' && args[i + 1].startsWith('model_reasoning_effort=')) ? [arg, args[i + 1]] : [],
 );
@@ -171,16 +173,18 @@ for (const first of [{effort: 'low'}, {model: 'gpt-x', effort: 'high'}]) {
     f.policy(policy('medium'));
     const resumed = f.run('--rework', f.feedback());
     assert.equal(resumed.status, 'VERIFY_PENDING');
-    const args = resumed.turns[1].args;
+    const args = codexOnly(resumed.turns)[1].args;
     assert.deepEqual(args.slice(0, 2), ['exec', 'resume']);
     assert.ok(args.includes('fixture-thread'));
     assert.deepEqual(codexFlags(args), ['-m', 'gpt-6.1-sol', '-c', 'model_reasoning_effort=medium']);
-    assert.deepEqual(resumed.starts[1].launch, resumed.launch);
+    const {agy, ...implementation} = resumed.launch;
+    assert.deepEqual(codexOnly(resumed.starts)[1].launch, implementation);
+    assert.deepEqual(resumed.starts.at(-1).launch.agy, agy);
   });
 }
 
 for (const effort of ['high', undefined]) test(`AGY verify uses ${effort ?? 'medium'} before -p on every conversation turn`, t => {
-  const f = fixture(t, {verify: {...verify, effort}});
+  const f = fixture(t, {verify: {...verify, model:'gemini-pro-orchestrator', effort}});
   assert.equal(f.run().status, 'QA_DELEGATED');
   const initial = f.run('--verify');
   f.policy({version: 1, agents: {antigravity: {effort: 'low'}}});
@@ -197,13 +201,28 @@ for (const effort of ['high', undefined]) test(`AGY verify uses ${effort ?? 'med
   assert.deepEqual(starts.at(-1).launch, launch);
 });
 
-test('AGY-only tasks take model settings from the task', t => {
-  const {launch, turns: [{args}]} = fixture(t, {agent: 'agy', model: 'agy-x', effort: 'high'}).run();
-  const i = args.indexOf('--model');
-  assert.ok(i >= 0 && i < args.indexOf('-p'));
-  assert.equal(args[i + 1], 'agy-x');
-  assert.ok(!args.includes('--effort'));
-  assert.deepEqual(Object.keys(launch), ['policyFile', 'agy']);
+test('reject AGY implementation before invoking agent', t => {
+  const f = fixture(t, {agent: 'agy'});
+  assert.match(f.check({agent: 'agy'}).stderr, /구현/);
+  assert.throws(() => f.run(), /구현/);
+  const old = fixture(t);
+  old.run();
+  old.replayCheckpoint(null);
+  old.retire();
+  const restored = old.run('--recover');
+  assert.equal(restored.status, 'INTERRUPTED');
+  assert.equal(restored.turns.length, 1);
+});
+
+test('strict AGY uses no workspace or file grant', t => {
+  const f = fixture(t, {verify});
+  f.run();
+  const {args} = f.run('--verify').turns.find(turn => turn.agent === 'agy');
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.equal(settings.toolPermission, 'strict');
+  assert.deepEqual(settings.permissions.allow, []);
+  assert.deepEqual(settings.permissions.deny.sort(), ['command(*)','mcp(*)','read_file(*)']);
+  assert.ok(!args.includes('--add-dir') && !args.includes('--dangerously-skip-permissions'));
 });
 
 test('dispatch check validates model and effort for both implementation and verification', t => {
@@ -235,7 +254,8 @@ test('Turn A B A retains the thread and records the reported model', t => {
   choose(f, B, {model: 'gpt-6.3-astra'});
   f.run('--rework', f.feedback());
   choose(f, A);
-  const {turns, finishes} = f.run('--rework', f.feedback());
+  const result = f.run('--rework', f.feedback());
+  const turns = codexOnly(result.turns), finishes = codexOnly(result.finishes);
   assert.deepEqual(turns.map(t => codexFlags(t.args)[1]), [A, B, A]);
   assert.ok(turns.slice(1).every(t => t.args.at(-2) === 'fixture-thread'));
   assert.deepEqual(finishes.map(e => e.requested_model), [A, B, A]);
@@ -251,8 +271,9 @@ test('Turn records price only cumulative differences with the reported model', a
   f.run();
   choose(f, B, {model: 'gpt-6.3-astra', usage: usage(3)});
   f.run('--rework', f.feedback());
-  const records = f.runs();
-  records.forEach(validateRun);
+  const all = f.runs();
+  all.forEach(validateRun);
+  const records = codexOnly(all);
   assert.deepEqual(records.map(r => [r.input, r.cached, r.output, r.rework]), [[16,4,2,0], [8,2,1,1]]);
   const r = records[1];
   assert.equal(r.model, 'gpt-6.3-astra');
@@ -274,10 +295,11 @@ for (const [turn, status, count] of [
   choose(f, B, turn);
   const result = f.run('--rework', f.feedback());
   assert.equal(result.status, status);
-  assert.equal(result.turns.length, count);
-  assert.equal(f.runs().length, count);
-  if (count === 3) assert.equal(codexFlags(result.turns[2].args)[1], A);
-  assert.ok(result.turns.slice(1).every(t => t.args.at(-2) === 'fixture-thread'));
+  const turns = codexOnly(result.turns);
+  assert.equal(turns.length, count);
+  assert.equal(codexOnly(f.runs()).length, count);
+  if (count === 3) assert.equal(codexFlags(turns[2].args)[1], A);
+  assert.ok(turns.slice(1).every(t => t.args.at(-2) === 'fixture-thread'));
 });
 
 test('Turn record errors are visible and nonfatal', t => {
@@ -310,4 +332,25 @@ test('Turn AGY rejects a different resumed conversation and keeps unknown usage 
   assert.equal(last.result, 'fail');
   assert.equal(last.input, null);
   assert.equal(last.usd, null);
+});
+
+test('no verify uses policy for advisory review on start and recheck', t => {
+  const f = fixture(t, {model:'gpt-x'});
+  f.policy({version:1, agents:{antigravity:{model:'gemini-4-hydrogen-low'}}});
+  f.extra.SUPERVISOR_FIXTURE_EDITS = JSON.stringify([{phase:'codex', file:'owned.txt'}]);
+  for (const flags of [[], ['--recheck']]) {
+    const result = f.run(...flags);
+    assert.equal(result.status, 'VERIFY_PENDING');
+    assert.match(result.brief, /fixture finding/);
+    assert.equal(result.launch.agy.modelArg, 'gemini-4-hydrogen-low');
+  }
+});
+
+test('AGY does not send conflicting effort on a level-specific model', t => {
+  const f = fixture(t, {verify:{...verify, model:'gemini-4-hydrogen-low'}});
+  f.extra.SUPERVISOR_FIXTURE_QA_VERDICT = 'PASS';
+  f.run();
+  const result = f.run('--verify');
+  assert.equal(result.status, 'REVIEW_PENDING');
+  for (const {args} of result.turns.filter(t => t.agent === 'agy')) assert.ok(!args.includes('--effort'));
 });

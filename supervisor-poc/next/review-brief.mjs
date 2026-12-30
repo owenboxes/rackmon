@@ -78,6 +78,7 @@ export function buildReviewBrief({summary, diffText}) {
     ['## Codex 보고\n', codexReport
       ? ['notDone', 'blocked', 'assumptions'].map(key => `- ${key}: ${oneLine(codexReport[key])}`).join('\n')
       : '보고 없음'],
+    ...(summary.firstReview ? [['## Antigravity 1차 리뷰 (참고 자료)\n', summary.firstReview]] : []),
     ['## AGY\n', qa ? short(JSON.stringify(qa)) : '없음'],
   ];
   const render = () => sections.map(([heading, body]) => heading + body).join('\n\n') + '\n\n## 핵심 diff\n';

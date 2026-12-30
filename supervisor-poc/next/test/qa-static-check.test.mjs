@@ -103,7 +103,7 @@ function qaFixture(t, {initial, fixed, build = false}) {
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, text);
   };
-  for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-static-check.mjs', 'qa-report.mjs', 'check-output.mjs', 'codex-report.mjs', 'review-brief.mjs']) {
+  for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-static-check.mjs', 'qa-report.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs']) {
     write(path.join(copy, file), fs.readFileSync(path.join(next, file)));
   }
   write(path.join(project, 'shared/model-settings.mjs'), fs.readFileSync(path.join(next, '../../shared/model-settings.mjs')));
@@ -117,31 +117,15 @@ function qaFixture(t, {initial, fixed, build = false}) {
     checks: build ? [{name: 'build', pass: true}] : [],
   }));
   write(agent, `import fs from 'node:fs';
-import path from 'node:path';
 const prompt = process.argv[process.argv.indexOf('-p') + 1];
-const file = path.join(${JSON.stringify(project)}, '${script}');
 const prep = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]).required.includes('ready');
-fs.mkdirSync(path.dirname(file), {recursive: true});
 if (prompt.startsWith('[Supervisor] QA exit ')) {
   fs.appendFileSync(${JSON.stringify(path.join(runDir, 'judges.txt'))}, prompt + '\\n');
-} else {
-  fs.writeFileSync(file, ${JSON.stringify(initial)});
-  if (prompt.includes('QA 타입 검사 실패')) {
-    fs.writeFileSync(file, ${JSON.stringify(fixed ?? initial)});
-    fs.writeFileSync(${JSON.stringify(path.join(runDir, 'repair.txt'))}, prompt);
-  }
+} else if (prompt.includes('QA 타입 검사 실패')) {
+  fs.writeFileSync(${JSON.stringify(path.join(runDir, 'repair.txt'))}, prompt);
 }
 console.log(JSON.stringify({status: 'SUCCESS', conversation_id: 'fixture-agy',
-  structured_output: prep ? {ready: true, note: 'fixture'} : {verdict: 'PASS', reason: 'fixture', evidence: []}}));
-`);
-  if (build) write(path.join(project, 'node_modules/typescript/bin/tsc'), `
-const fs = require('node:fs');
-if (process.argv.slice(2).join(' ') !== '--noEmit -p tsconfig.json') process.exit(2);
-if (fs.readFileSync('${script}', 'utf8').includes('TYPE_ERROR')) {
-  console.log('other.ts(1,1): error TS2322');
-  console.log('${script}(3,1): error TS2322');
-  process.exitCode = 1;
-}
+  structured_output: prep ? {ready: true, note: 'fixture', script: prompt.includes('QA 타입 검사 실패') ? ${JSON.stringify(fixed ?? initial)} : ${JSON.stringify(initial)}} : {verdict: 'PASS', reason: 'fixture', evidence: []}}));
 `);
   const result = spawnSync(process.execPath, [path.join(copy, 'supervisor.mjs'), taskFile, '--verify'], {
     cwd: project, encoding: 'utf8', timeout: 20000,
@@ -169,6 +153,8 @@ test('changed QA scripts get type-checked and a type failure is repaired and rer
   assert.match(s.read('repair.txt'), /scripts\/fixture\.mjs\(3,1\).*\nother\.ts/);
   assert.match(s.read('judges.txt'), /정적 검사 경고.*page-clock/);
   assert.equal(s.summary.qa.staticWarnings[0].rule, 'page-clock');
-  assert.ok(s.files.includes('qa-typecheck-1.txt'));
-  assert.ok(s.files.includes('qa-typecheck-2.txt'));
+});
+
+test('syntax errors block QA execution', () => {
+  assert.ok(checkQaScript('const = ;').blocks.length);
 });

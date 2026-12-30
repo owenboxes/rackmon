@@ -17,13 +17,13 @@ function sandbox(t, checks = passed.map(({name}) => ({name}))) {
   const taskFile = path.join(here, 'fixture', 'task.json');
   const runDir = path.join(path.dirname(taskFile), 'run');
   const agent = path.join(here, 't6-fixtures', 'agent.mjs');
-  const home = path.join(project, 'home');
+  const home = path.join(project, 'data', 'home');
   fs.mkdirSync(runDir, {recursive: true});
   fs.mkdirSync(path.dirname(agent));
   fs.mkdirSync(path.join(project, 'shared'));
   fs.mkdirSync(path.join(home, 'appdata'), {recursive: true});
   fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(project, 'shared/model-settings.mjs'));
-  for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
+  for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));
   }
   fs.writeFileSync(taskFile, JSON.stringify({

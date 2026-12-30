@@ -344,7 +344,13 @@ export function resolve({ agent, workType, taskKey, task, policy, catalog = CATA
   let fallbackReason = modelValidation.reason;
   if (modelValidation.ok && effort !== 'cli') {
     const supported = catalogEfforts(catalog, agent, model);
-    if (supported === null) {
+    const level = agent === 'antigravity' && EFFORTS.find(value => model.endsWith('-' + value));
+    if (level) {
+      // Antigravity treats the suffix as the effort, even when a separate flag is also supplied.
+      if (effortSource !== 'app' && effort !== level) {
+        fallbackReason = '모델 이름에 지정된 ' + level + ' 수준을 사용하므로 별도 effort 설정은 생략했어요';
+      }
+    } else if (supported === null) {
       fallbackReason = '이 모델의 effort 지원을 확인하지 못했어요';
     } else if (!EFFORTS.includes(effort)) {
       fallbackReason = 'effort 값이 올바르지 않아요';

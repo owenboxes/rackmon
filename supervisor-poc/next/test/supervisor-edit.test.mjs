@@ -12,8 +12,8 @@ const {validate} = dispatch;
 const next = fileURLToPath(new URL('../', import.meta.url));
 const fixtures = path.join(next, 't6-fixtures');
 const norm = file => file.split(path.sep).join('/');
-const spec = extra => ({name: 'r1-fixture-validation', id: 991231, title: 'fixture', agent: 'agy',
-  prompt: 'RISK: low — test fixture\nFixture prompt long enough for validation.', owns: ['supervisor-poc/next/x'], checks: [], ...extra});
+const spec = extra => ({name: 'r1-fixture-validation', id: 991231, title: 'fixture', agent: 'codex',
+  prompt: 'RISK: low — test fixture\nFixture prompt long enough for validation.', owns: ['supervisor-poc/next/x'], checks: [{name:"test",node:[],countTests:true}], ...extra});
 
 test('validation requires a first-line RISK and reason; taskRisk reads only that line', () => {
   for (const prompt of ['Fixture prompt long enough for validation.', '\nRISK: low — reason', 'RISK: low', 'RISK: low — ']) {
@@ -48,8 +48,8 @@ function sandbox(t) {
   fs.mkdirSync(here, {recursive: true});
   fs.mkdirSync(path.join(project, 'shared'));
   fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(project, 'shared/model-settings.mjs'));
-  for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'review-brief.mjs']) fs.copyFileSync(path.join(next, file), path.join(here, file));
   fs.mkdirSync(path.join(here, 't6-fixtures'));
+  for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs']) fs.copyFileSync(path.join(next, file), path.join(here, file));
   fs.copyFileSync(path.join(fixtures, 'agent.mjs'), path.join(here, 't6-fixtures', 'agent.mjs'));
   const write = (file, value) => {
     const target = path.join(project, file);
@@ -69,10 +69,11 @@ function sandbox(t) {
     }
     const result = spawnSync(process.execPath, [path.join(here, file), ...args], {
       cwd: project, encoding: 'utf8', timeout: 20000,
-      env: {...process.env, APPDATA: path.join(project, 'appdata'), SUPERVISOR_TEST_AGENT: path.join(here, 't6-fixtures', 'agent.mjs'),
+      env: {...process.env, HOME: path.join(project, 'data/home'), USERPROFILE: path.join(project, 'data/home'), APPDATA: path.join(project, 'appdata'), SUPERVISOR_TEST_AGENT: path.join(here, 't6-fixtures', 'agent.mjs'),
         SUPERVISOR_FIXTURE_PROJECT: project, SUPERVISOR_FIXTURE_EDITS: '[]', ...env}, windowsHide: true,
     });
     assert.ifError(result.error);
+    assert.ok(!result.stdout.includes('fixture-crash-detail') && !result.stderr.includes('fixture-crash-detail'));
     assert.equal(result.status, 0, result.stdout + result.stderr);
     return result;
   };
@@ -192,7 +193,8 @@ for (const change of ['owned', 'deletion', 'none', 'HANDOFF.md', 'TEST_RESULTS.m
 test('fake agent summary records sha256 and null for deletions on every completion path', t => {
   const s = agentRun(t, {flagged: true, verify: true, initial: {'owned.txt': 'before', 'supervisor-poc/next/owned.mjs': 'remove'}, edits: [
     {phase: 'codex', file: 'owned.txt', content: 'verified'}, {phase: 'codex', file: 'supervisor-poc/next/owned.mjs', remove: true}]});
-  const expected = {'scripts/verify-fixture.mjs': createHash('sha256').update(fs.readFileSync(path.join(s.project, 'scripts/verify-fixture.mjs'))).digest('hex'), 'owned.txt': createHash('sha256').update('verified').digest('hex'), 'supervisor-poc/next/owned.mjs': null};
+  assert.equal(fs.readFileSync(path.join(s.project,'scripts/verify-fixture.mjs'),'utf8'), '// fixture QA\n');
+  const expected = {'owned.txt': createHash('sha256').update('verified').digest('hex'), 'supervisor-poc/next/owned.mjs': null};
   assert.deepEqual(s.summary.fileHashes, expected);
   assert.ok(s.summary.changedFiles.map(norm).includes('supervisor-poc/next/owned.mjs (삭제)'));
   const taskFile = path.join(s.here, 'task-fixture/task.json');
@@ -239,18 +241,18 @@ test('a newly created task.json cannot hide foreign source edits in next/', t =>
   assert.equal(s.summary.status, 'NEEDS_COORDINATION', s.summary.why);
 });
 
-for (const phase of ['codex', 'agy', 'prep', 'judge']) {
+for (const phase of ['codex', 'prep', 'judge']) {
   for (const file of ['docs/DEV_REQUEST.md', 'docs/DEV_REQUEST-42.md', 'docs/DEV_REQUEST-old.md',
     'docs/other.md', 'docs/DEV_REQUEST.txt', 'docs/nested/DEV_REQUEST.md', 'docs/DEV_REQUEST/sub.md']) {
     test(`${phase} exempts only docs/DEV_REQUEST*.md: ${file}`, t => {
-      const s = agentRun(t, {agent: phase === 'agy' ? 'agy' : 'codex', verify: ['prep', 'judge'].includes(phase),
+      const s = agentRun(t, {verify: ['prep', 'judge'].includes(phase),
         edits: [{phase, file}], initial: {[file]: 'before\n'}});
       const exempt = /^docs\/DEV_REQUEST[^/]*\.md$/.test(file);
-      assert.equal(s.summary.status, exempt ? (['agy', 'prep', 'judge'].includes(phase) ? 'REVIEW_PENDING' : 'VERIFY_PENDING') : 'NEEDS_COORDINATION', s.summary.why);
+      assert.equal(s.summary.status, exempt ? (['prep', 'judge'].includes(phase) ? 'REVIEW_PENDING' : 'VERIFY_PENDING') : 'NEEDS_COORDINATION', s.summary.why);
     });
   }
   test(`${phase} also exempts deletion of a DEV_REQUEST document`, t => {
-    const s = agentRun(t, {agent: phase === 'agy' ? 'agy' : 'codex', verify: ['prep', 'judge'].includes(phase),
+    const s = agentRun(t, {verify: ['prep', 'judge'].includes(phase),
       initial: {'docs/DEV_REQUEST-delete.md': 'before\n'}, edits: [{phase, file: 'docs/DEV_REQUEST-delete.md', remove: true}]});
     assert.notEqual(s.summary.status, 'NEEDS_COORDINATION', s.summary.why);
   });
@@ -293,5 +295,75 @@ test('QA report gate preserves the PASS with nonzero exit guard', t => {
   const s = agentRun(t, {verify: true, qa: {report: null, exitCode: 1}});
   assert.equal(s.summary.status, 'NEEDS_USER');
   assert.match(s.summary.why, /AGY는 PASS라 했지만 QA 스크립트 exit 1/);
-  assert.equal(s.summary.qa.reportItems, undefined);
+  assert.equal(s.summary.qa.reportItems, 0);
+});
+
+for (const mode of ['empty', 'denied', 'malformed', 'large', 'browser', 'wait', 'reviewFail', 'findings']) {
+  test('text QA and sandbox ' + mode, t => {
+    const qa = {mode, report: {items: [{id:'one', expected:1, measured:1, pass:true, evidence:['artifacts/qa-991232-proof.txt']}]}};
+    const s = agentRun(t, {verify:true, qa, edits:[{phase:'codex', file:'owned.txt', content:'change'}]});
+    if (mode === 'large') {
+      assert.equal(s.summary.status, 'NEEDS_USER');
+      assert.match(s.summary.why, /64KB/);
+    } else if (mode === 'browser') {
+      assert.equal(s.summary.status, 'NEEDS_USER');
+      assert.match(s.summary.why, /브라우저/);
+      assert.match(fs.readFileSync(path.join(s.runDir, 'review-brief.md'), 'utf8'), /fixture finding/);
+    } else if (mode === 'wait') {
+      assert.equal(s.summary.status, 'REVIEW_PENDING');
+      assert.match(s.summary.progress.join(' '), /메모리/);
+      assert.equal(s.summary.progress.filter(l => l.includes('스크립트 준비')).length, 1);
+    } else if (['reviewFail','findings'].includes(mode)) {
+      assert.equal(s.summary.status, 'REVIEW_PENDING');
+      assert.match(fs.readFileSync(path.join(s.runDir,'review-brief.md'),'utf8'), mode === 'reviewFail' ? /1차 리뷰 없음/ : /fixture finding/);
+    } else assert.ok(['FAIL','PERMISSION_BLOCKED'].includes(s.summary.status), s.summary.status);
+  });
+}
+
+test('QA proposal and judgement resume under the same home', t => {
+  const s = agentRun(t, {verify: true});
+  assert.equal(s.summary.status, 'REVIEW_PENDING', s.summary.why);
+  assert.equal(s.summary.agyConversation, 'fixture-agy');
+});
+
+test('Gemini settings changes are visible in the completion alarm', t => {
+  const s = agentRun(t, {edits:[{phase:'codex',file:'data/home/.gemini/settings.json',content:'{}'}]});
+  assert.equal(s.summary.configChanged, true);
+  assert.deepEqual(s.summary.configFiles.map(norm), ['.gemini/settings.json']);
+});
+
+test('split judgement preserves the first non-PASS reason', t => {
+  const qa = {mode:'split', report:{items:[{id:'split',expected:1,measured:1,pass:true,
+    evidence:['artifacts/qa-991232-first.txt','artifacts/qa-991232-second.txt']}]}};
+  const s = agentRun(t, {verify:true, qa});
+  assert.equal(s.summary.status, 'REWORK_DELEGATED');
+  assert.match(fs.readFileSync(path.join(s.runDir,'qa-feedback.md'),'utf8'), /first group defect/);
+});
+
+test('project-relative diff headers reach the review and preserve hunk text', t => {
+  const s = agentRun(t, {initial:{'owned.txt':'old\n'}, edits:[{phase:'codex', file:'owned.txt', content:'++ b/keep-this\n'}]});
+  const diff = fs.readFileSync(path.join(s.runDir, 'review.diff'),'utf8');
+  assert.match(diff, /^diff --git a\/owned.txt b\/owned.txt$/m);
+  assert.match(diff, /^--- a\/owned.txt\r?\n\+\+\+ b\/owned.txt$/m);
+  assert.ok(diff.includes('+++ b/keep-this'));
+  assert.match(s.summary.firstReview, /fixture finding/);
+});
+
+test('crash tail reaches judgement and repair as untrusted text without being saved', t => {
+  const s = agentRun(t, {verify:true, qa:{mode:'crash'}});
+  assert.equal(s.summary.status, 'REVIEW_PENDING');
+  for (const name of fs.readdirSync(s.runDir, {recursive:true})) {
+    const file = path.join(s.runDir, name);
+    if (fs.statSync(file).isFile()) assert.ok(!fs.readFileSync(file,'utf8').includes('fixture-crash-detail'), name);
+  }
+});
+
+test('project-relative headers retain /dev/null for additions and deletions', t => {
+  const gone = 'supervisor-poc/next/owned.mjs';
+  const s = agentRun(t, {flagged:true, initial:{[gone]:'removed'}, edits:[
+    {phase:'codex',file:gone,remove:true},{phase:'codex',file:'owned.txt',content:'added'}]});
+  const diff = fs.readFileSync(path.join(s.runDir, 'review.diff'), 'utf8').replaceAll('\r\n','\n');
+  assert.ok(diff.includes('--- /dev/null\n+++ b/owned.txt'));
+  assert.ok(diff.includes('--- a/' + gone + '\n+++ /dev/null'));
+  assert.ok(!diff.includes('../') && !diff.includes('run/baseline'));
 });

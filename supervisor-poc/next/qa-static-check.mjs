@@ -34,7 +34,7 @@ function walk(node, visit, parent) {
 export function checkQaScript(sourceText) {
   const {program, errors} = parseSync('qa.ts', sourceText);
   const blocks = [], warnings = [];
-  if (errors.length) return {blocks, warnings};
+  if (errors.length) return {blocks: [{rule: '문법 오류', line: 1, text: ''}], warnings};
   const lines = sourceText.split(/\r?\n/);
   const add = (list, rule, node) => {
     const line = sourceText.slice(0, node.start).split('\n').length;

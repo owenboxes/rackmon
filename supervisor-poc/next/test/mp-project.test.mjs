@@ -9,9 +9,9 @@ import {spawnSync} from 'node:child_process';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const modules = ['dispatch.mjs', 'supervisor.mjs', 'queue.mjs', 'qa-report.mjs',
-  'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'review-brief.mjs'];
-const spec = {id: 731, name: 'same-task', title: 'Project isolation', agent: 'agy',
-  prompt: 'RISK: mid — Verify isolated project fixtures only.', owns: ['src/example.txt'], checks: []};
+  'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 'review-brief.mjs'];
+const spec = {id: 731, name: 'same-task', title: 'Project isolation', agent: 'codex',
+  prompt: 'RISK: mid — Verify isolated project fixtures only.', owns: ['src/example.txt'], checks: [{name:'test',node:[],countTests:true}]};
 const stopped = 'MP_FIXTURE_STOP_BEFORE_SUPERVISOR';
 
 function fixture(t, staged = false) {
@@ -105,7 +105,7 @@ test('MP queue reservations conflict locally and leave the other project unchang
     assert.deepEqual(snapshot(b.root), before);
     assert.equal(qb.startConflict(qb.readQueue(b.here), req, 2), null);
     assert.equal(qa.startConflict(qa.readQueue(a.here), req, 2).reason, 'duplicate');
-    assert.equal(qa.startConflict(qa.readQueue(a.here), {...req, id: 732, dir: 'other-task', agent: 'codex'}, 2).reason, 'owns-overlap');
+    assert.equal(qa.startConflict(qa.readQueue(a.here), {...req, id: 732, dir: 'other-task', team: 'other'}, 2).reason, 'owns-overlap');
     assert.equal(fs.existsSync(path.join(a.here, 'queue.lock')), false);
     assert.equal(fs.existsSync(path.join(b.here, 'queue.lock')), false);
   }

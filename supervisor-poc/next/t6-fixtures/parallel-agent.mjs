@@ -2,8 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
+if (process.argv[2] === 'agy') {
+  await import('./agent.mjs');
+  process.exit(0);
+}
 const project = process.env.SUPERVISOR_FIXTURE_PROJECT;
-const agent = process.argv[2];
+const agent = process.env.SUPERVISOR_FIXTURE_LANE || process.argv[2];
 const usage = process.env.SUPERVISOR_FIXTURE_USAGE && JSON.parse(process.env.SUPERVISOR_FIXTURE_USAGE);
 if (agent !== 'codex' && agent !== 'agy') throw new Error('Expected codex or agy fixture');
 if (agent === 'codex' && process.argv.includes('resume') && process.env.SUPERVISOR_FIXTURE_EXPECT_FEEDBACK
@@ -29,7 +33,7 @@ for (const edit of JSON.parse(skipEdits ? '[]' : process.env.SUPERVISOR_FIXTURE_
 }
 
 if (busy) fs.rmSync(busy);
-if (agent === 'codex') {
+if (process.argv[2] === 'codex') {
   console.log(JSON.stringify({type: 'thread.started', thread_id: 'fixture-thread'}));
   console.log(JSON.stringify({type: 'turn.completed', usage: usage || {input_tokens: 0, output_tokens: 0}}));
 } else {

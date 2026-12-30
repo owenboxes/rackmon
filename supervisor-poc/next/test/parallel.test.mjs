@@ -17,7 +17,7 @@ function sandbox(t) {
   const project = fs.mkdtempSync(path.join(fixtures, 'tmp-parallel-'));
   const here = path.join(project, 'supervisor-poc', 'next');
   const markers = path.join(here, 't6-fixtures');
-  const home = path.join(project, 'home');
+  const home = path.join(project, 'data', 'home');
   const release = path.join(markers, 'release');
   const runs = [];
   t.after(async () => {
@@ -43,7 +43,7 @@ function sandbox(t) {
   const modelSettings = path.join('shared', 'model-settings.mjs');
   fs.copyFileSync(path.join(next, '../..', modelSettings), path.join(project, modelSettings));
   for (const file of ['supervisor.mjs', 'dispatch.mjs', 'queue.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs',
-    'review-brief.mjs', 't6-fixtures/parallel-agent.mjs', 't6-fixtures/agent.mjs']) {
+    'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/parallel-agent.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));
   }
 
@@ -79,15 +79,16 @@ function sandbox(t) {
     cliWith: (env, ...args) => launch('dispatch.mjs', args, {}, env),
     supervise: (name, env = {}, ...args) => launch('supervisor.mjs', [path.join(here, name, 'task.json'), ...args], {}, env),
     started: agent => path.join(markers, agent + '.started'),
+    // Legacy lane names identify two Codex teams. Only delegated verification runs AGY.
     start(agent, id, owns = [agent + '.txt'], checks = [], env = {}, team) {
       const dir = path.join(here, 'task-' + id);
       fs.mkdirSync(dir);
       const taskFile = path.join(dir, 'task.json');
       fs.writeFileSync(taskFile, JSON.stringify({
-        id, title: agent + ' parallel fixture', project: '../../..', agent, team,
+        id, title: agent + ' parallel fixture', project: '../../..', agent: 'codex', team: team ?? (agent === 'agy' ? agent : undefined),
         prompt: 'Wait for release.', owns, checks,
       }));
-      return launch('supervisor.mjs', [taskFile], {id, dir, agent, started: path.join(markers, agent + '.started')}, env);
+      return launch('supervisor.mjs', [taskFile], {id, dir, agent, started: path.join(markers, agent + '.started')}, {...env, SUPERVISOR_FIXTURE_LANE:agent});
     },
     release: () => fs.writeFileSync(release, ''),
   };
@@ -216,7 +217,6 @@ for (const [name, options] of [
   ['timeout', {timeout: true}],
   ['stall', {stall: true}],
   ['test count only', {countOnly: true}],
-  ['AGY only', {agent: 'agy'}],
 ]) test(`foreign retry skips ${name}`, {timeout}, async t => {
   const f = await foreignRetryFixture(t, options);
   await expectCode(f.self, 0);
@@ -373,7 +373,7 @@ test('PL two disjoint lanes run concurrently', {timeout}, async t => {
   assert.deepEqual([s.lock('codex'), s.lock('agy')].map(file => JSON.parse(fs.readFileSync(file, 'utf8')).task),
     [codex.id, agy.id]);
   s.release();
-  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'REVIEW_PENDING')]);
+  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'VERIFY_PENDING')]);
   assert.deepEqual(s.read('queue.json').running, []);
   assert.deepEqual(s.read('queue.json').done.sort(), [codex.id, agy.id]);
 });
@@ -396,7 +396,7 @@ test('PL serializes checks across two lanes without worktrees', {timeout}, async
   const agy = run('agy', 991241);
   await waitForStarts(t, codex, agy);
   s.release();
-  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'REVIEW_PENDING')]);
+  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'VERIFY_PENDING')]);
 
   const intervals = ['codex', 'agy'].flatMap(agent => {
     const records = fs.readFileSync(path.join(s.here, agent + '.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -427,7 +427,7 @@ test('PL a check replaces an exclusive lock from an exited process', {timeout: 8
     `],
     timeoutSec: 3,
   }]);
-  await assertCompleted(run, 'REVIEW_PENDING');
+  await assertCompleted(run, 'VERIFY_PENDING');
   assert.equal(s.read('queue.json').exclusiveCheck, undefined);
 });
 
@@ -491,7 +491,7 @@ test('PL serializes task IDs and reconciles interrupted reservations', {timeout}
   const asks = ['first-ask', 'second-ask'].map(name => s.cli('ask', name, '--title', name, '--files', 'input.txt'));
   for (const result of await Promise.all(asks.map(run => run.done))) assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(['first-ask', 'second-ask'].map(name => s.read(name + '/task.json').id).sort(), [1, 2]);
-  const spec = {id: 11, agent: 'agy', title: 'Parallel fixture', prompt: 'RISK: low — local test fixture', owns: ['AGY.txt'], checks: []};
+  const spec = {id: 11, agent: 'codex', title: 'Parallel fixture', prompt: 'RISK: low — local test fixture', owns: ['AGY.txt'], checks: [{name:'counter',node:['-e',''],countTests:true}]};
   s.write('a.json', {...spec, name: 'first-new'});
   s.write('b.json', {...spec, name: 'second-new'});
   s.release();
@@ -524,10 +524,10 @@ test('PL serializes task IDs and reconciles interrupted reservations', {timeout}
   assert.equal(item.delegate, true);
   assert.deepEqual(item.after, [11]);
   assert.equal(Object.hasOwn(item, 'prompt'), false);
-  const nextRuns = await Promise.all([s.cli('run-next', 'agy').done, s.cli('run-next', 'agy').done]);
+  const nextRuns = await Promise.all([s.cli('run-next', 'codex').done, s.cli('run-next', 'codex').done]);
   assert.deepEqual(nextRuns.map(result => result.code), [0, 0], nextRuns.map(result => result.stderr).join('\n'));
   assert.equal(nextRuns.filter(result => result.stdout.trim() === '실행할 항목 없음').length, 1);
-  assert.equal(s.read('queued-task/run/summary.json').status, 'REVIEW_PENDING');
+  assert.equal(s.read('queued-task/run/summary.json').status, 'VERIFY_PENDING');
   assert.ok(s.read('queue.json').done.includes(13));
 });
 
@@ -555,14 +555,15 @@ test('PL blocked scope and low quota gate new starts', {timeout}, async t => {
   await waitForStarts(t, agy);
   const list = await s.cli('list').done;
   assert.equal(list.code, 0, list.stderr);
-  assert.match(list.stdout, /줄: codex 실행 #22 · 대기 0 \| agy 실행 #26 · 대기 0 · 차단 1 · limit 2/);
+  assert.match(list.stdout, /줄: codex 실행 #22, #26\(agy\) · 대기 0 \| agy 실행 없음 · 대기 0 · 차단 1 · limit 2/);
   s.release();
-  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'REVIEW_PENDING')]);
+  await Promise.all([assertCompleted(codex, 'VERIFY_PENDING'), assertCompleted(agy, 'VERIFY_PENDING')]);
 
   const needingUser = s.start('agy', 27, ['./QA/Area'], [{name: 'fixture failure', node: ['-e', 'process.exitCode = 1']}]);
-  await assertCompleted(needingUser, 'NEEDS_USER');
+  await expectCode(needingUser, 0);
+  await expectCode(s.supervise('task-27', {}, '--recheck'), 0);
   const block = s.read('queue.json').blocked.find(item => item.task === 27);
-  assert.deepEqual(block, {task: 27, owns: ['qa/area'], reason: 'NEEDS_USER', evidence: 'AGY 완료'});
+  assert.deepEqual(block, {task: 27, owns: ['qa/area'], reason: 'NEEDS_USER', evidence: '재검사 실패'});
   const summaryFile = 'task-27/run/summary.json';
   s.write(summaryFile, {...s.read(summaryFile), qaFailure: true});
   const finish = await s.cli('finish', 'task-27').done;
@@ -601,9 +602,8 @@ function initRepo(s) {
 }
 
 const specFor = (name, id, agent, overrides = {}) => ({
-  name, id, agent, title: name, prompt: 'RISK: low — local worktree fixture',
-  worktree: true, owns: [`${name}.txt`], checks: agent === 'codex'
-    ? [{name: 'counter', node: ['-e', 'console.log("# pass 1")'], countTests: true}] : [],
+  name, id, agent:'codex', ...(agent === 'agy' ? {team:'agy'} : {}), title: name, prompt: 'RISK: low — local worktree fixture',
+  worktree: true, owns: [`${name}.txt`], checks: [{name: 'counter', node: ['-e', 'console.log("# pass 1")'], countTests: true}],
   ...overrides,
 });
 
@@ -617,6 +617,9 @@ async function expectCode(run, code, reason) {
 
 function submit(s, spec, cmd = 'new', env = {}) {
   const file = `${spec.name}-spec.json`;
+  if (spec.team === 'agy' && cmd === 'new') {
+    env = {...env, SUPERVISOR_FIXTURE_LANE:'agy'};
+  }
   s.write(file, spec);
   return s.cliWith(env, cmd, path.join(s.here, file));
 }
@@ -704,7 +707,7 @@ async function retryFixture(t, {agent = 'codex', sibling = true, duringCheck = f
   });
   let other = sibling && !duringCheck ? startOther() : null;
   if (other) await waitForStarts(t, other);
-  const env = {SUPERVISOR_FIXTURE_RELEASE: 'self.release',
+  const env = {SUPERVISOR_FIXTURE_RELEASE: 'self.release', SUPERVISOR_FIXTURE_EDITS_ONCE: '1',
     SUPERVISOR_FIXTURE_USAGE: JSON.stringify({input_tokens: 11, output_tokens: 6, total_tokens: 17}),
     SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{file: 'self.txt'}]),
     ...(timeoutMs === undefined ? {} : {SUPERVISOR_PARALLEL_CHECK_RETRY_TIMEOUT_MS: String(timeoutMs)})};
@@ -791,7 +794,7 @@ test('PL check retry breaks mutual waits and retries each lane only once', {time
   await waitForStarts(t, codex, agy);
   const started = Date.now();
   s.release();
-  await Promise.all([assertCompleted(codex, 'FAIL'), assertCompleted(agy, 'NEEDS_USER')]);
+  await Promise.all([assertCompleted(codex, 'FAIL'), assertCompleted(agy, 'FAIL')]);
   assert.ok(Date.now() - started < retryLimit / 2, 'Mutual retry must finish well before the wait limit');
   for (const run of [codex, agy]) {
     const summary = s.read('task-' + run.id + '/run/summary.json');
@@ -822,7 +825,7 @@ test('PL check retry keeps waiting for an editing sibling with stale or unreadab
   assert.equal(f.self.result, undefined);
   assert.deepEqual(f.count(), ['check', 'whole', 'check', 'whole']);
   await f.release();
-  await assertCompleted(f.self, 'REVIEW_PENDING');
+  await assertCompleted(f.self, 'VERIFY_PENDING');
   assert.deepEqual(f.summary().parallelCheckRetry.map(retry => [retry.reason, retry.retryPass]), [['retry', true]]);
   assert.deepEqual(f.count(), ['check', 'whole', 'check', 'whole', 'check', 'whole']);
 });
@@ -832,14 +835,14 @@ for (const agent of ['codex', 'agy']) test(`PL check retry passes after ${agent}
   await f.waiting();
   assert.deepEqual(f.s.read('queue.json').running.map(item => item.id).sort(), [301, 302]);
   await f.release();
-  await assertCompleted(f.self, agent === 'codex' ? 'VERIFY_PENDING' : 'REVIEW_PENDING');
+  await assertCompleted(f.self, 'VERIFY_PENDING');
   const summary = f.summary();
   assert.equal(summary.rework, 0);
   assert.deepEqual(f.count(), ['check', 'whole', 'check', 'whole', 'check', 'whole']);
   assert.equal(summary.parallelCheckRetry.length, 1);
   const [retry] = summary.parallelCheckRetry;
   assert.deepEqual({...retry, seconds: 0}, {other: [302], check: ['parallel-sensitive'], firstFail: true,
-    retryPass: true, reason: 'retry', waiting: false, seconds: 0, codexTokens: agent === 'codex' ? 17 : 0, agyTokens: agent === 'agy' ? 17 : 0});
+    retryPass: true, reason: 'retry', waiting: false, seconds: 0, codexTokens: 17, agyTokens: 0});
   assert.ok(retry.seconds >= 0);
   assert.equal(summary.progress.filter(line => line.includes('⏳ 병렬 재검사 대기: #302')).length, 1);
   assert.match(f.self.result.stdout, /✔ 병렬 원인 실패: parallel-sensitive · 재검사 통과/);
@@ -847,12 +850,12 @@ for (const agent of ['codex', 'agy']) test(`PL check retry passes after ${agent}
   assert.deepEqual(f.s.read('task-301/run/state.json').parallelCheckRetry, summary.parallelCheckRetry);
 });
 
-test('PL check retry fails once then takes the existing AGY failure path', {timeout}, async t => {
+test('PL check retry fails once then takes the Codex failure path', {timeout}, async t => {
   const f = await retryFixture(t, {agent: 'agy', permanent: true});
   await f.waiting();
   await f.release();
-  await assertCompleted(f.self, 'NEEDS_USER');
-  assert.equal(f.summary().rework, 0);
+  await assertCompleted(f.self, 'FAIL');
+  assert.equal(f.summary().rework, 1);
   assert.equal(f.summary().parallelCheckRetry.length, 1);
   assert.equal(f.summary().parallelCheckRetry[0].retryPass, false);
   assert.equal(f.summary().checks[0].pass, false);
@@ -861,7 +864,7 @@ test('PL check retry fails once then takes the existing AGY failure path', {time
 
 test('PL check retry does nothing without an observed sibling', {timeout}, async t => {
   const f = await retryFixture(t, {agent: 'agy', sibling: false, permanent: true});
-  await assertCompleted(f.self, 'NEEDS_USER');
+  await assertCompleted(f.self, 'FAIL');
   assert.equal(f.summary().parallelCheckRetry, undefined);
   assert.deepEqual(f.count(), ['check', 'whole', 'check', 'whole']);
   assert.doesNotMatch(f.self.result.stdout, /병렬 재검사 대기/);
@@ -869,7 +872,7 @@ test('PL check retry does nothing without an observed sibling', {timeout}, async
 
 test('PL check retry timeout skips retry and records the original failure', {timeout}, async t => {
   const f = await retryFixture(t, {agent: 'agy', timeoutMs: 100});
-  await assertCompleted(f.self, 'NEEDS_USER');
+  await assertCompleted(f.self, 'FAIL');
   assert.equal(f.summary().parallelCheckRetry.length, 1);
   const retry = f.summary().parallelCheckRetry[0];
   assert.deepEqual([retry.other, retry.retryPass, retry.reason], [[302], null, 'timeout']);
@@ -940,7 +943,7 @@ function assertParallelSummary(s, dir, status, excluded) {
   assert.equal(summary.status, status, summary.why);
   assert.deepEqual(summary.changedFiles, ['self.txt']);
   assert.deepEqual(Object.keys(summary.fileHashes), ['self.txt']);
-  assert.deepEqual(summary.parallelExcluded?.sort((a, b) => a.file.localeCompare(b.file)),
+  assert.deepEqual((summary.parallelExcluded ?? []).sort((a, b) => a.file.localeCompare(b.file)),
     excluded.map(file => ({file, task: 202})).sort((a, b) => a.file.localeCompare(b.file)));
   const review = fs.readFileSync(path.join(s.here, dir, 'run/review.diff'), 'utf8');
   assert.match(review, /self\.txt/);
@@ -964,8 +967,8 @@ for (const agent of ['codex', 'agy']) test(`PL shared ${agent} excludes running 
   const files = ['docs/a/file.txt', 'scripts/sibling-qa.mjs', 'reports/sibling.json'];
   for (const file of files) projectEdit(s, file);
   fs.writeFileSync(path.join(s.here, 't6-fixtures/self.release'), '');
-  await assertCompleted(self, agent === 'codex' ? 'VERIFY_PENDING' : 'REVIEW_PENDING');
-  assertParallelSummary(s, 'task-201', agent === 'codex' ? 'VERIFY_PENDING' : 'REVIEW_PENDING', files);
+  await assertCompleted(self, 'VERIFY_PENDING');
+  assertParallelSummary(s, 'task-201', 'VERIFY_PENDING', files);
   s.release();
   await expectCode(sibling, 0);
 });
@@ -981,7 +984,7 @@ test('PL shared keeps a finished sibling through recheck and recovery and warns 
     SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{file: 'self.txt'}])});
   await waitForStarts(t, self);
   fs.writeFileSync(path.join(s.here, 't6-fixtures/sibling.release'), '');
-  await assertCompleted(sibling, 'REVIEW_PENDING');
+  await assertCompleted(sibling, 'VERIFY_PENDING');
   const at = new Date().toISOString();
   fs.writeFileSync(path.join(s.here, 'tasks.jsonl'), JSON.stringify({at, task: 202, dir: 'task-202',
     action: 'new', status: 'REVIEW_PENDING'}) + '\n');
@@ -1145,8 +1148,8 @@ test('PL shared verify excludes sibling edits during QA prep and judgement', {ti
   const summary = qa.summary();
   assert.equal(summary.status, 'REVIEW_PENDING', summary.why);
   assert.deepEqual(summary.parallelExcluded, [{file: 'docs/a/file.txt', task: 202}]);
-  assert.deepEqual(summary.changedFiles, [path.normalize(qa.task.verify.script)]);
-  assert.deepEqual(Object.keys(summary.fileHashes), [qa.task.verify.script]);
+  assert.deepEqual(summary.changedFiles, []);
+  assert.deepEqual(Object.keys(summary.fileHashes), []);
   assert.ok(!fs.readFileSync(path.join(s.here, qa.task.name, 'run/review.diff'), 'utf8').includes('docs/a/file.txt'));
   s.release();
   await expectCode(sibling, 0);
@@ -1166,7 +1169,7 @@ test('PL shared uses actual delegated verify owns for sibling script and report'
   await expectCode(active, 0);
   s.release();
   await expectCode(self, 0);
-  const summary = assertParallelSummary(s, 'task-201', 'VERIFY_PENDING', [qa.task.verify.script]);
+  const summary = assertParallelSummary(s, 'task-201', 'VERIFY_PENDING', []);
   assert.equal(fs.existsSync(path.join(s.project, qa.task.verify.report)), true);
   assert.equal(summary.changedFiles.includes(qa.task.verify.report), false);
   assert.equal(Object.hasOwn(summary.fileHashes, qa.task.verify.report), false);
@@ -1179,23 +1182,19 @@ test('PL delegates QA to the agy lane and returns defects to codex', {timeout}, 
   const qaEnv = (name, verdict, phase = 'prep') => ({
     SUPERVISOR_TEST_AGENT: fakeQa, SUPERVISOR_FIXTURE_PROJECT: path.join(s.here, name, 'aw-impl'),
     SUPERVISOR_FIXTURE_QA_VERDICT: verdict,
-    SUPERVISOR_FIXTURE_EDITS: JSON.stringify(phase === 'prep' ? [{
-      phase, file: 'scripts/verify-fixture.ts', content: `
-        import fs from 'node:fs';
-        fs.mkdirSync('artifacts', {recursive: true});
-        const evidence = 'artifacts/qa-41-evidence.txt';
-        fs.writeFileSync(evidence, 'fixture evidence');
-        fs.writeFileSync('artifacts/qa-41-report.json', JSON.stringify({
-          items: [{id: 'check', expected: 'present', measured: 'present', pass: true, evidence: [evidence]}]
-        }));
-      `,
-    }] : [{phase, file: `${name}.txt`, content: 'reworked'}]),
+    SUPERVISOR_FIXTURE_EDITS: JSON.stringify(phase === 'prep' ? [] : [{phase, file: `${name}.txt`, content: 'reworked'}]),
   });
   const task = specFor('qa-parent', 41, 'codex', {verify: {
     brief: 'Measure the fixture evidence.', script: 'scripts/verify-fixture.ts',
     report: 'artifacts/qa-41-report.json', run: ['scripts/verify-fixture.ts'],
   }});
-  await expectCode(submit(s, specFor('ordinary-agy', 42, 'agy'), 'enqueue'), 0);
+  const rejected = specFor('ordinary-agy', 42, 'agy', {agent:'agy'});
+  for (const cmd of ['check', 'new', 'enqueue']) await expectCode(submit(s, rejected, cmd), 2, /구현/);
+  const old = (await import('../queue.mjs')).readQueue(s.here);
+  old.items.push({id:42, agent:'agy', dir:rejected.name, owns:rejected.owns, status:'queued'});
+  s.write('queue.json', old);
+  await expectCode(s.cli('run-next','agy'), 2, /구현/);
+  assert.equal(s.read('queue.json').items.find(item => item.id === 42).status, 'failed');
   await expectCode(submit(s, task, 'enqueue'), 0);
   await expectCode(submit(s, specFor('ordinary-codex', 43, 'codex'), 'enqueue'), 0);
   s.release();
@@ -1211,7 +1210,7 @@ test('PL delegates QA to the agy lane and returns defects to codex', {timeout}, 
   await expectCode(s.start('agy', 44, ['qa-parent.txt']), 3, /blocked.*#41/);
   await expectCode(s.cliWith(qaEnv('qa-parent', 'PRODUCT_DEFECT'), 'run-next', 'agy'), 0);
   queue = s.read('queue.json');
-  assert.equal(queue.items.find(item => item.id === 42).status, 'queued');
+  assert.ok(!queue.items.some(item => item.id === 42 && item.status === 'queued'));
   assert.deepEqual(queue.items[0], {
     id: 41, dir: 'qa-parent', agent: 'codex', delegate: true, kind: 'rework',
     owns: ['qa-parent.txt'], status: 'queued',
@@ -1248,15 +1247,7 @@ test('PL records a reserved checkpoint refusal and resumes the same task after r
   const qa = {
     SUPERVISOR_TEST_AGENT: path.join(s.here, 't6-fixtures', 'agent.mjs'),
     SUPERVISOR_FIXTURE_PROJECT: tree,
-    SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{phase: 'prep', file: task.verify.script, content: `
-      import fs from 'node:fs';
-      fs.mkdirSync('artifacts', {recursive: true});
-      const evidence = 'artifacts/qa-${id}-evidence.txt';
-      fs.writeFileSync(evidence, 'fixture evidence');
-      fs.writeFileSync('${report}', JSON.stringify({
-        items: [{id: 'check', expected: 'present', measured: 'present', pass: true, evidence: [evidence]}]
-      }));
-    `}]),
+    SUPERVISOR_FIXTURE_EDITS: '[]',
   };
   const events = () => fs.readFileSync(path.join(s.here, run, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   const agentStarts = () => events().filter(event => event.event === 'agent_started');
@@ -1319,15 +1310,7 @@ function sharedQa(s, name, id) {
   const task = specFor(name, id, 'codex', {worktree: false, verify});
   const env = {
     SUPERVISOR_TEST_AGENT: path.join(s.here, 't6-fixtures/agent.mjs'),
-    SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{phase: 'prep', file: verify.script, content: `
-      import fs from 'node:fs';
-      fs.mkdirSync('artifacts', {recursive: true});
-      const evidence = 'artifacts/qa-${id}-evidence.txt';
-      fs.writeFileSync(evidence, 'fixture evidence');
-      fs.writeFileSync('${verify.report}', JSON.stringify({
-        items: [{id: 'check', expected: 'present', measured: 'present', pass: true, evidence: [evidence]}]
-      }));
-    `}]),
+    SUPERVISOR_FIXTURE_EDITS: '[]',
   };
   const gate = path.join(s.here, 't6-fixtures/qa-gate');
   return {
@@ -1366,7 +1349,7 @@ test('PL Claude feedback reaches resumed QA prep and survives verify recheck and
   assert.equal(prep().prompt, originalPrep);
   assert.ok(!qa.summary().progress.some(line => line.includes('Claude 재작업 피드백')));
 
-  // The pair straddles the UTF-16 limit; storage must also preserve surrounding whitespace.
+  // Keep full feedback across the old UTF-16 cutoff, including surrounding whitespace.
   const texts = ['A'.repeat(5999) + '😀' + 'FULL-TAIL\n ', '\nSECOND-CLAUDE-BEHAVIOUR\n '];
   const files = texts.map((text, i) => {
     const file = path.join(s.here, 't6-fixtures', `claude-${i + 1}.md`);
@@ -1385,8 +1368,7 @@ test('PL Claude feedback reaches resumed QA prep and survives verify recheck and
     const received = prep();
     assert.equal(received.conv, 'fixture-agy');
     assert.ok(received.prompt.includes(`검증: ${qa.task.verify.brief}\n${heading}`), 'feedback must immediately follow brief');
-    assert.ok(received.prompt.includes('A'.repeat(5999) + `…(이하 생략, 전문: ${state().agy.claudeFeedback[0].file})`), 'prep must truncate without splitting a surrogate pair');
-    assert.ok(!received.prompt.includes('FULL-TAIL') && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(received.prompt));
+    assert.ok(received.prompt.includes('A'.repeat(5999) + '😀FULL-TAIL'));
     assert.ok(qa.summary().progress.includes(delivered(i + 1)));
     for (const [j, entry] of state().agy.claudeFeedback.entries()) {
       assert.equal(entry.rework, j + 1);
@@ -1398,11 +1380,11 @@ test('PL Claude feedback reaches resumed QA prep and survives verify recheck and
     }
     assert.equal(state().agy.claudeFeedback.length, i + 1);
   };
-  await rework(0); // Fails before the implementation: Claude feedback is absent from AGY prep.
+  await rework(0);
   await rework(1);
   const both = prep().prompt;
   assert.ok(both.indexOf('재작업 1') < both.indexOf('재작업 2'));
-  assert.ok(both.includes(texts[1]));
+  assert.ok(both.includes(JSON.stringify(texts[1]).slice(1,-1)));
   for (const instruction of ['feedback-', 'note', '코드 리뷰', '가장 최근 피드백', '아래 규칙']) {
     assert.ok(both.includes(instruction), `missing feedback QA instruction: ${instruction}`);
   }
@@ -1484,7 +1466,7 @@ test('PL shared QA frees codex and protects both scopes across lane admission', 
   await expectCode(s.cliWith(qa.env, 'verify', qa.task.name), 3, /run-next agy/);
   assert.equal(s.read('queue.json').items.find(item => item.id === 61).status, 'queued');
   s.release();
-  await assertCompleted(agy, 'REVIEW_PENDING');
+  await assertCompleted(agy, 'VERIFY_PENDING');
 
   for (const [i, file] of qa.scope.entries()) {
     const denied = await s.start('codex', 63 + i, [file]).done;
@@ -1695,7 +1677,7 @@ test('PL integration checks current HEAD and stages only approved paths', {timeo
   `;
   const request = submit(s, specFor(task, 51, 'agy', {
     owns: ['owned.txt', 'removed.txt', 'new.txt'],
-    checks: [{name: 'integration fixture', node: ['-e', check, s.project, marker, release, fail, tamper]}],
+    checks: [{name: 'integration fixture', countTests: true, node: ['-e', check, s.project, marker, release, fail, tamper]}],
   }));
   await waitForStarts(t, Object.assign(request, {agent: 'agy', started: s.started('agy')}));
   const tree = path.join(s.here, task, 'aw-impl');
@@ -1767,7 +1749,7 @@ test('PL integration checks current HEAD and stages only approved paths', {timeo
   const conflict = submit(s, specFor('conflict-tree', 52, 'agy', {owns: ['foreign.txt']}), 'new', {
     SUPERVISOR_TEST_AGENT: path.join(s.here, 't6-fixtures', 'agent.mjs'),
     SUPERVISOR_FIXTURE_PROJECT: path.join(s.here, 'conflict-tree', 'aw-impl'),
-    SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{phase: 'agy', file: 'foreign.txt'}]),
+    SUPERVISOR_FIXTURE_EDITS: JSON.stringify([{phase: 'codex', file: 'foreign.txt'}]),
   });
   await expectCode(conflict, 0);
   fs.appendFileSync(path.join(s.here, 'tasks.jsonl'), JSON.stringify({task: 52, dir: 'conflict-tree', action: 'approved', status: 'APPROVED'}) + '\n');
@@ -1827,7 +1809,10 @@ for (const mode of ['finish', 'foreign', 'crash']) test('Teams overlap two Codex
   if (mode !== 'crash') await assertCompleted(one, status);
   await assertCompleted(two, status);
   assert.equal(fs.readdirSync(path.join(s.here, 'locks')).length, 0);
-  assert.equal(fs.readFileSync(path.join(s.here, 'runs.jsonl'), 'utf8').trim().split('\n').length, 2);
+  const records = fs.readFileSync(path.join(s.here, 'runs.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(records.filter(r => r.agent === 'codex').map(r => r.task).sort(), ['task:601', 'task:602']);
+  const reviewed = mode === 'foreign' ? [] : mode === 'crash' ? ['task:602'] : ['task:601','task:602'];
+  assert.deepEqual(records.filter(r => r.agent === 'antigravity').map(r => r.task).sort(), reviewed);
 });
 
 test('Teams run-next adopts a second Codex reservation and lists both', {timeout}, async t => {

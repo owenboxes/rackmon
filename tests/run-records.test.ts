@@ -238,3 +238,15 @@ test('all additional model prices cover short prompt and hour-write rates', () =
   }
   assert.equal(priceUsage('claude-fable-5-2', {...run, cacheWrite1h: 10}).usd, 0.001164);
 });
+
+test('native supervisor turns replace totals and attempts per task', async t => {
+  const {root, file} = await setup(t);
+  await appendRun(join(root, 'runs.jsonl'), run);
+  await writeFile(join(root, 'tasks.jsonl'), [1, 1, 2].map(task =>
+    JSON.stringify({task, dir: 'job-' + task, action: 'run', status: 'FAIL'})).join('\r\n'));
+  await importSupervisor(root, file);
+  await importSupervisor(root, file);
+  const rows = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.filter(r => r.task === 'task:1'), [run]);
+  assert.equal(rows.filter(r => r.task === 'task:2').length, 1);
+});

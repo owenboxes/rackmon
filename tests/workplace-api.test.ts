@@ -392,7 +392,7 @@ test('model settings append default PTY arguments and changes apply only to the 
  assert.deepEqual(defaults.workTypes,WORK_TYPES);
  assert.deepEqual(defaults.defaultByWorkType,DEFAULT_BY_WORK_TYPE);
  assert.deepEqual(Object.keys(defaults.next.header),WORK_TYPES);
- for(const agent of ['claude','codex','antigravity'])assert.equal(defaults.next[agent].effortArg,'medium');
+ for(const agent of ['claude','codex','antigravity'])assert.equal(defaults.next[agent].effortArg,agent==='antigravity'?null:'medium');
 
  const claude=await launch('claude-code',0);
  const codex=await launch('codex',1);
@@ -401,11 +401,11 @@ test('model settings append default PTY arguments and changes apply only to the 
  assert.deepEqual([withoutClaudeStatusLineSettings(claudeArgs),...otherArgs],[
   ['existing-arg','--session-id',runtime.snapshot().desks[0].claudeSessionId,'--model','claude-opus-5-5','--effort','medium'],
   ['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',...codexTitleArgs],
-  ['existing-arg','--model','gemini-4-neon-medium','--effort','medium']
+  ['existing-arg','--model','gemini-4-neon-medium']
  ]);
  for(const terminal of [claude,codex,agy]){
   assert.deepEqual(terminal.launchSettings?.source,{model:'app',effort:'app'});
-  assert.equal(terminal.launchSettings?.effortArg,'medium');
+  assert.equal(terminal.launchSettings?.effortArg,terminal===agy?null:'medium');
  }
  const response=await change({kind:'agent',agent:'codex',model:'gpt-x',effort:'high'});
  assert.equal(response.status,200);
@@ -814,7 +814,7 @@ test('exact model catalog and saved selections reach the next launch',async t=>{
  for(const [deskId,agent,provider,model,args,effortArg] of [
   [0,'claude','claude-code','claude-opus-5-5',['--model','claude-opus-5-5','--effort','high'],'high'],
   [1,'codex','codex','gpt-6.2-sol',['-m','gpt-6.2-sol','-c','model_reasoning_effort=high',...codexTitleArgs],'high'],
-  [2,'antigravity','antigravity','gemini-4-neon-high',['--model','gemini-4-neon-high','--effort','high'],'high'],
+  [2,'antigravity','antigravity','gemini-4-neon-high',['--model','gemini-4-neon-high'],null],
  ] as const){
   const response=await change({kind:'agent',agent,model,effort:'high'});
   assert.equal(response.status,200);

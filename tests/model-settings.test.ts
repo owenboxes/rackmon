@@ -9,16 +9,16 @@ import {
 } from '../shared/model-settings.mjs';
 import type { ModelPolicy } from '../shared/model-settings.mjs';
 
-test('all agents receive only their medium effort flag by default', () => {
+test('default medium effort is passed once per agent', () => {
   for (const agent of AGENTS) {
     const resolved = resolve({ agent });
     assert.deepEqual(resolved, {
-      model: DEFAULT_MODELS[agent], effort: 'medium', modelArg: DEFAULT_MODELS[agent], effortArg: 'medium',
+      model: DEFAULT_MODELS[agent], effort: 'medium', modelArg: DEFAULT_MODELS[agent], effortArg: agent === 'antigravity' ? null : 'medium',
       source: { model: 'app', effort: 'app' }, fallbackReason: null,
     });
     assert.deepEqual(toArgs(agent, resolved), agent === 'codex'
       ? ['-m', DEFAULT_MODELS[agent], '-c', 'model_reasoning_effort=medium']
-      : ['--model', DEFAULT_MODELS[agent], '--effort', 'medium']);
+      : agent === 'antigravity' ? ['--model', DEFAULT_MODELS[agent]] : ['--model', DEFAULT_MODELS[agent], '--effort', 'medium']);
   }
 });
 
@@ -287,13 +287,13 @@ test('exact models retain argument rules and unknown effort fallback', () => {
   for(const [agent,model,args,effortArg] of [
     ['claude','claude-opus-5-5',['--model','claude-opus-5-5','--effort','high'],'high'],
     ['codex','gpt-6.2-sol',['-m','gpt-6.2-sol','-c','model_reasoning_effort=high'],'high'],
-    ['antigravity','gemini-4-neon-high',['--model','gemini-4-neon-high','--effort','high'],'high'],
+    ['antigravity','gemini-4-neon-high',['--model','gemini-4-neon-high'],null],
     ['claude','unregistered-model',['--model','unregistered-model'],null],
   ] as const){
     const resolved=resolve({agent,task:{model,effort:'high'}});
     assert.equal(resolved.effortArg,effortArg);
     assert.deepEqual(toArgs(agent,resolved),args);
-    assert.equal(resolved.fallbackReason,effortArg?null:'이 모델의 effort 지원을 확인하지 못했어요');
+    assert.equal(resolved.fallbackReason,effortArg || agent==='antigravity'?null:'이 모델의 effort 지원을 확인하지 못했어요');
   }
   assert.equal(validateModelId('codex','gpt-6.2-sol --unsafe').ok,false);
 });
@@ -322,10 +322,10 @@ test('missing or legacy CLI model uses the app ID with app source at every prior
       assert.equal(resolved.model,DEFAULT_MODELS[agent]);
       assert.equal(resolved.modelArg,DEFAULT_MODELS[agent]);
       assert.equal(resolved.source.model,'app');
-      assert.equal(resolved.effortArg,'medium');
+      assert.equal(resolved.effortArg,agent==='antigravity'?null:'medium');
       assert.deepEqual(toArgs(agent,resolved),agent==='codex'
         ? ['-m',DEFAULT_MODELS[agent],'-c','model_reasoning_effort=medium']
-        : ['--model',DEFAULT_MODELS[agent],'--effort','medium']);
+        : agent==='antigravity'?['--model',DEFAULT_MODELS[agent]]:['--model',DEFAULT_MODELS[agent],'--effort','medium']);
     }
   }
   assert.equal(resolve({agent:'codex',task:{model:'gpt-6.2-sol'}}).effortArg,'medium');
@@ -352,4 +352,20 @@ test('changing Claude exact model preserves auto and fixed header effort policy'
       }
     }
   }
+});
+
+test('Antigravity effort suffix suppresses conflicting and redundant flags', () => {
+  const agent = 'antigravity', model = 'gemini-4-hydrogen-low';
+  for (const context of [
+    {task: {model}}, {task: {model, effort:'low'}}, {task: {model, effort:'cli'}},
+    {policy: {version: 1, agents: {antigravity: {model}}}},
+  ] as const) {
+    const settings = resolve({agent, ...context});
+    assert.deepEqual(toArgs(agent, settings), ['--model', model]);
+    assert.equal(settings.fallbackReason, null);
+  }
+  const conflict = resolve({agent, task: {model}, policy: {version: 1, agents: {antigravity: {effort:'medium'}}}});
+  assert.equal(conflict.effortArg, null);
+  assert.match(conflict.fallbackReason ?? '', /low/);
+  assert.equal(resolve({agent, task:{model:'gemini-pro-orchestrator', effort:'high'}}).effortArg, 'high');
 });
