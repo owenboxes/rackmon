@@ -4,7 +4,9 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {openGuard, recoverAgents} from '../backend/guest-guard.js';
 
-function fake() {
+const claude = 'a'.repeat(64);
+const codex = 'b'.repeat(64);
+function fake(hashes: Parameters<typeof openGuard>[2] = {claude, codex}) {
   const calls: string[][] = [];
   const lines: string[] = [];
   const alerts: string[] = [];
@@ -24,7 +26,7 @@ function fake() {
     async stop(name: string) { assert.equal(name, 'team'); stops++; },
   };
   const send = (line: string) => helper.stdout.write(line + '\r\n');
-  const open = () => openGuard(box, 'team', reason => alerts.push(reason));
+  const open = () => openGuard(box, 'team', hashes, reason => alerts.push(reason));
   return {calls, lines, alerts, helper, box, send, open, stops: () => stops};
 }
 
@@ -46,8 +48,11 @@ test('readiness, separate streams, memory, one stop and team barrier', async () 
   assert.deepEqual(f.lines, ['memory 1', 'stop 2 a']);
   f.send('empty 2');
   await one;
+  const resumed = guard.start('a', 'claude', ['--resume']);
+  a.emit('close', 137);
   assert.throws(() => guard.start('a', 'claude', []));
-  guard.start('c', 'codex', []);
+  resumed.emit('close', 0);
+  guard.start('a', 'claude', []);
   const all = guard.stop();
   assert.throws(() => guard.start('d', 'claude', []));
   assert.equal(f.lines.at(-1), 'stop 3 *');
@@ -114,7 +119,7 @@ test('recovery accepts only the cleanup reply, including split CRLF', async () =
 });
 
 test('only verified CLIs can start, and a CLI exit cannot confirm a stop', async () => {
-  const f = fake();
+  const f = fake({claude});
   const opening = f.open();
   f.send('ready claude');
   const guard = await opening;
@@ -129,7 +134,7 @@ test('only verified CLIs can start, and a CLI exit cannot confirm a stop', async
 });
 
 test('fallback failure is visible to the caller and the alert handler', async () => {
-  const f = fake();
+  const f = fake({claude});
   f.box.stop = async () => { throw new Error(); };
   const opening = f.open();
   f.send('ready claude');
@@ -142,7 +147,7 @@ test('fallback failure is visible to the caller and the alert handler', async ()
 
 test('a silent monitor stops the sandbox even without a pending request', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
-  const f = fake();
+  const f = fake({codex});
   const opening = f.open();
   f.send('ready codex');
   const guard = await opening;
@@ -153,4 +158,59 @@ test('a silent monitor stops the sandbox even without a pending request', async 
   t.mock.timers.tick(500);
   assert.equal(f.stops(), 1);
   assert.throws(() => guard.start('a', 'codex', []));
+});
+
+test('natural exit permits another turn, pending stop blocks it and changes the guest epoch', async () => {
+  const f = fake({claude});
+  const opening = f.open();
+  f.send('ready claude');
+  const guard = await opening;
+  guard.start('a', 'claude', []).emit('close', 0);
+  const next = guard.start('a', 'claude', []);
+  const stopping = guard.stop('a');
+  next.emit('close', 0);
+  assert.throws(() => guard.start('a', 'claude', []));
+  f.send('empty 1');
+  await stopping;
+  guard.start('a', 'claude', []);
+  assert.ok(f.calls[2].some((arg, i) => arg !== f.calls[3][i]));
+  const all = guard.stop();
+  f.send('empty 2');
+  await all;
+  assert.throws(() => guard.start('a', 'claude', []));
+});
+
+test('only Claude accepts a placeholder and it stays out of argv and later turns', async () => {
+  const f = fake();
+  const opening = f.open();
+  f.send('ready claude codex');
+  const guard = await opening;
+  const alias = 'team-' + 42;
+  for (const invalid of ['', 'A', 'a_b', 'x\n', 'sk-' + alias, 'x=y']) {
+    assert.throws(() => guard.start('a', 'claude', [], invalid), /계정/);
+  }
+  assert.throws(() => guard.start('a', 'codex', [], alias), /계정/);
+  const first = guard.start('a', 'claude', [], alias);
+  assert.ok(!f.calls.flat().some(value => value.includes(alias)));
+  assert.ok(String((first.stdin as PassThrough).read()).trim() === alias);
+  first.emit('close', 0);
+  const next = guard.start('a', 'claude', []);
+  assert.equal((next.stdin as PassThrough).read(), null);
+  const all = guard.stop();
+  f.send('empty 1');
+  await all;
+});
+
+test('hashes must name supported tools and readiness must match the requested CLIs', async () => {
+  for (const hashes of [{}, {claude: 'bad'}, {codex, other: claude}, {'codex-exec-server': claude}]) {
+    const f = fake(hashes);
+    await assert.rejects(async () => f.open(), /해시/);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fake({codex, 'codex-exec-server': 'c'.repeat(64)});
+  const opening = f.open();
+  assert.deepEqual(f.calls[0].slice(-3), ['-', codex, 'c'.repeat(64)]);
+  f.send('ready claude codex');
+  await assert.rejects(opening);
+  assert.equal(f.stops(), 1);
 });

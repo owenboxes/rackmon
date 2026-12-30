@@ -4,6 +4,7 @@ import type {Sandbox} from './sandbox.js';
 type Box = Pick<Sandbox, 'execRoot' | 'stop'>;
 type Alert = (reason: string) => void;
 type Cli = 'claude' | 'codex';
+export type CliHashes = Partial<Record<Cli | 'codex-exec-server', string>>;
 const python = ['/usr/bin/python3', '-ISu', '-c'];
 
 // /run의 잠금을 잡은 채 실행 세대를 확인하고 cgroup에 들어간다.
@@ -34,16 +35,22 @@ def release():
 def identity(pid):
     fields = Path('/proc', str(pid), 'stat').read_bytes().rsplit(b') ', 1)[1].split()
     return fields[19], int(fields[1])
+def empty(group):
+    return 'populated 0' in (group/'cgroup.events').read_text().splitlines()
 `;
 
 const launch = common + String.raw`
 import pwd
-agent, cli = sys.argv[2:4]
+agent, cli, epoch, length = sys.argv[2:6]
 acquire()
-if gate.read_text() != generation or (run/('stop-'+agent)).exists():
+marker = run/('stop-'+agent)
+last_stop = marker.read_text() if marker.exists() else '0'
+if not gate.exists() or gate.read_text() != generation or epoch != last_stop:
     sys.exit(1)
 group = cg/agent
 group.mkdir(exist_ok=True)
+if not empty(group):
+    sys.exit('이전 차례의 프로세스가 남아 있습니다.')
 pid = os.getpid()
 (group/'cgroup.procs').write_text(str(pid))
 (run/str(pid)).write_bytes(identity(pid)[0])
@@ -58,8 +65,18 @@ os.setgroups([])
 os.setgid(user.pw_gid)
 os.setuid(user.pw_uid)
 os.environ.update(HOME=user.pw_dir, USER='agent', LOGNAME='agent')
+length = int(length)
+if length:
+    # 다음 CLI 입력을 미리 읽지 않도록 버퍼 없이 지정된 길이만 받는다.
+    alias = b''
+    while len(alias) < length:
+        part = os.read(0, length-len(alias))
+        if not part:
+            sys.exit(1)
+        alias += part
+    os.environ['CLAUDE_CODE_OAUTH_TOKEN'] = alias.decode('ascii')
 os.chdir('/tmp/aw/'+agent)
-os.execv(exe, [cli, *sys.argv[4:]])
+os.execv(exe, [cli, *sys.argv[6:]])
 `;
 
 const control = common + String.raw`
@@ -69,7 +86,7 @@ import ctypes, hashlib, select, stat, struct, threading
 def reply(*parts):
     os.write(1, (' '.join(map(str, parts))+'\n').encode('ascii'))
 
-def stop(agent):
+def stop(agent, epoch=None):
     acquire()
     try:
         if not (cg.parent/'cgroup.controllers').is_file():
@@ -78,13 +95,13 @@ def stop(agent):
             gate.unlink(missing_ok=True)
             group = cg
         else:
-            (run/('stop-'+agent)).touch()
+            (run/('stop-'+agent)).write_text(epoch)
             group = cg/agent
         if not group.exists():
             return
         (group/'cgroup.kill').write_text('1')
         deadline = time.monotonic() + 2
-        while 'populated 0' not in (group/'cgroup.events').read_text().splitlines():
+        while not empty(group):
             if time.monotonic() >= deadline:
                 raise TimeoutError()
             time.sleep(.01)
@@ -99,18 +116,9 @@ owner = (run/'owner').open('a')
 fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
 stop('*')
 cg.mkdir(exist_ok=True)
-bins.mkdir(exist_ok=True)
 secure(bins)
 
-# E-18 이미지의 실행 파일만 허용한다. 설치 위치의 파일은 복사한 뒤 검증한다.
-sources = {
-    'claude': ('/home/agent/.local/share/claude/versions/2.1.358',
-               'b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5'),
-    'codex': ('/home/agent/.codex/packages/standalone/releases/0.180.0-x86_64-unknown-linux-musl/bin/codex',
-              '046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b'),
-    'codex-exec-server': ('/home/agent/.codex/packages/standalone/releases/0.180.0-x86_64-unknown-linux-musl/bin/codex-exec-server',
-                          '75b4aa670ea729f73730eb7f81950d937322c9b8a97b234e0b22326410aa23d6')
-}
+# 2-5c에서 준비한 관리자 소유 실행 파일만 확인한다.
 known, sizes, cache = {}, set(), {}
 def digest(path, st):
     key = (st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns)
@@ -121,33 +129,15 @@ def digest(path, st):
             cache[key] = hashlib.file_digest(src, 'sha256').hexdigest()
     return cache[key]
 
-for cli, (source, expected) in sources.items():
+for cli, expected in zip(('claude', 'codex', 'codex-exec-server'), sys.argv[2:], strict=True):
     dest = bins/cli
-    if not dest.exists():
-        if not os.path.exists(source):
-            continue
-        tmp = bins/(cli+'.tmp')
-        tmp.unlink(missing_ok=True)
-        with open(tmp, 'xb') as out:
-            os.fchmod(out.fileno(), 0o600)
-            with os.fdopen(os.open(source, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW), 'rb') as src:
-                info = os.fstat(src.fileno())
-                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size < 512*1024**2:
-                    raise ValueError()
-                remaining = info.st_size
-                while remaining:
-                    chunk = src.read(min(remaining, 1024**2))
-                    if not chunk:
-                        raise ValueError()
-                    out.write(chunk)
-                    remaining -= len(chunk)
-        if digest(tmp, tmp.stat()) != expected:
+    if expected == '-':
+        if cli == 'codex-exec-server' and 'codex' in known.values() and dest.exists():
             raise ValueError()
-        tmp.chmod(0o755)
-        tmp.rename(dest)
+        continue
     secure(dest)
     st = dest.stat()
-    if digest(dest, st) != expected:
+    if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o001 or digest(dest, st) != expected:
         raise ValueError()
     if cli != 'codex-exec-server':
         known[expected] = cli
@@ -271,7 +261,7 @@ for line in sys.stdin:
         mem = {r.split()[0]: int(r.split()[1]) for r in Path('/proc/meminfo').read_text().splitlines()}
         reply('memory', seq, (mem['MemTotal:']-mem['MemAvailable:'])*1024)
     elif op == 'stop':
-        stop(args[0])
+        stop(args[0], seq)
         reply('empty', seq)
         if args[0] == '*':
             sys.exit()
@@ -282,12 +272,19 @@ export function recoverAgents(box: Box, name: string) {
   return connect(box, name, 'recover', () => {}).then(() => {});
 }
 
-export function openGuard(box: Box, name: string, alert: Alert) {
-  return connect(box, name, randomUUID(), alert);
+export async function openGuard(box: Box, name: string, hashes: CliHashes, alert: Alert) {
+  const files = ['claude', 'codex', 'codex-exec-server'] as const;
+  if (!hashes || (!hashes.claude && !hashes.codex) || (hashes['codex-exec-server'] && !hashes.codex) ||
+      Object.entries(hashes).some(([key, value]) => !files.some(file => file === key) ||
+        typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value))) {
+    throw new Error('실행 파일의 SHA-256 해시를 확인하세요.');
+  }
+  return connect(box, name, randomUUID(), alert, files.map(file => hashes[file]?.toLowerCase() ?? '-'));
 }
 
-function connect(box: Box, name: string, generation: string, alert: Alert) {
-  const agents = new Set<string>();
+function connect(box: Box, name: string, generation: string, alert: Alert, hashes: string[] = []) {
+  type Turn = {epoch: number; child?: ReturnType<Box['execRoot']>; stopping?: Promise<void>};
+  const agents = new Map<string, Turn>();
   const pending = new Map<number, {kind: string; resolve: (value: number) => void;
     reject: (error: Error) => void; timer: NodeJS.Timeout}>();
   let ready = false;
@@ -296,7 +293,7 @@ function connect(box: Box, name: string, generation: string, alert: Alert) {
   let sequence = 0;
   let buffer = '';
   let helper: ReturnType<Box['execRoot']>;
-  const installed = new Set<string>();
+  const installed = ['claude', 'codex'].filter((_, i) => hashes[i] !== '-');
   let resolveReady!: (guard: typeof guardApi) => void;
   let rejectReady!: (error: Error) => void;
   const opening = new Promise<typeof guardApi>((resolve, reject) => {
@@ -336,27 +333,43 @@ function connect(box: Box, name: string, generation: string, alert: Alert) {
   }
 
   const guardApi = {
-    start(agent: string, cli: Cli, args: string[]) {
-      if (closed || all || agents.has(agent) || !/^[a-zA-Z0-9_-]{1,64}$/.test(agent) ||
-          !installed.has(cli)) throw new Error('에이전트를 시작할 수 없습니다.');
-      agents.add(agent);
-      return box.execRoot(name, [...python, launch, generation, agent, cli, ...args]);
+    start(agent: string, cli: Cli, args: string[], account?: string) {
+      const previous = agents.get(agent);
+      if (closed || all || previous?.child || previous?.stopping || !/^[a-zA-Z0-9_-]{1,64}$/.test(agent) ||
+          !installed.includes(cli)) throw new Error('에이전트를 시작할 수 없습니다.');
+      if (account !== undefined && (cli !== 'claude' || typeof account !== 'string' ||
+          !/^[a-z0-9-]+$/.test(account) || account.startsWith('sk-'))) throw new Error('계정 이름을 확인하세요.');
+      const epoch = previous?.epoch ?? 0;
+      const child = box.execRoot(name, [...python, launch, generation, agent, cli, String(epoch),
+        String(account?.length ?? 0), ...args]);
+      const turn: Turn = {epoch, child};
+      agents.set(agent, turn);
+      child.once('close', () => { turn.child = undefined; });
+      if (account) child.stdin.write(account);
+      return child;
     },
     memoryBytes: () => request('memory'),
     stop(agent?: string): Promise<void> {
       if (all) return all;
-      if (agent !== undefined && !agents.has(agent)) return Promise.reject(new Error('등록되지 않은 에이전트입니다.'));
-      const result = request('empty', agent ?? '*').then(() => {});
-      if (agent === undefined) all = result;
-      return result;
+      if (agent === undefined) {
+        all = request('empty', '*').then(() => {});
+        return all;
+      }
+      const turn = agents.get(agent);
+      if (!turn) return Promise.reject(new Error('등록되지 않은 에이전트입니다.'));
+      if (turn.stopping) return turn.stopping;
+      const result = request('empty', agent);
+      // 정지 응답을 확인한 뒤부터 다음 실행에 이 번호를 사용한다.
+      const epoch = sequence;
+      turn.stopping = result.then(() => { agents.set(agent, {epoch}); });
+      return turn.stopping;
     },
   };
 
   function receive(line: string) {
     if (closed) return;
     if (!ready) {
-      if (generation === 'recover' ? line !== 'recovered' : !/^ready (claude( codex)?|codex)$/.test(line)) return fail();
-      for (const cli of line.split(' ').slice(1)) installed.add(cli);
+      if (line !== (generation === 'recover' ? 'recovered' : 'ready ' + installed.join(' '))) return fail();
       clearTimeout(watchdog);
       ready = true;
       if (generation === 'recover') closed = true;
@@ -393,7 +406,7 @@ function connect(box: Box, name: string, generation: string, alert: Alert) {
   }
 
   try {
-    helper = box.execRoot(name, [...python, control, generation]);
+    helper = box.execRoot(name, [...python, control, generation, ...hashes]);
     helper.on('error', fail).once('close', fail);
     helper.stdin.on('error', fail);
     helper.stderr.on('error', fail).resume();
