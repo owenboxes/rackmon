@@ -111,10 +111,11 @@ if (mode === 'save' || mode === 'crash') {
     const {file, run} = setup(t);
     const org = example();
     org.tenants[0].teams = [];
+    delete org.tenants[0].limits.teamsRunning;
     writeFileSync(file, JSON.stringify(org));
     const result = run('show');
     assert.equal(result.status, 0);
-    assert.match(result.stdout, /teamsRunning 설정 2/);
+    assert.match(result.stdout, /teamsRunning 기본값 2.*여유 메모리가 부족하면 더 적게 실행/);
     assert.doesNotMatch(result.stdout, /team:web/);
   });
 
@@ -153,7 +154,7 @@ if (mode === 'save' || mode === 'crash') {
     const shown = run('show');
     assert.equal(shown.status, 0);
     for (const pattern of [/tenant:demo/, /team:web/, /role:web-dev/, /role:web-lead/, /role:demo-top/,
-      /teamsRunning.*설정 2/, /agents.*미정/, /usdPerTask.*해제/, /rework.*기본값 2/,
+      /teamsRunning.*설정 2.*여유 메모리가 부족하면 더 적게 실행/, /agents.*기본값 4/, /usdPerTask.*해제/, /rework.*기본값 2/,
       /약간 넘을 수 있는 한도/, /codex 켜짐/, /claude 꺼짐/]) assert.match(shown.stdout, pattern);
   });
 }

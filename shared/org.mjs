@@ -184,8 +184,9 @@ export function effectiveLimits(org, teamId) {
     if (value === undefined) return {state: fallback === null ? 'undecided' : 'default', value: fallback};
     return {state: value === null ? 'released' : 'set', value};
   }
-  const result = {teamsRunning: limit(tenant.limits?.teamsRunning)};
-  for (const key of teamLimits) result[key] = limit(team.limits?.[key], key === 'rework' ? 2 : null);
+  const result = {teamsRunning: limit(tenant.limits?.teamsRunning, 2)};
+  const defaults = {agents: 4, rework: 2};
+  for (const key of teamLimits) result[key] = limit(team.limits?.[key], defaults[key]);
   return result;
 }
 

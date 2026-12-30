@@ -139,9 +139,15 @@ test('effective limits distinguish set, released, undecided and default', () => 
   assert.equal(validateOrg(org).ok, true);
   const absent = {state: 'undecided', value: null};
   assert.deepEqual(effectiveLimits(org, 'team:api'), {
-    teamsRunning: absent, agents: absent, tokensPerTask: absent, usdPerTask: absent,
+    teamsRunning: {state: 'default', value: 2}, agents: {state: 'default', value: 4},
+    tokensPerTask: absent, usdPerTask: absent,
     rework: {state: 'default', value: 2},
   });
+  org.tenants[0].limits = {teamsRunning: null};
+  org.tenants[0].teams[0].limits = {agents: null};
+  const released = effectiveLimits(org, 'team:web');
+  assert.deepEqual(released.teamsRunning, {state: 'released', value: null});
+  assert.deepEqual(released.agents, {state: 'released', value: null});
 });
 
 const change: Change = {authorTeam: 'team:web', action: 'edit', risk: 'low', reversible: true, paths: ['SRC\\web\\a']};

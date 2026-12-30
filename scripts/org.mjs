@@ -92,7 +92,10 @@ export async function saveOrg(file, org, expectedRevision) {
 
 const states = {set: '설정', released: '해제', default: '기본값', undecided: '미정'};
 function showLimit(key, {state, value}) {
-  const note = value !== null && ['tokensPerTask', 'usdPerTask'].includes(key) ? ' (약간 넘을 수 있는 한도)' : '';
+  let note = '';
+  if (key === 'teamsRunning') note = ' (2단계부터 여유 메모리가 부족하면 더 적게 실행)';
+  if (key === 'agents') note = ' (팀 코디네이터 제외)';
+  if (value !== null && ['tokensPerTask', 'usdPerTask'].includes(key)) note = ' (약간 넘을 수 있는 한도)';
   console.log(`    ${key} ${states[state]}${value === null ? '' : ' ' + value}${note}`);
 }
 function showRole(role) {

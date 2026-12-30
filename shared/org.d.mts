@@ -11,6 +11,7 @@ export type HumanAction = 'deploy' | 'irreversibleDelete' | 'externalSend' | 'ch
 export type Approvals = Partial<Record<'ownLow' | 'ownMid', ApprovalLevel>
   & {crossTeam: 'team' | 'top' | 'human'; tenantWide: 'top' | 'human'}
   & Record<HumanAction | 'high' | 'unowned', 'human'>>;
+/** agents counts subordinate agents only, excluding the team coordinator. */
 export type TeamLimit = 'agents' | 'tokensPerTask' | 'usdPerTask' | 'rework';
 
 export interface Role<K extends RoleKind = RoleKind> {

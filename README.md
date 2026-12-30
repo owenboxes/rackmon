@@ -51,9 +51,28 @@ Claude Code, Codex, Antigravity(AGY) 세 CLI 에이전트를 한 환경에서 �
 
 규칙 문서: [`OPERATING_RULES.md`](OPERATING_RULES.md), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md)
 
+## 팀 설정, ROI 기록, 교훈 (0.2.0)
+
+계층형 멀티 에이전트 구조의 기초입니다. **지금은 설정을 정의하고 검사하는 단계이며, 한도로 작업을 멈추거나 승인 단계를 강제하지는 않습니다.** 샌드박스 실행과 한도 적용은 다음 버전에서 만듭니다.
+
+| 기능 | 내용 |
+|---|---|
+| 팀 설정 | 테넌트·팀·역할·한도·승인 단계를 JSON으로 정하고 잘못된 설정을 이유와 함께 거부 (`shared/org.mjs`, 예시 `config/org.example.json`) |
+| 실행 기록과 ROI | 과제 단위로 성공률, 성공 1건당 비용, 손익분기 시간을 계산. 모르는 값은 0이 아니라 "모름"으로 표시 (`backend/run-records.ts`) |
+| 교훈 저장소 | 실패, 재작업, 사용자 정정처럼 근거가 있는 교훈만 에이전트에게 전달 (`scripts/lessons.mjs`) |
+| 기록 연결 검사 | 결정, 근거, 교훈의 번호가 실제로 있는지 확인 (`scripts/records-check.mjs`) |
+
+```bash
+node scripts/org.mjs check config/org.example.json
+node scripts/lessons.mjs index
+node scripts/records-check.mjs
+```
+
+시험으로 확인한 것과 되지 않은 것은 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)에, 결정과 이유는 [`docs/DECISIONS.md`](docs/DECISIONS.md)에 있습니다.
+
 ## 시작하기
 
-Node.js 22.12 이상과, 사용할 CLI(Claude Code·Codex·AGY)의 설치·로그인이 필요합니다.
+Node.js 22.12 이상과, 사용할 CLI(Claude Code·Codex·AGY)의 설치·로그인이 필요합니다. 압축된 Codex 기록을 읽으려면 22.15 이상이 필요합니다.
 
 ```bash
 npm ci
