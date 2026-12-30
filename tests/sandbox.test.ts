@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
 import {PassThrough} from 'node:stream';
+import {setImmediate} from 'node:timers/promises';
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,7 +16,7 @@ function setup(t: test.TestContext) {
   const other = sandboxName();
   const calls: string[][] = [];
   const rules = new Map<string, string>();
-  const state = {failure: '', protections: 0, status: 'absent', killed: 0, pending: false};
+  const state = {failure: '', protections: 0, status: 'absent', killed: 0, pending: false, createDelayMs: 0};
   const launch: Launch = (file, args) => {
     assert.equal(file, 'fake');
     calls.push(args);
@@ -26,7 +27,6 @@ function setup(t: test.TestContext) {
     queueMicrotask(() => {
       let code = 0;
       if (state.failure === 'hang') {
-        setTimeout(() => child.emit('close', 0), 300);
         return;
       }
       if (args[0] === 'ls') {
@@ -40,7 +40,10 @@ function setup(t: test.TestContext) {
         if (state.failure === 'create') code = 1;
       }
       if (args[0] === 'stop') state.status = 'stopped';
-      if (args[0] === 'rm') state.status = 'absent';
+      if (args[0] === 'rm') {
+        if (state.failure === 'remove') code = 1;
+        else state.status = 'absent';
+      }
       if (args.includes('sudo')) code = state.failure === 'sudo' ? 0 : 127;
       if (args.includes('/usr/bin/pgrep')) code = state.failure === 'docker' ? 0 : 1;
       if (args[0] === 'policy' && ['allow', 'deny'].includes(args[1])) {
@@ -68,7 +71,8 @@ function setup(t: test.TestContext) {
       }
       if (args.includes('echo-test')) stdin.pipe(stdout);
       else stdout.end();
-      child.emit('close', code);
+      if (args[0] === 'create' && state.createDelayMs) setTimeout(() => child.emit('close', code), state.createDelayMs);
+      else child.emit('close', code);
     });
     return child;
   };
@@ -94,6 +98,52 @@ test('management timeout kills only the launched child', async t => {
   state.failure = 'hang';
   await assert.rejects(new Sandbox(dir, 'fake', launch, 30).list(), /시간/);
   assert.equal(state.killed, 1);
+});
+
+test('create allows a 210 second image download beyond the management limit', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {box, name, state} = setup(t);
+  state.createDelayMs = 210000;
+  const result = assert.doesNotReject(box.create(name, {}, 'codex'));
+  await setImmediate();
+  t.mock.timers.tick(60001);
+  await setImmediate();
+  assert.equal(state.killed, 0);
+  t.mock.timers.tick(150000);
+  await result;
+  assert.equal(await box.status(name), 'running');
+});
+
+test('other management commands still time out at 60 seconds', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {box, state} = setup(t);
+  state.failure = 'hang';
+  const result = assert.rejects(box.list(), /시간/);
+  t.mock.timers.tick(59999);
+  assert.equal(state.killed, 0);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(state.killed, 1);
+});
+
+test('create times out at ten minutes and remains recoverable if cleanup fails', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {box, name, state, dir} = setup(t);
+  state.createDelayMs = 600001;
+  state.failure = 'remove';
+  const result = assert.rejects(box.create(name));
+  await setImmediate();
+  t.mock.timers.tick(599999);
+  await setImmediate();
+  assert.equal(state.killed, 0);
+  t.mock.timers.tick(1);
+  await result;
+  assert.equal(state.killed, 1);
+  assert.equal(existsSync(join(dir, 'sandboxes', name + '.creating')), true);
+  state.failure = '';
+  await box.recoverCreate(name);
+  assert.equal(await box.status(name), 'absent');
+  assert.equal(existsSync(join(dir, 'sandboxes', name + '.creating')), false);
 });
 
 test('state distinguishes absent, running, stopped and unknown', async t => {

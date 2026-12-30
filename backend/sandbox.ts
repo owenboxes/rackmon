@@ -26,6 +26,7 @@ export function sandboxSize({cpus = 4, memoryGB = 3}: Partial<Size>): Size {
 
 const blocked = 'mcp-proxy.anthropic.com:443';
 const allowed = ['api.anthropic.com:443', 'chatgpt.com:443', 'auth.openai.com:443'];
+const CREATE_TIMEOUT_MS = 10 * 60 * 1000;
 
 // E-04의 --wide 표에서 활성 규칙과 이어지는 리소스 행만 읽는다. 모르는 형식은 허용하지 않는다.
 function policy(table: string) {
@@ -88,7 +89,7 @@ export class Sandbox {
       const timer = setTimeout(() => {
         reject(new Error('샌드박스 응답 시간이 초과됐습니다.'));
         child.kill('SIGKILL');
-      }, this.timeoutMs);
+      }, args[0] === 'create' ? CREATE_TIMEOUT_MS : this.timeoutMs);
       const fail = () => {
         clearTimeout(timer);
         reject(new Error('샌드박스 작업에 실패했습니다.'));
