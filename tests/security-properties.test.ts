@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
-import {win32} from 'node:path';
+import {dirname, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import * as fc from 'fast-check';
 import {insideProject, parseAutoApprove} from '../backend/auto-approve.js';
 import {ApprovalBroker} from '../backend/approval.js';
 
 const options = {seed: 0x5ec3, numRuns: 100};
-const root = 'C:\\Work\\AgentWorld';
+const windows = process.platform === 'win32';
+const root = windows ? 'C:\\Work\\AgentWorld' : '/Work/AgentWorld';
 const pathPart = fc.string({
   unit: fc.constantFrom(...'abcXYZ가나다한글 .'),
   minLength: 1,
@@ -15,38 +16,47 @@ const pathPart = fc.string({
 }).filter(part => part !== '.' && part !== '..');
 const pathParts = fc.array(pathPart, {minLength: 1, maxLength: 6});
 
-test('insideProject accepts joined Windows descendants', () => {
+test('insideProject accepts joined descendants', () => {
   fc.assert(fc.property(pathParts, parts => {
-    assert.equal(insideProject(root, win32.join(root, ...parts)), true);
+    assert.equal(insideProject(root, join(root, ...parts)), true);
   }), options);
 });
 
-test('insideProject rejects paths normalized outside the Windows root', () => {
+test('insideProject rejects parent and sibling paths', () => {
   fc.assert(fc.property(pathParts, pathPart, (parts, sibling) => {
     const ancestors = Array<string>(parts.length + 1).fill('..');
     const prefixSibling = 'AgentWorld-' + sibling;
-    const outside = win32.join(root, ...parts, ...ancestors, prefixSibling);
-    assert.equal(outside, win32.join(win32.dirname(root), prefixSibling));
+    const parent = join(root, ...parts, ...ancestors);
+    assert.equal(parent, dirname(root));
+    assert.equal(insideProject(root, parent), false);
+    const outside = join(root, ...parts, ...ancestors, prefixSibling);
+    assert.equal(outside, join(dirname(root), prefixSibling));
     assert.equal(insideProject(root, outside), false);
   }), options);
 });
 
-test('insideProject rejects other Windows drives', () => {
+test(windows ? 'insideProject rejects other Windows drives' : 'insideProject rejects other top-level directories', () => {
   const otherDrive = fc.constantFrom(...'ABDEFGHIJKLMNOPQRSTUVWXYZ');
   fc.assert(fc.property(otherDrive, pathParts, (drive, parts) => {
-    assert.equal(insideProject(root, win32.join(drive + ':\\', ...parts)), false);
+    assert.equal(insideProject(root, join(windows ? drive + ':\\' : '/' + drive, ...parts)), false);
   }), options);
 });
 
-test('insideProject rejects UNC paths', () => {
+test(windows ? 'insideProject rejects UNC paths' : 'insideProject rejects paths under a separate mount', () => {
   fc.assert(fc.property(pathParts, parts => {
-    assert.equal(insideProject(root, win32.join('\\\\server\\share\\', ...parts)), false);
+    assert.equal(insideProject(root, join(windows ? '\\\\server\\share\\' : '/mnt/share', ...parts)), false);
   }), options);
 });
 
-test('insideProject accepts Windows descendants with different drive or path casing', () => {
+test(windows ? 'insideProject accepts Windows descendants with different drive or path casing'
+  : 'insideProject rejects differently cased POSIX roots', () => {
   fc.assert(fc.property(pathParts, parts => {
-    const descendant = win32.join(root, ...parts);
+    const descendant = join(root, ...parts);
+    if (!windows) {
+      assert.equal(insideProject(root, join('/work/AgentWorld', ...parts)), false);
+      assert.equal(insideProject(root, join('/Work/agentworld', ...parts)), false);
+      return;
+    }
     assert.equal(insideProject(root, 'c' + descendant.slice(1)), true);
     assert.equal(insideProject(root, 'C' + descendant.slice(1).toLowerCase()), true);
     assert.equal(insideProject(root, descendant.toLowerCase()), true);
@@ -55,7 +65,7 @@ test('insideProject accepts Windows descendants with different drive or path cas
 
 test('insideProject accepts descendant names starting with two dots', () => {
   fc.assert(fc.property(pathParts, pathPart, (parts, suffix) => {
-    assert.equal(insideProject(root, win32.join(root, ...parts, '..' + suffix)), true);
+    assert.equal(insideProject(root, join(root, ...parts, '..' + suffix)), true);
   }), options);
 });
 
