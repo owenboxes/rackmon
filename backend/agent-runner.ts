@@ -1,0 +1,524 @@
+import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {Admission} from './admission.js';
+import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
+import {LimitLedger, type Call, type Limits} from './limit-ledger.js';
+import {Sandbox, type Size} from './sandbox.js';
+import {SandboxFiles} from './sandbox-files.js';
+import {SandboxTools} from './sandbox-tools.js';
+import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
+import {count, emptyUsage, type Usage} from '../shared/run-usage.mjs';
+import {validateModelId} from '../shared/model-settings.mjs';
+import {effectiveLimits} from '../shared/org.mjs';
+import {readOrg} from './org-store.js';
+import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-runner-cli.js';
+import {readHistory, type History} from './agent-runner-history.js';
+
+type Agent = {role: string; cli: Cli; model: string; prompt: string; account?: string; handoff?: string};
+export type Task = {
+  id: string; tenant: string; team: string; base: string; owns: string[]; check: string[]; agents: Agent[];
+  limits?: Limits; size?: Partial<Size>; teamsRunning?: number | null; accounts?: string[];
+};
+type Change = {model: string; cli: Cli; context?: number; handoff?: boolean};
+type Session = {key: string; role: string; session?: string; aliases: Record<string, string>; total?: Snapshot};
+type Member = Session & {cli: Cli; model: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string};
+type State = {
+  status: 'running' | 'waiting' | 'failed' | 'stopped' | 'pass'; reason?: string; name?: string; hash?: string;
+  agents: Member[]; past: Session[]; config: string; verification?: string; limits: Limits; usage?: ReturnType<LimitLedger['check']>;
+  windows?: Record<string, number>;
+  awaitingCheck?: boolean;
+  applied?: boolean;
+};
+type Guard = Awaited<ReturnType<typeof openGuard>>;
+type Deps = {
+  admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
+  box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
+  tools: Pick<SandboxTools, 'check'> & {install: (name: string) => Promise<CliHashes>};
+  files: (task: Task) => {
+    put: (name: string, agents: string[]) => Promise<unknown>;
+    collect: (name: string, agent: string) => Promise<Buffer>;
+    check: (patch: Buffer, tools: Buffer) => Promise<{ok: false;reason: string} | {ok: true;hash: string}>;
+    apply: (patch: Buffer, approvedHash: string) => void;
+  };
+  recover: (name: string) => Promise<void>;
+  history: (name: string) => Promise<History>;
+  open: (name: string, hashes: CliHashes, alert: (reason: string) => void) => Promise<Guard>;
+};
+const zero = {input: 0, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0};
+const ref = (s: string, kind: string) => typeof s === 'string' && s.startsWith(kind+':') && identifier(s.slice(kind.length+1));
+const folder = (i: number) => i ? 'worker'+i : 'main';
+const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+function save(file: string, data: unknown) {
+  const tmp = file+'.'+randomUUID();
+  writeFileSync(tmp, JSON.stringify(data), {flush: true, mode: 0o600});
+  renameSync(tmp, file);
+}
+// Admission consults the sample synchronously, including reservations held by other processes.
+function memoryReader(dir: string) {
+  return (name: string) => {
+    try {
+      const sample = read(join(dir, name+'.memory'));
+      const age = Date.now()-sample.at;
+      return age>=0 && age<2500 ? sample.bytes : 0;
+    } catch {return 0;}
+  };
+}
+function modelAllowed(cli: Cli, model: string, limits: Limits) {
+  if (!['codex', 'claude'].includes(cli) || !validateModelId(cli, model).ok || model === 'cli' || /^sk-/i.test(model))
+    throw Error('에이전트와 모델 이름을 확인하세요.');
+  if (limits.usd != null && priceUsage(model, zero).usd === null) throw Error('모델 단가를 알 수 없습니다.');
+}
+function validate(t: Task) {
+  if (!ref(t.id, 'task') || !ref(t.team, 'team') || !ref(t.tenant, 'tenant') || !/^[a-f0-9]{40}$/.test(t.base) ||
+      !Array.isArray(t.agents) || !t.agents.length || t.agents.length > 5 ||
+      new Set(t.agents.map(a => a.role)).size !== t.agents.length) throw Error('과제와 에이전트 구성을 확인하세요.');
+  if (!Array.isArray(t.owns) || !t.owns.length || !Array.isArray(t.check) || !t.check.length ||
+      !t.check.every(arg => typeof arg === 'string')) throw Error('담당 파일과 검사 방법을 확인하세요.');
+  for (const a of t.agents) {
+    if (!ref(a.role, 'role') || typeof a.prompt !== 'string' || !a.prompt.trim()) throw Error('에이전트 지시문을 확인하세요.');
+    if (a.account !== undefined && (!identifier(a.account) || !/^[a-z0-9-]+$/.test(a.account) ||
+        !Array.isArray(t.accounts) || !t.accounts.includes(a.account))) throw Error('등록된 계정 이름을 확인하세요.');
+    modelAllowed(a.cli, a.model, t.limits ?? {});
+  }
+}
+
+function reconcile(ledger: LimitLedger, state: State, history: History) {
+  if (history.partial) ledger.unregistered();
+  const sessions = [...state.agents, ...state.past];
+  for (const h of history) {
+    try {
+      const s = sessions.find(a => a.session === h.session);
+      if (!s) ledger.unregistered();
+      const call = {session: s?.key ?? h.session, agent: s?.role ?? 'other', model: h.model, id: s?.aliases[hash(h.id)] ?? h.id};
+      if (h.total) {
+        ledger.cumulative(call, h.total, Date.now());
+        if (s && (!s.total || h.total.input_tokens+h.total.output_tokens > s.total.input_tokens+s.total.output_tokens)) s.total = h.total;
+      } else if (h.usage) ledger.complete(call, h.usage, Date.now());
+    } catch { ledger.unregistered(); }
+  }
+}
+
+export class TeamRunner {
+  // Checked bytes stay in this process. Only the external approver supplies the digest.
+  private verified = new Map<string, {patch: Buffer; hash: string; apply: (patch: Buffer, approvedHash: string) => void}>();
+
+  constructor(private dir: string, private deps: Deps) { mkdirSync(dir, {recursive: true}); }
+
+  async apply(id: string, approvedHash: string) {
+    const verified = this.verified.get(id);
+    if (!verified || verified.hash !== approvedHash)
+      throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
+    // Share run()'s exclusive task lock until cleanup finishes.
+    const file = this.path(id);
+    const ledger = new LimitLedger(file+'.ledger', read(file).limits, Date.now());
+    try {
+      const state: State = read(file);
+      if (state.applied || state.status !== 'pass' || state.hash !== approvedHash)
+        throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
+      verified.apply(verified.patch, approvedHash);
+      this.verified.delete(id);
+      state.applied = true;
+      save(file, state);
+      if (state.name) {
+        try {
+          await this.deps.box.remove(state.name, true);
+          delete state.name;
+        } catch {
+          state.reason = '변경분은 적용했지만 샌드박스를 삭제하지 못했습니다.';
+        }
+        save(file, state);
+      }
+      return state;
+    } finally {ledger.close();}
+  }
+
+  private path(id: string) {
+    if (!ref(id, 'task')) throw Error('과제 번호를 확인하세요.');
+    return join(this.dir, id.slice(5)+'.json');
+  }
+
+  status(id: string): State {
+    const file = this.path(id);
+    const state: State = read(file);
+    for (const a of state.agents) {
+      const change = file+'.model-'+a.role.slice(5);
+      if (existsSync(change)) a.pending = read(change);
+    }
+    return state;
+  }
+
+  model(id: string, role: string, model: string, options: Partial<Omit<Change, 'model'>>={}) {
+    const state = this.status(id), a = state.agents.find(a => a.role === role);
+    if (!a) throw Error('에이전트를 찾지 못했습니다.');
+    const {cli = a.cli, context = state.windows?.[hash(model)], handoff} = options;
+    modelAllowed(cli, model, state.limits);
+    if (cli !== a.cli && handoff !== true) throw Error('다른 회사로 바꾸려면 인계를 허용하세요.');
+    if (context !== undefined && (!count(context) || (cli === a.cli && context < a.context))) throw Error('문맥 크기를 넘습니다. 요약 후 계속할지 결정하세요.');
+    save(this.path(id)+'.model-'+role.slice(5), {cli, model, context, handoff});
+    return this.status(id);
+  }
+
+  stop(id: string) {
+    if (this.status(id).status === 'running') save(this.path(id)+'.stop', true);
+  }
+
+  async run(task: Task, resume = false): Promise<State> {
+    validate(task);
+    const file = this.path(task.id), {admission, box, tools} = this.deps;
+    const config = hash([task.team, task.tenant, task.base, task.owns, task.agents.map(a => a.role), task.size]);
+    const {tokens, usd} = task.limits ?? {};
+    const taskMs = task.limits?.taskMs ?? 3600000, callMs = task.limits?.callMs ?? 600000;
+    const limits = {tokens, usd, taskMs, callMs};
+    const ledger = new LimitLedger(file+'.ledger', limits, Date.now());
+    const records: RunRecord[] = [];
+    let guard: Guard | undefined, name = '', created = false, timer: NodeJS.Timeout | undefined, memory: NodeJS.Timeout | undefined;
+    let stopped: Promise<void> | undefined, launchedAny = false;
+    const deadlines = new Map<string, number>();
+    const controller = new AbortController();
+    const warnings = new Map<string, () => void>();
+    const memoryPath = (n: string) => join(this.dir, n+'.memory');
+    try {
+      const previous: State | undefined = existsSync(file) ? read(file) : undefined;
+      if (previous?.applied) throw Error('이미 변경분을 적용한 과제입니다.');
+      if ((resume && !previous) || (previous && (config !== previous.config ||
+          (previous.verification && previous.verification !== hash(task.check))))) throw Error('같은 과제와 팀으로 재개하세요.');
+      if (!resume && previous?.name) throw Error('이미 시작한 과제입니다. 재개하세요.');
+      this.verified.delete(task.id);
+      const state: State = previous ?? {config, limits, status: 'running', past: [], agents: task.agents.map(a => ({
+        role: a.role, cli: a.cli, model: a.model, key: randomUUID(), aliases: {}, context: 0}))};
+      state.limits = limits;
+      state.verification = hash(task.check);
+      state.status = 'running';
+      delete state.reason;
+      delete state.hash;
+      const persist = () => save(file, state);
+      const check = () => {
+        state.usage = ledger.check(Date.now());
+        if (state.usage.warn) for (const warn of warnings.values()) warn();
+        if (state.usage.stop || [...deadlines.values()].some(end => Date.now()>=end))
+          halt(state.usage.stop === 'unknown-price' ? '단가를 확인할 수 없습니다.' : '한도에 도달했습니다. 한도를 올릴까요?');
+        if (existsSync(file+'.stop')) halt('정지 요청을 받았습니다.');
+        return !controller.signal.aborted;
+      };
+      function halt(reason: string) {
+        if (controller.signal.aborted) return;
+        state.status = 'stopped';
+        state.reason = reason;
+        controller.abort();
+        if (guard) stopped ??= guard.stop().catch (() => {state.reason = '감시기가 종료되어 샌드박스 상태를 확인하세요.';});
+      }
+      const changes = state.awaitingCheck ? [] : state.agents.map((a, i) => {
+        const path = file+'.model-'+a.role.slice(5);
+        const next: Change = existsSync(path) ? read(path) : {cli: a.cli, model: a.model};
+        modelAllowed(next.cli, next.model, limits);
+        if (next.cli === a.cli && next.context !== undefined && next.context < a.context) throw Error('문맥이 커졌습니다. 요약 후 계속할지 결정하세요.');
+        if (next.cli !== a.cli && (!next.handoff || !task.agents[i].handoff?.trim())) throw Error('인계 메모와 허용이 필요합니다.');
+        if (next.cli === 'codex' && task.agents[i].account) throw Error('Codex 계정은 여기서 바꿀 수 없습니다.');
+        return {path, next};
+      });
+      rmSync(file+'.stop', {force: true});
+      const files = this.deps.files(task);
+      const reservation = await admission.reserve({tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
+        name: state.name, cpus: task.size?.cpus, memoryGB: task.size?.memoryGB}, memoryReader(this.dir));
+      if (!reservation.ok) {
+        state.status = 'waiting'; state.reason = reservation.reason; persist(); return state;
+      }
+      name = reservation.name;
+      const fresh = !state.name;
+      let failure = '팀을 시작하지 못했습니다. 샌드박스와 도구를 확인하세요.';
+      const sync = async () => {
+        try {reconcile(ledger, state, await this.deps.history(name));}
+        catch {ledger.unregistered();}
+      };
+      try {
+        if (fresh) {
+          await box.create(name, task.size, changes.some(c => c.next.cli === 'codex')?'codex': 'claude');
+          created = true;
+        }
+        await box.start(name);
+        if (!fresh) {
+          await this.deps.recover(name);
+          ledger.stopCodex(state.agents.filter(a => a.active && a.cli === 'codex').map(a => a.role));
+          for (const a of state.agents) a.active = false;
+          await sync();
+        }
+        await admission.markRunning(name);
+        const runAgents = async () => {
+          const hashes = await tools.install(name);
+          if (fresh) await files.put(name, state.agents.slice(1).map((_, i) => folder(i+1)));
+          guard = await this.deps.open(name, hashes, reason => {
+            ledger.unregistered();
+            halt(reason.includes('등록되지')?'등록되지 않은 CLI를 발견했습니다.': '감시를 확인하지 못했습니다.');
+          });
+          state.name = name;
+          persist();
+          let sampling = false;
+          const sample = async () => {
+            if (sampling || !guard || stopped) return;
+            sampling = true;
+            try { save(memoryPath(name), {at: Date.now(), bytes: await guard.memoryBytes()}); }
+            catch {if (!stopped) halt('메모리를 확인하지 못했습니다.');}
+            finally {sampling = false;}
+          };
+          await sample();
+          memory = setInterval(sample, 1000);
+          timer = setInterval(() => {try {check();} catch {halt('한도를 확인하지 못했습니다.');}}, 50);
+          const attempt = async (a: Member, i: number, model: string) => {
+            const spec = task.agents[i], agent = folder(i), startedAt = new Date().toISOString();
+            const guardNow = guard!;
+            let pending: Call | undefined;
+            const reserve = () => {
+              if (!check()) return false;
+              if (pending) return true;
+              const call = {agent: a.role, session: a.key, id: randomUUID(), model};
+              const result = ledger.reserve(call, Date.now());
+              if (!result.ok) {halt(result.reason!); return false;}
+              pending = call;
+              if (a.cli === 'codex') ledger.start(call, Date.now());
+              return true;
+            };
+            if (!reserve()) return false;
+            deadlines.set(a.role, Date.now()+callMs);
+            const calls = new Map<string, {usage: Usage;model: string}>();
+            let launched = false, actual = model, ok = false;
+            a.active = true;
+            a.account = spec.account;
+            delete a.rates;
+            persist();
+            try {
+              ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: controller.signal,
+                prompt: (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt,
+                launch: args => {
+                  const child = guardNow.start(agent, a.cli, args, spec.account);
+                  launched = launchedAny = true;
+                  const {path, next} = changes[i];
+                  if (existsSync(path) && hash(read(path)) === hash(next)) rmSync(path);
+                  return child;
+                },
+                ready: (session, m) => {
+                  modelAllowed(a.cli, m, {});
+                  a.session = session; actual = m;
+                  persist();
+                  if (usd!=null && priceUsage(m, zero).usd === null) halt('모델 단가를 알 수 없습니다.');
+                },
+                rate: r => {a.rates = {...a.rates, ...r};persist();},
+                window: (m, size) => {(state.windows ??= {})[hash(m)] = size;},
+                warning: send => warnings.set(a.role, send),
+                allow: reserve,
+                begin: (id, input) => {
+                  const key = hash(id);
+                  if (a.aliases[key] || !reserve() || !pending) return;
+                  a.aliases[key] = pending.id;
+                  ledger.start(pending, Date.now(), input);
+                  persist();
+                },
+                finalUsage: totals => {
+                  const gap = {...zero};
+                  for (const k of Object.keys(gap) as (keyof Usage)[]) {
+                    const known = [...calls.values()].reduce((sum, c) => sum+(c.usage[k] ?? 0), 0);
+                    gap[k] = Math.max(0, (totals[k] ?? 0)-known);
+                  }
+                  gap.cacheWrite1h = Math.min(gap.cacheWrite1h, gap.cacheWrite);
+                  if (!Object.values(gap).some(Boolean)) return;
+                  ledger.unregistered();
+                  // Keep the last message's identity so its final transcript cannot bill the gap again.
+                  const last = pending ? undefined : [...calls.keys()].at(-1);
+                  const id = last ?? pending?.id ?? randomUUID();
+                  const prior = calls.get(id);
+                  const usage: Usage = {...gap};
+                  if (prior) for (const k of Object.keys(gap) as (keyof Usage)[]) {
+                    usage[k] = prior.usage[k] === null ? null : prior.usage[k]+gap[k];
+                  }
+                  const billed = prior?.model ?? actual;
+                  ledger.complete({agent: a.role, session: a.key, id: a.aliases[hash(id)] ?? id, model: billed}, usage, Date.now());
+                  pending = undefined;
+                  calls.set(id, {model: billed, usage});
+                  check();
+                },
+                measure: ({id, model: m, total, usage}, context) => {
+                  const key = hash(id);
+                  if (total && a.total && total.input_tokens<=a.total.input_tokens && total.output_tokens<=a.total.output_tokens) return;
+                  if (context !== undefined) a.context = context;
+                  deadlines.set(a.role, Date.now()+callMs);
+                  // The CLI supplies a message ID only after admission. Preserve the link for transcript replay.
+                  if (pending && (!a.aliases[key] || a.aliases[key] === pending.id)) {
+                    a.aliases[key] = pending.id;
+                    persist();
+                    pending = undefined;
+                  }
+                  const call = {agent: a.role, session: a.key, id: a.aliases[key] ?? id, model: m};
+                  if (total) {
+                    ledger.cumulative(call, total, Date.now());
+                    usage = normalizeUsage('codex', [total], a.total);
+                    a.total = total;
+                  } else if (usage) ledger.complete(call, usage, Date.now());
+                  if (usage) calls.set(id, {usage, model: m});
+                  check(); persist();
+                },
+              });
+            } finally {
+              warnings.delete(a.role);
+              deadlines.delete(a.role);
+              if (controller.signal.aborted && a.cli === 'codex') ledger.stopCodex([a.role]);
+              else if (pending) ledger.interrupt(pending);
+              if (launched) await guardNow.stop(agent);
+              a.active = false;
+              check();
+              for (const used of new Set(calls.size ? [...calls.values()].map(c => c.model) : [actual])) {
+                const data = [...calls.values()].filter(c => c.model === used);
+                const usage: Usage = data.length ? {...zero} : emptyUsage();
+                for (const {usage: u} of data) for (const k of Object.keys(usage) as (keyof Usage)[])
+                  usage[k] = usage[k] === null || u[k] === null ? null : usage[k]+u[k];
+                const cost = priceUsage(used, usage, startedAt);
+                if (cost.usd !== null) {
+                  const amounts = data.map(c => priceUsage(used, c.usage, startedAt, true).usd);
+                  if (amounts.every((n): n is number => n !== null)) cost.usd = amounts.reduce((sum, n) => sum+n, 0);
+                }
+                records.push({id: 'run:'+(a.session ?? a.key)+'_'+randomUUID(), task: task.id, tenant: task.tenant,
+                  team: task.team, performedBy: a.role, agent: a.cli, model: used, effort: a.cli === 'codex'?'low': null,
+                  step: 'implementation', startedAt, seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls: null,
+                  ...usage, ...cost, result: ok?'pass': 'fail', quality: 'partial', firstPass: null, rework: null, tag: null, lessons: null});
+              }
+            }
+            return ok;
+          };
+          const results = await Promise.allSettled(state.agents.map(async (a, i) => {
+            const {next} = changes[i];
+            if (!check()) return false;
+            if (a.cli !== next.cli) {
+              state.past.push({...a});
+              Object.assign(a, {cli: next.cli, model: next.model, key: randomUUID(), session: undefined, total: undefined, context: 0, aliases: {}});
+            }
+            const previousModel = a.model, retry = !!a.session;
+            delete a.notice;
+            if (await attempt(a, i, next.model)) {a.model = next.model; return true;}
+            if (retry && !controller.signal.aborted && await attempt(a, i, previousModel)) {
+              if (next.model !== previousModel) a.notice = '새 모델로 이어가지 못해 이전 모델로 계속했습니다.';
+              return true;
+            }
+            return false;
+          }));
+          clearInterval(memory);
+          clearInterval(timer);
+          await (stopped ??= guard.stop());
+          await sync();
+          return results;
+        };
+        const results = state.awaitingCheck ? [] : await runAgents();
+        if (check()) {
+          if (results.some(r => r.status === 'rejected' || !r.value)) {
+            state.status = 'failed'; state.reason = '차례를 마치지 못했습니다. 같은 세션으로 다시 시도할까요?';
+          } else {
+            delete state.awaitingCheck;
+            failure = '변경분을 가져오지 못했습니다. 담당 파일과 변경 내용을 확인하세요.';
+            const rows: unknown[] = [task.base];
+            for (let i = 0;i<state.agents.length;i++) {
+              const patch = JSON.parse((await files.collect(name, folder(i))).toString('utf8'));
+              if (patch[0] !== task.base) throw Error();
+              rows.push(...patch.slice(1));
+            }
+            if (rows.length === 1) {
+              failure = '변경한 파일이 없어 완료로 처리하지 않았습니다.';
+              throw Error();
+            }
+            failure = '새 샌드박스에서 최종 검사를 통과하지 못했습니다.';
+            rmSync(memoryPath(name), {force: true});
+            await box.stop(name);
+            await admission.release(name);
+            name = '';
+            const patch = Buffer.from(JSON.stringify(rows));
+            const result = await files.check(patch, await tools.check());
+            if (result.ok) {
+              state.status = 'pass'; state.hash = result.hash;
+              this.verified.set(task.id, {patch, hash: result.hash, apply: files.apply});
+            }
+            else {state.awaitingCheck = true; state.status = 'waiting'; state.reason = result.reason;}
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          state.status = 'failed';
+          state.reason = failure;
+        }
+      } finally {
+        clearInterval(timer); clearInterval(memory);
+        try {
+          if (guard) await (stopped ?? guard.stop());
+        } finally {
+          if (name) {
+            rmSync(memoryPath(name), {force: true});
+            try {
+              if (created && !launchedAny && !controller.signal.aborted) {
+                await box.remove(name, true);
+                delete state.name;
+              }
+              else if (!fresh || created) await box.stop(name);
+            } finally {await admission.release(name);}
+          }
+        }
+        state.usage = ledger.check(Date.now());
+        persist();
+      }
+      for (const r of records) {
+        if (controller.signal.aborted) {
+          r.result = 'stopped';
+          if (r.usd === 0) {r.usd = null; r.usdSource = 'unknown';}
+        } else if (r.result === 'pass' && state.status !== 'pass') r.result = state.status === 'waiting'?'unknown': 'fail';
+        await appendRun(join(this.dir, 'runs.jsonl'), r);
+      }
+      return this.status(task.id);
+    } finally {ledger.close();}
+  }
+}
+
+export function createRunner(repo: string) {
+  const data = join(repo, 'data'), box = new Sandbox(data), tools = new SandboxTools(join(data, 'sandbox-tools'), box);
+  let ready: Promise<string> | undefined;
+  const prepare = () => ready ??= tools.prepare(repo).catch(error => {ready = undefined; throw error;});
+  const admission = new Admission(data, name => box.status(name));
+  const checks = {
+    reserve: (request: Parameters<Admission['reserve']>[0]) => admission.reserve(request, memoryReader(join(data, 'teams'))),
+    markRunning: (name: string) => admission.markRunning(name),
+    release: (name: string) => admission.release(name),
+  };
+  return new TeamRunner(join(data, 'teams'), {
+    admission, box,
+    tools: {
+      async install(name) {await prepare(); return tools.install(name);},
+      async check() {await prepare(); return tools.check();},
+    },
+    open: (name, hashes, alert) => openGuard(box, name, hashes, alert),
+    recover: name => recoverAgents(box, name),
+    history: name => readHistory(box, name),
+    files: task => {
+      const files = new SandboxFiles(repo, task.base, task.owns);
+      return {
+        put: (name, agents) => files.put(box, name, agents),
+        apply: (patch, approvedHash) => files.apply(patch, approvedHash),
+        collect: (name, agent) => files.collect(box, name, agent),
+        check: (patch, archive) => files.check(box, checks, {
+          tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
+          cpus: task.size?.cpus, memoryGB: task.size?.memoryGB,
+        }, patch, task.check, archive),
+      };
+    },
+  });
+}
+
+export async function configuredTask(repo: string, task: Task) {
+  validate(task);
+  const {org} = await readOrg(join(repo, 'data', 'org', 'org.json'));
+  if (!org) return task;
+  const team = org.tenants.find(t => t.id === task.tenant)?.teams.find(t => t.id === task.team);
+  if (!team || team.coordinator.id !== task.agents[0].role ||
+      !task.agents.every(a => [team.coordinator, ...team.members].some(r => r.id === a.role && r.agent === a.cli && r.kind !== 'advisor')) ||
+      !task.owns.every(path => team.owns.some(root => path === root || path.startsWith(root.replace(/\/$/, '')+'/'))))
+    throw Error('팀 설정과 담당 범위를 확인하세요.');
+  const rules = effectiveLimits(org, team.id);
+  if (task.agents.length-1>(rules.agents.value ?? 4)) throw Error('팀의 에이전트 수 한도를 넘습니다.');
+  const cap = (value: number | null | undefined, max: number | null) => max === null?value: Math.min(value ?? max, max);
+  return {...task, teamsRunning: rules.teamsRunning.value, limits: {...task.limits,
+    tokens: cap(task.limits?.tokens, rules.tokensPerTask.value), usd: cap(task.limits?.usd, rules.usdPerTask.value)}};
+}
