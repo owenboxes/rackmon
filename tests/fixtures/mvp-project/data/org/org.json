@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "tenants": [
+    {
+      "id": "tenant:mvp",
+      "name": "MVP 시험",
+      "preset": "balanced",
+      "topCoordinator": {
+        "id": "role:mvp-top",
+        "kind": "top",
+        "agent": "claude"
+      },
+      "limits": {
+        "teamsRunning": 2
+      },
+      "accountSwitch": {
+        "claude": false,
+        "codex": false
+      },
+      "teams": [
+        {
+          "id": "team:price",
+          "name": "가격",
+          "owns": ["src/price/"],
+          "coordinator": {
+            "id": "role:price-lead",
+            "kind": "team-coordinator",
+            "agent": "claude"
+          },
+          "members": [
+            {
+              "id": "role:price-dev",
+              "kind": "worker",
+              "agent": "claude"
+            }
+          ],
+          "limits": {
+            "agents": 1,
+            "tokensPerTask": 200000,
+            "usdPerTask": 0.5,
+            "rework": 1
+          },
+          "approvals": {}
+        },
+        {
+          "id": "team:report",
+          "name": "보고서",
+          "owns": ["src/report/"],
+          "coordinator": {
+            "id": "role:report-lead",
+            "kind": "team-coordinator",
+            "agent": "codex"
+          },
+          "members": [
+            {
+              "id": "role:report-dev",
+              "kind": "worker",
+              "agent": "codex"
+            }
+          ],
+          "limits": {
+            "agents": 1,
+            "tokensPerTask": 200000,
+            "usdPerTask": 0.5,
+            "rework": 1
+          },
+          "approvals": {}
+        }
+      ]
+    }
+  ]
+}

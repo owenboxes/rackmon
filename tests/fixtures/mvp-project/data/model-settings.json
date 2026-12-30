@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "agents": {
+    "claude": {
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    "codex": {
+      "model": "gpt-6-luna",
+      "effort": "low"
+    },
+    "antigravity": {
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low"
+    }
+  }
+}

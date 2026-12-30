@@ -15,3 +15,4 @@ supervisor-poc/*.jsonl
 supervisor-poc/next/*.json
 supervisor-poc/next/*.jsonl
 supervisor-poc/next/t6-fixtures/tmp-*/
+!tests/fixtures/mvp-project/data/
