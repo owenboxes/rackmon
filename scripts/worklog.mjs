@@ -18,7 +18,9 @@ const fail = message => { console.error(message); process.exit(1); };
 const {values: v, positionals: [cmd, a, b]} = parseArgs({allowPositionals: true, options: Object.fromEntries(
   ['title', 'type', 'done', 'next', 'why', 'files', 'tags', 'file'].map(name => [name, {type: 'string'}]))});
 const file = path.resolve(v.file ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '../docs/WORKLOG.md'));
-const entries = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(MARK)[1].split(/(?=^## )/m).filter(Boolean) : [];
+// Git may check the file out with CRLF on Windows.
+const read = () => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const entries = () => fs.existsSync(file) ? read().split(MARK)[1].split(/(?=^## )/m).filter(Boolean) : [];
 const count = value => Math.max(1, Number.parseInt(value ?? '3', 10) || 3);
 
 async function add() {
@@ -38,7 +40,7 @@ async function add() {
   }
   if (!held) fail(`다른 기록 작업이 끝나지 않았습니다. 진행 중인 작업이 없으면 ${path.basename(lock)} 파일을 지우세요.`);
   try {
-    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : HEAD;
+    const text = fs.existsSync(file) ? read() : HEAD;
     if (!text.includes(MARK)) throw Error('기록 파일에 <!-- newest --> 표시가 없습니다.');
     fs.writeFileSync(temporary, text.replace(MARK, () => MARK + entry));
     fs.renameSync(temporary, file);

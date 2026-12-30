@@ -4,6 +4,20 @@
 읽을 때는 `top`이나 `find`로 필요한 항목만 본다.
 
 <!-- newest -->
+## 2026-12-30 17:42 · 문제 · worklog가 CRLF 파일에서 실패
+- 한 일: Git이 줄바꿈을 CRLF로 바꾸면 기록 위치를 찾지 못하던 오류를 재현 시험 후 수정
+- 이유: 커밋 후 브랜치를 바꾸자 기록이 저장되지 않음
+- 다음: 없음
+- 파일: scripts/worklog.mjs,tests/worklog.test.ts
+- 태그: worklog,crlf,windows
+
+## 2026-12-30 17:42 · 결정 · Antigravity는 컨테이너 밖에서 글 역할만
+- 한 일: diff 1차 리뷰를 맡기고 샌드박스 실행은 쓰지 않기로 사용자가 결정. OPERATING_RULES와 DECISIONS에 반영
+- 이유: 샌드박스 실행에는 별도 API 키가 필요하고, 글만 다루는 역할은 엄격 모드로 충분함
+- 다음: 2단계에서 supervisor-poc/next의 실행 설정과 audit.mjs 규칙을 맞추고 README 역할표 갱신
+- 파일: OPERATING_RULES.md,docs/DECISIONS.md
+- 태그: 결정,agy,역할
+
 ## 2026-12-30 17:10 · 결정 · 개발 순서 승인과 버전관리 시작
 - 한 일: 개발 5단계 순서와 문서 커밋을 사용자가 승인. 팀별 5시간 한도는 제외. 버전 규칙과 변경 내역 문서를 추가
 - 이유: 사용자 지시

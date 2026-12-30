@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -53,4 +53,14 @@ test('simultaneous writers lose no entry', async t => {
   await Promise.all(Array.from({length: 8}, (_, i) => run(process.execPath, [script, ...entry(`동시-${i}-끝`), '--file', file])));
   const text = readFileSync(file, 'utf8');
   for (let i = 0; i < 8; i++) assert.ok(text.includes(`동시-${i}-끝`));
+});
+
+test('a file that Git checked out with CRLF line endings still works', t => {
+  const {file, run} = setup(t);
+  run(...entry('첫째'));
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+  assert.match(run('top', '1').stdout, /첫째/);
+  assert.equal(run(...entry('둘째')).status, 0);
+  assert.match(run('top', '1').stdout, /둘째/);
+  assert.match(run('find', '첫째').stdout, /첫째/);
 });
