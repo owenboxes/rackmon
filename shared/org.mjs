@@ -1,0 +1,219 @@
+import {AGENTS} from './model-settings.mjs';
+
+export const RELATIONS = Object.freeze(['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
+  'performedBy', 'basedOn', 'learnedFrom', 'supersedes']);
+
+export function relationsOf(org) {
+  const triples = [];
+  for (const tenant of org.tenants) {
+    triples.push([tenant.id, 'topCoordinator', tenant.topCoordinator.id]);
+    for (const team of tenant.teams) {
+      triples.push([tenant.id, 'hasTeam', team.id], [team.id, 'coordinator', team.coordinator.id]);
+      for (const role of team.members) triples.push([team.id, 'hasMember', role.id]);
+      for (const path of team.owns) triples.push([team.id, 'owns', path]);
+    }
+  }
+  return triples;
+}
+
+const kinds = ['top', 'team-coordinator', 'worker', 'advisor'];
+export function allowed(kind, agent) {
+  if (!kinds.includes(kind)) return {ok: false, reason: '알 수 없는 역할 종류입니다.'};
+  if (!AGENTS.includes(agent)) return {ok: false, reason: '등록되지 않은 AI입니다.'};
+  if (kind === 'top' || kind === 'advisor') {
+    if (agent === 'codex') return {ok: false, reason: 'codex는 실행 도구 검증이 끝나지 않아 아직 이 역할을 맡을 수 없습니다.'};
+  } else if (agent === 'antigravity') {
+    return {ok: false, reason: 'antigravity는 팀 코디네이터나 작업자를 맡을 수 없습니다.'};
+  }
+  return {ok: true};
+}
+
+const teamLimits = ['agents', 'tokensPerTask', 'usdPerTask', 'rework'];
+const humanActions = ['deploy', 'irreversibleDelete', 'externalSend', 'changePermissions',
+  'changeLimits', 'releaseLimits', 'installHook', 'newRule', 'deleteTests'];
+const protectedKeys = [...humanActions, 'high', 'unowned'];
+const levels = ['peer', 'team', 'top', 'human'];
+const floors = {ownLow: 'peer', ownMid: 'peer', crossTeam: 'team', tenantWide: 'top'};
+const balanced = {ownLow: 'peer', ownMid: 'team', crossTeam: 'team', tenantWide: 'top'};
+const presets = {
+  strict: {ownLow: 'team', ownMid: 'top', crossTeam: 'top', tenantWide: 'human'},
+  balanced, autonomous: balanced,
+};
+
+const nonempty = value => typeof value === 'string' && value.trim() !== '';
+function pathKey(value) {
+  if (!nonempty(value) || /^[\\/]|:|\0/.test(value)) return null;
+  const parts = value.toLowerCase().split(/[\\/]+/).filter(p => p && p !== '.');
+  if (!parts.length || parts.some(part => /[. ]$/.test(part))) return null;
+  return parts.join('/') + '/';
+}
+
+export function validateOrg(value) {
+  const errors = [], warnings = [], ids = new Set();
+  const error = (path, message) => errors.push({path, message});
+  function object(obj, path, keys) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      error(path || '$', '객체가 필요합니다.');
+      return false;
+    }
+    for (const key of Object.keys(obj)) {
+      if (!keys.includes(key)) error(path ? path + '.' + key : key, '허용되지 않은 항목입니다.');
+    }
+    return true;
+  }
+  function each(list, path, check) {
+    if (!Array.isArray(list)) error(path, '목록이 필요합니다.');
+    else list.forEach((item, i) => check(item, path + '.' + i));
+  }
+  function id(value, path, kind) {
+    if (typeof value !== 'string' || !value.startsWith(kind + ':') || !/^[a-z]+:[\p{L}\p{N}_.-]+$/u.test(value)) {
+      error(path + '.id', kind + ':이름 형식의 번호가 필요합니다.');
+    } else if (ids.has(value)) error(path + '.id', '이미 사용한 번호입니다.');
+    else ids.add(value);
+  }
+  function role(r, path, positions) {
+    if (!object(r, path, ['id', 'kind', 'agent', 'fallback'])) return;
+    id(r.id, path, 'role');
+    const result = allowed(r.kind, r.agent);
+    if (!positions.includes(r.kind)) error(path + '.kind', '이 자리에 맞지 않는 역할 종류입니다.');
+    else if (!result.ok) error(path + '.agent', result.reason);
+    if (r.fallback === undefined) return;
+    const seen = new Set();
+    each(r.fallback, path + '.fallback', (agent, p) => {
+      const choice = allowed(r.kind, agent);
+      if (!choice.ok) error(p, choice.reason);
+      else if (agent === r.agent) error(p, '현재 AI로 넘길 수 없습니다.');
+      else if (seen.has(agent)) error(p, '넘길 AI가 중복되었습니다.');
+      seen.add(agent);
+    });
+  }
+  function limits(obj, path, keys) {
+    if (obj === undefined || !object(obj, path, keys)) return;
+    for (const key of keys) {
+      const n = obj[key];
+      if (n === undefined || n === null) continue;
+      const usd = key === 'usdPerTask';
+      if (!(usd ? Number.isFinite(n) : Number.isInteger(n)) || n <= 0) {
+        error(path + '.' + key, usd ? '양수 또는 null을 입력하세요.' : '양의 정수 또는 null을 입력하세요.');
+      }
+    }
+  }
+  function approvals(obj, path) {
+    if (obj === undefined || !object(obj, path, [...Object.keys(balanced), ...protectedKeys])) return;
+    for (const [key, level] of Object.entries(obj)) {
+      if (protectedKeys.includes(key) && level !== 'human') error(path + '.' + key, '사용자 승인보다 낮출 수 없습니다.');
+        else if (Object.hasOwn(floors, key)) {
+          if (!levels.includes(level)) error(path + '.' + key, '알 수 없는 승인 단계입니다.');
+          else if (levels.indexOf(level) < levels.indexOf(floors[key])) {
+            error(path + '.' + key, key === 'crossTeam'
+              ? '관련 팀 코디네이터 모두의 승인이 필요합니다.' : '최상위 승인보다 낮출 수 없습니다.');
+          }
+        }
+    }
+  }
+
+  const accounts = new Map();
+  function account(a, path) {
+    if (!object(a, path, ['id', 'agent', 'label'])) return;
+    id(a.id, path, 'account');
+    if (!AGENTS.includes(a.agent)) error(path + '.agent', '등록되지 않은 AI입니다.');
+    else accounts.set(a.agent, (accounts.get(a.agent) ?? 0) + 1);
+    if (!nonempty(a.label) || /[^\s@]@[^\s@]/.test(a.label)) error(path + '.label', '이메일이 없는 별명을 입력하세요.');
+  }
+  function switches(obj, path) {
+    const keys = ['claude', 'codex'];
+    if (obj === undefined || !object(obj, path, keys)) return;
+    for (const key of keys) {
+      if (obj[key] === undefined || obj[key] === false) continue;
+      const p = path + '.' + key;
+      if (obj[key] !== true) error(p, 'true 또는 false를 입력하세요.');
+      else {
+        if (!(accounts.get(key) >= 2)) error(p, '같은 AI의 계정이 두 개 이상 필요합니다.');
+        warnings.push({path: p, message: '사용량 제한 우회는 OpenAI 약관에서 금지하며 Anthropic 일반 약관에서도 금지로 해석됩니다. 계정 제한 위험이 있습니다.'});
+      }
+    }
+  }
+  function tenant(t, path) {
+    if (!object(t, path, ['id', 'name', 'preset', 'topCoordinator', 'limits', 'accountSwitch', 'teams'])) return;
+    id(t.id, path, 'tenant');
+    if (!nonempty(t.name)) error(path + '.name', '테넌트 이름이 필요합니다.');
+    if (t.preset !== undefined && !Object.keys(presets).includes(t.preset)) error(path + '.preset', '알 수 없는 승인 설정입니다.');
+    role(t.topCoordinator, path + '.topCoordinator', ['top']);
+    limits(t.limits, path + '.limits', ['teamsRunning']);
+    switches(t.accountSwitch, path + '.accountSwitch');
+    const owners = [];
+    each(t.teams, path + '.teams', (team, p) => {
+      if (!object(team, p, ['id', 'name', 'owns', 'coordinator', 'members', 'limits', 'approvals'])) return;
+      id(team.id, p, 'team');
+      if (!nonempty(team.name)) error(p + '.name', '팀 이름이 필요합니다.');
+      role(team.coordinator, p + '.coordinator', ['team-coordinator']);
+      each(team.members, p + '.members', (r, rp) => role(r, rp, ['worker', 'advisor']));
+      limits(team.limits, p + '.limits', teamLimits);
+      approvals(team.approvals, p + '.approvals');
+      each(team.owns, p + '.owns', (raw, op) => {
+        const key = pathKey(raw);
+        if (!key) return error(op, '상대 경로를 입력하세요. 각 경로 요소는 점이나 공백으로 끝날 수 없습니다.');
+        if (owners.some(o => o.team !== team && (key.startsWith(o.key) || o.key.startsWith(key)))) {
+          error(op, '같은 테넌트의 다른 팀과 담당 경로가 겹칩니다.');
+        }
+        owners.push({team, key});
+      });
+    });
+  }
+
+  if (object(value, '', ['version', 'accounts', 'tenants'])) {
+    if (value.version !== 1) error('version', '설정 버전은 1이어야 합니다.');
+    if (value.accounts !== undefined) each(value.accounts, 'accounts', account);
+    each(value.tenants, 'tenants', tenant);
+  }
+  return {ok: !errors.length, errors, warnings};
+}
+
+function teamOf(org, id) {
+  for (const tenant of org.tenants) {
+    const team = tenant.teams.find(t => t.id === id);
+    if (team) return {tenant, team};
+  }
+  return {};
+}
+
+export function effectiveLimits(org, teamId) {
+  const {tenant, team} = teamOf(org, teamId);
+  if (!team) throw new RangeError('등록되지 않은 팀입니다.');
+  function limit(value, fallback = null) {
+    if (value === undefined) return {state: fallback === null ? 'undecided' : 'default', value: fallback};
+    return {state: value === null ? 'released' : 'set', value};
+  }
+  const result = {teamsRunning: limit(tenant.limits?.teamsRunning)};
+  for (const key of teamLimits) result[key] = limit(team.limits?.[key], key === 'rework' ? 2 : null);
+  return result;
+}
+
+export function requiredApprover(org, change) {
+  const {authorTeam, action, risk, reversible, paths} = change;
+  const {tenant, team} = teamOf(org, authorTeam);
+  const human = {level: 'human', teamIds: []};
+  if (!team || reversible !== true || !['low', 'mid'].includes(risk) || !['edit', 'tenantWide'].includes(action)
+      || !Array.isArray(paths) || (!paths.length && action === 'edit')) return human;
+  const affected = new Set([team]);
+  for (const path of paths) {
+    const key = pathKey(path);
+    const owner = key && tenant.teams.find(t => t.owns.some(root => {
+      const prefix = pathKey(root);
+      return prefix && key.startsWith(prefix);
+    }));
+    if (!owner) return human;
+    affected.add(owner);
+  }
+  const key = action === 'tenantWide' ? 'tenantWide' : affected.size > 1 ? 'crossTeam'
+    : risk === 'low' ? 'ownLow' : 'ownMid';
+  const defaults = presets[tenant.preset ?? 'balanced'];
+  let rank = levels.indexOf(floors[key]);
+  for (const participant of key === 'tenantWide' ? tenant.teams : affected) {
+    const level = participant.approvals?.[key] ?? defaults?.[key];
+    if (!levels.includes(level)) return human;
+    rank = Math.max(rank, levels.indexOf(level));
+  }
+  const level = levels[rank];
+  return {level, teamIds: level === 'team' ? [...affected].map(t => t.id) : []};
+}

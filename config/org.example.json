@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "accounts": [
+    {"id": "account:codex-1", "agent": "codex", "label": "첫째"},
+    {"id": "account:codex-2", "agent": "codex", "label": "둘째"}
+  ],
+  "tenants": [{
+    "id": "tenant:demo",
+    "name": "데모",
+    "preset": "balanced",
+    "topCoordinator": {"id": "role:demo-top", "kind": "top", "agent": "claude"},
+    "limits": {"teamsRunning": 2},
+    "accountSwitch": {"claude": false, "codex": false},
+    "teams": [{
+      "id": "team:web",
+      "name": "웹",
+      "owns": ["src/web/"],
+      "coordinator": {"id": "role:web-lead", "kind": "team-coordinator", "agent": "codex"},
+      "members": [{"id": "role:web-dev", "kind": "worker", "agent": "claude"}],
+      "limits": {"agents": 3, "tokensPerTask": 2000000, "usdPerTask": null, "rework": 2},
+      "approvals": {}
+    }]
+  }]
+}

@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import fc from 'fast-check';
+import {AGENTS} from '../shared/model-settings.mjs';
+import {allowed, effectiveLimits, RELATIONS, relationsOf, requiredApprover, validateOrg,
+  type Org, type Change} from '../shared/org.mjs';
+
+const example = (): Org => JSON.parse(readFileSync('config/org.example.json', 'utf8'));
+function fixture() {
+  const org = example();
+  org.tenants[0].teams.push({
+    id: 'team:api', name: 'API', owns: ['src/web-api'],
+    coordinator: {id: 'role:api', kind: 'team-coordinator', agent: 'claude'}, members: [],
+  });
+  return org;
+}
+
+test('example and relation triples', () => {
+  const org = example();
+  assert.deepEqual(validateOrg(org), {ok: true, errors: [], warnings: []});
+  assert.deepEqual(RELATIONS, ['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
+    'performedBy', 'basedOn', 'learnedFrom', 'supersedes']);
+  assert.deepEqual(relationsOf(org), [
+    ['tenant:demo', 'topCoordinator', 'role:demo-top'],
+    ['tenant:demo', 'hasTeam', 'team:web'],
+    ['team:web', 'coordinator', 'role:web-lead'],
+    ['team:web', 'hasMember', 'role:web-dev'],
+    ['team:web', 'owns', 'src/web/'],
+  ]);
+});
+
+test('allowed covers all agents and roles', () => {
+  for (const kind of ['top', 'advisor', 'team-coordinator', 'worker']) {
+    for (const agent of AGENTS) {
+      const result = allowed(kind, agent);
+      const pc = kind === 'top' || kind === 'advisor';
+      assert.equal(result.ok, agent !== (pc ? 'codex' : 'antigravity'));
+      if (!result.ok && pc) assert.match(result.reason, /검증/);
+    }
+  }
+  assert.equal(allowed('constructor', 'claude').ok, false);
+  assert.equal(allowed('worker', 'other').ok, false);
+});
+
+const human = ['deploy', 'irreversibleDelete', 'externalSend', 'changePermissions',
+  'changeLimits', 'releaseLimits', 'installHook', 'newRule', 'deleteTests'] as const;
+const t = 'tenants.0', a = t + '.teams.0', m = a + '.members.0';
+const faults: [string, unknown][] = [
+  ['version', 2], ['accounts', null], ['accounts.0', 3], ['accounts.1.id', 'account:codex-1'],
+  ['accounts.0.label', ''], ['accounts.0.id', 1], ['accounts.0.id', 'account:bad name'],
+  ['accounts.0.agent', 'x'], ['accounts.0.label', '별명 ' + ['a', 'example.invalid'].join('@')],
+  ['accounts.0.email', ''], ['accounts.0.login', true], ['accounts.0.id', 'role:x'],
+  ['tenants', {}], [t, []], [t+'.id', 'tenant:'], [t+'.name', ' '], [t+'.preset', 'other'],
+  [t+'.topCoordinator', undefined], [t+'.topCoordinator.kind', 'worker'], [t+'.topCoordinator.agent', 'codex'],
+  [t+'.teams', 3], [a, null], [a+'.id', 'team:bad:id'], [a+'.name', 1],
+  [a+'.coordinator', undefined], [a+'.coordinator.kind', 'worker'], [a+'.coordinator.agent', 'antigravity'],
+  [a+'.coordinator.fallback', ['antigravity']], [a+'.members', false], [m, null],
+  [m+'.kind', 'other'], [m+'.kind', 'top'], [m+'.id', 'role:demo-top'], [m+'.agent', 'antigravity'],
+  [m+'.agent', 'unknown'], [m+'.fallback', 'codex'], [m+'.fallback', ['claude']], [m+'.fallback', ['codex','codex']],
+  [m+'.fallback', ['antigravity']], [t+'.topCoordinator.fallback', ['codex']],
+  [t+'.accountSwitch.antigravity', false], [t+'.accountSwitch.claude', true],
+  [t+'.accountSwitch.codex', 1], [t+'.accountSwitch', []],
+  [a+'.owns', null], ...['', '.', '/a', 'C:\\a', '\\\\server\\a', 'a/../b', '..', 1].map(
+    (v): [string, unknown] => [a+'.owns.0', v]),
+  [t+'.teams.1.owns.0', 'SRC\\Web\\file'], [t+'.teams.1.owns.0', 'src'], [t+'.teams.1.owns.0', './src/web'],
+  [t+'.limits.teamsRunning', 0], [t+'.limits.agents', 1], [a+'.limits.teamsRunning', 2],
+  [a+'.limits.fiveHours', 1], [a+'.limits.weekly', 2], [a+'.limits.agents', 1.1],
+  [a+'.limits.tokensPerTask', '1'], [a+'.limits.rework', -1], [a+'.limits.usdPerTask', Infinity],
+  [a+'.limits.usdPerTask', 0], [a+'.limits', false], [a+'.approvals', null],
+  [a+'.approvals.ownLow', 'other'], [a+'.approvals.unknown', 'human'],
+  ...[...human, 'high', 'unowned'].map((key): [string, unknown] => [a+'.approvals.'+key, 'top']),
+  ...['', 'accounts.0.', t+'.', a+'.', m+'.', a+'.limits.', a+'.approvals.', t+'.accountSwitch.']
+    .map((prefix): [string, unknown] => [prefix+'__proto__', true]),
+];
+
+test('each single fault is rejected at its own location with a Korean reason', () => {
+  assert.equal(validateOrg(fixture()).ok, true);
+  for (const [path, value] of faults) {
+    const org = fixture();
+    const keys = path.split('.');
+    const key = keys.pop()!;
+    const parent = keys.reduce<any>((obj, k) => obj[k], org);
+    if (value === undefined) delete parent[key];
+    else Object.defineProperty(parent, key, {value, enumerable: true});
+    const result = validateOrg(org);
+    assert.equal(result.ok, false, path);
+    assert.equal(result.errors.length, 1, path);
+    const expected = Array.isArray(value) && path.endsWith('.fallback') ? path+'.'+(value.length-1) : path;
+    assert.equal(result.errors[0].path, expected);
+    assert.match(result.errors[0].message, /[가-힣]/);
+  }
+});
+
+test('collects independent errors and never throws for JSON', () => {
+  assert.equal(validateOrg(null).ok, false);
+  assert.equal(validateOrg({version: 0, tenants: null, extra: 0}).errors.length, 3);
+  fc.assert(fc.property(fc.jsonValue(), value => {
+    for (const input of [value, {version: 1, tenants: [value], accounts: [value]},
+      {version: 1, tenants: [{teams: [{members: [value], owns: [value], coordinator: value}]}]}]) {
+      const result = validateOrg(input);
+      assert.equal(result.ok, !result.errors.length);
+    }
+  }));
+});
+
+test('ownership is tenant-local while identifiers are global', () => {
+  const org = fixture();
+  const other = structuredClone(org.tenants[0]);
+  other.id = 'tenant:two';
+  other.topCoordinator.id = 'role:two';
+  other.teams = [{...other.teams[1], id: 'team:two',
+    coordinator: {...other.teams[1].coordinator, id: 'role:two-lead'}}];
+  org.tenants.push(other);
+  assert.equal(validateOrg(org).ok, true);
+  other.id = org.tenants[0].id;
+  other.teams[0].id = 'team:web';
+  assert.deepEqual(validateOrg(org).errors.map(e => e.path), ['tenants.1.id', 'tenants.1.teams.0.id']);
+});
+
+test('account switch requires two matching accounts and warns about terms', () => {
+  const org = example();
+  org.tenants[0].accountSwitch = {codex: true};
+  org.tenants[0].teams[0].members.push({kind: 'advisor', id: 'role:a', agent: 'antigravity', fallback: ['claude']});
+  const result = validateOrg(org);
+  assert.equal(result.ok, true);
+  assert.match(result.warnings[0].message, /약관.*계정 제한/);
+  org.accounts!.pop();
+  assert.equal(validateOrg(org).ok, false);
+});
+
+test('effective limits distinguish set, released, undecided and default', () => {
+  const org = fixture();
+  const limits = effectiveLimits(org, 'team:web');
+  assert.deepEqual(limits.usdPerTask, {state: 'released', value: null});
+  assert.deepEqual(limits.teamsRunning, {state: 'set', value: 2});
+  org.tenants[0].teams[0].limits = {usdPerTask: 0.01};
+  delete org.tenants[0].limits;
+  assert.equal(validateOrg(org).ok, true);
+  const absent = {state: 'undecided', value: null};
+  assert.deepEqual(effectiveLimits(org, 'team:api'), {
+    teamsRunning: absent, agents: absent, tokensPerTask: absent, usdPerTask: absent,
+    rework: {state: 'default', value: 2},
+  });
+});
+
+const change: Change = {authorTeam: 'team:web', action: 'edit', risk: 'low', reversible: true, paths: ['SRC\\web\\a']};
+const cross = {paths: [...change.paths, 'src/web-api/b']};
+test('all 15 approval cells and all affected coordinators', () => {
+  const org = fixture();
+  const cases: Partial<Change>[] = [{}, {risk: 'mid'}, cross, {action: 'tenantWide'}, {risk: 'high'}];
+  for (const preset of ['strict', 'balanced', 'autonomous'] as const) {
+    org.tenants[0].preset = preset;
+    const results = cases.map(c => requiredApprover(org, {...change, ...c}));
+    assert.deepEqual(results.map(r => r.level), preset === 'strict'
+      ? ['team','top','top','human','human'] : ['peer','team','team','top','human']);
+    if (preset !== 'strict') assert.deepEqual(results[2].teamIds, ['team:web','team:api']);
+  }
+});
+
+test('scope comes from ownership and overrides respect human floors', () => {
+  const org = fixture();
+  const team = org.tenants[0].teams[0];
+  team.approvals = {ownLow: 'top', ownMid: 'peer', crossTeam: 'human'};
+  assert.equal(validateOrg(org).ok, true);
+  const level = (c: Partial<Change>) => requiredApprover(org, {...change, ...c}).level;
+  assert.equal(level({}), 'top');
+  assert.equal(level({risk: 'mid'}), 'peer');
+  assert.equal(level({paths: ['src/web-api/file']}), 'human');
+  for (const action of human) assert.equal(level({action}), 'human');
+  for (const paths of [['src/web2'], ['src/web/../a'], [], ['src/web/a', 'unknown']]) {
+    assert.equal(level({paths}), 'human');
+  }
+  assert.equal(level({authorTeam: 'team:missing'}), 'human');
+  assert.equal(level({action: 'unknown' as Change['action']}), 'human');
+  assert.equal(level({risk: 'unknown' as Change['risk']}), 'human');
+  delete team.approvals;
+  delete org.tenants[0].preset;
+  assert.equal(level({}), 'peer');
+  assert.equal(level({...cross, risk: 'mid'}), 'team');
+  assert.equal(level({action: 'tenantWide', paths: []}), 'top');
+  assert.equal(level({action: 'tenantWide', paths: ['unknown']}), 'human');
+  assert.equal(level({...cross, reversible: false}), 'human');
+});
+
+test('every preset and scope requires explicit reversibility', () => {
+  const org = fixture();
+  for (const preset of ['balanced', 'strict', 'autonomous'] as const) {
+    org.tenants[0].preset = preset;
+    for (const scope of [{}, cross, {action: 'tenantWide' as const}]) {
+      const {reversible, ...rest} = {...change, ...scope};
+      for (const input of [rest, {...rest, reversible: false}, {...rest, reversible: 1}]) {
+        assert.equal(requiredApprover(org, input as Change).level, 'human');
+      }
+    }
+  }
+});
+
+for (const [key, level, floor] of [
+  ['crossTeam', 'peer', 'team'], ['tenantWide', 'peer', 'top'], ['tenantWide', 'team', 'top'],
+] as const) {
+  test(`reject and clamp ${key} override of ${level}`, () => {
+    const org = fixture();
+    for (const team of org.tenants[0].teams) team.approvals = {[key]: level};
+    const input = key === 'crossTeam' ? {...change, ...cross} : {...change, action: 'tenantWide' as const};
+    assert.equal(requiredApprover(org, input).level, floor);
+    assert.deepEqual(validateOrg(org).errors.map(e => e.path),
+      [0, 1].map(i => `tenants.0.teams.${i}.approvals.${key}`));
+  });
+}
+
+test('the strictest affected team decides, including preset defaults', () => {
+  const org = fixture();
+  const [author, other] = org.tenants[0].teams;
+  author.approvals = {crossTeam: 'team'};
+  other.approvals = {crossTeam: 'human', tenantWide: 'human'};
+  assert.equal(validateOrg(org).ok, true);
+  assert.equal(requiredApprover(org, {...change, ...cross}).level, 'human');
+  assert.equal(requiredApprover(org, change).level, 'peer');
+  assert.equal(requiredApprover(org, {...change, action: 'tenantWide', paths: []}).level, 'human');
+  org.tenants[0].preset = 'strict';
+  delete other.approvals;
+  assert.equal(requiredApprover(org, {...change, ...cross}).level, 'top');
+  other.approvals = {crossTeam: 'team'};
+  assert.equal(requiredApprover(org, {...change, ...cross}).level, 'team');
+});
+
+test('reject Windows path segments ending in dots or spaces', () => {
+  const org = fixture();
+  for (const suffix of ['.', ' ', '. ']) {
+    org.tenants[0].teams[1].owns = ['src/web' + suffix + '/'];
+    assert.deepEqual(validateOrg(org).errors.map(e => e.path), ['tenants.0.teams.1.owns.0']);
+    for (const path of ['src/web/file' + suffix, 'src/web/sub' + suffix + '\\file']) {
+      assert.equal(requiredApprover(org, {...change, paths: [path]}).level, 'human');
+    }
+  }
+});
