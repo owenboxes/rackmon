@@ -12,6 +12,7 @@ Agent World를 **계층형 멀티 에이전트 시스템**으로 완성해 포�
 | `docs/DECISIONS.md` | 사용자가 정한 것, 아직 제안인 것, 바뀐 결정 |
 | `docs/WORKLOG.md` | 작업별 기록. 최신이 맨 위 |
 | `docs/CONTEXT_PROTOCOL.md` | 정보가 부족할 때 무엇을 찾아볼지 정하는 규칙 |
+| `docs/specs/` | 개발 단계별 명세 |
 | `docs/VERSIONING.md` | 버전 번호, 브랜치, 커밋 규칙. 변경 내역은 `CHANGELOG.md` |
 | `docs/FEASIBILITY.md` | 실제로 시험한 결과와 판정, 발견된 코드 문제 |
 | `artifacts/feasibility/` | 시험 코드와 원본 기록. git에 올라가지 않음 |
@@ -28,7 +29,7 @@ Agent World를 **계층형 멀티 에이전트 시스템**으로 완성해 포�
 
 ## 다음 할 일
 1. 추가 시험 결과를 `FEASIBILITY.md`에 반영한다.
-2. 1단계 상세 설계와 과제 명세를 작성해 사용자에게 확인받는다. 그 전에는 구현하지 않는다.
+2. 1단계 명세(`docs/specs/stage-1.md`)를 사용자에게 확인받는다. 그 전에는 구현하지 않는다.
 
 ## 갱신 규칙
 - 작업이 끝나면 `node scripts/worklog.mjs add`로 기록한다. 이 문서는 단계나 다음 할 일이 바뀔 때만 해당 줄을 고친다.
