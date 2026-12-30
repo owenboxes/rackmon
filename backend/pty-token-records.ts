@@ -1,14 +1,18 @@
 import {constants,type BigIntStats} from 'node:fs';
-import {lstat,open,opendir,realpath} from 'node:fs/promises';
+import {type FileHandle,lstat,open,opendir,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
+import {pipeline} from 'node:stream/promises';
+import * as zlib from 'node:zlib';
 import {isAbsolute,join,parse,relative,resolve,sep} from 'node:path';
-import {isCount,tokenModelId,type PtyTokenSource,type TokenTotals,type TokenUsage} from './token-totals.js';
+import {isCount,tokenModelId,type PtyTokenSource,TokenTotals,type TokenUsage} from './token-totals.js';
 
 const maxLineBytes=1024*1024;
+const maxExpandedBytes=512*1024*1024;
 const maxReadBytes=4*1024*1024;
 const maxEntries=10_000;
 const maxClaudeMessages=100_000;
 const invalidRecord=Symbol();
+const missingZstd=Symbol();
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function isSessionRecordId(id:string){return id.length===36&&uuid.test(id);}
 
@@ -54,7 +58,7 @@ export async function checkedPath(root:string,file?:string){
 
 function missing(error:unknown){return (error as NodeJS.ErrnoException)?.code==='ENOENT';}
 
-export async function findRollout(root:string,id:string,rejectUnsafeMatch=false){
+export async function findRollout(root:string,id:string,rejectUnsafeMatch=false,compressed=false){
  const sessions=join(root,'sessions');
  const datePart=[/^\d{4}$(?![\s\S])/, /^\d{2}$(?![\s\S])/, /^\d{2}$(?![\s\S])/] as const;
  const tail=`-${id}.jsonl`;
@@ -73,7 +77,9 @@ export async function findRollout(root:string,id:string,rejectUnsafeMatch=false)
    if(--remaining<0)throw invalidRecord;
    if(depth<datePart.length){
     if(entry.isDirectory()&&datePart[depth].test(entry.name))await visit(join(dir,entry.name),depth+1);
-   }else if(entry.name.startsWith('rollout-')&&entry.name.endsWith(tail)&&entry.name.length>'rollout-'.length+tail.length){
+   }else{
+    const name=compressed?entry.name.replace(/\.zst$/,''):entry.name;
+    if(!name.startsWith('rollout-')||!name.endsWith(tail)||name.length<='rollout-'.length+tail.length)continue;
     if(!entry.isFile()){
      if(rejectUnsafeMatch)throw invalidRecord;
      continue;
@@ -120,8 +126,43 @@ export function sameFile(a:FileIdentity,b:FileIdentity){
  return a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
 }
 
+async function streamArchive(handle:FileHandle,size:number,limit:number,onLine:(line:string)=>void,onOversize:()=>void){
+ if(typeof zlib.createZstdDecompress!=='function')throw missingZstd;
+ let expanded=0;
+ const line=Buffer.allocUnsafe(maxLineBytes+1);
+ let used=0,discarding=false;
+ try{
+  await pipeline(handle.createReadStream({autoClose:false,start:0,end:size-1}),zlib.createZstdDecompress(),
+   async (chunks:AsyncIterable<Buffer>)=>{
+    for await(const chunk of chunks){
+     expanded+=chunk.length;
+     if(expanded>maxExpandedBytes||expanded>limit)throw invalidRecord;
+     let start=0;
+     while(start<chunk.length){
+      const lf=chunk.indexOf(10,start),end=lf===-1?chunk.length:lf;
+      if(!discarding&&used+end-start>line.length){
+       onOversize();
+       discarding=true;
+      }
+      if(!discarding)used+=chunk.copy(line,used,start,end);
+      if(lf===-1)break;
+      if(!discarding){
+       const length=line[used-1]===13?used-1:used;
+       if(length>maxLineBytes)onOversize();
+       else onLine(line.toString('utf8',0,length));
+      }
+      discarding=false;
+      used=0;
+      start=lf+1;
+     }
+    }
+   });
+ }catch{throw invalidRecord;}
+ if(!expanded||used||discarding)throw invalidRecord;
+}
+
 // Read through the verified handle and commit the cursor only after checking the path again.
-async function readLines(root:string,path:string,cursor:FileCursor,onLine:(line:string)=>void,onOversize:()=>void){
+async function readLines(root:string,path:string,cursor:FileCursor,onLine:(line:string)=>void,onOversize:()=>void,limit=maxExpandedBytes){
  const before=await checkedPath(root,path);
  const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
  let buffer:Buffer,length:number;
@@ -132,9 +173,18 @@ async function readLines(root:string,path:string,cursor:FileCursor,onLine:(line:
   if(!current.isFile()||!sameFile(before,current)||!sameFile(current,await checkedPath(root,path))
    ||cursor.identity&&!sameFile(cursor.identity,current)||!Number.isSafeInteger(size)||size<cursor.size)throw invalidRecord;
   length=Math.min(size-cursor.offset,maxReadBytes);
+  if(path.endsWith('.zst')&&(!size||cursor.offset&&size!==cursor.size))throw invalidRecord;
   if(!length){
    cursor.identity=identity;
    return !cursor.discarding;
+  }
+  if(path.endsWith('.zst')){
+   await streamArchive(handle,size,limit,onLine,onOversize);
+   const observed=await checkedPath(root,path);
+   if(!sameFile(current,observed)||observed.size!==current.size)throw invalidRecord;
+   cursor.identity=identity;
+   cursor.size=cursor.offset=size;
+   return true;
   }
   buffer=Buffer.allocUnsafe(length);
   let read=0;
@@ -232,6 +282,7 @@ function parseClaudeLine(thread:TokenThread<ClaudeState>,line:string,since:numbe
 
 type Reader<State>={
  source:PtyTokenSource;
+ expandedLimit?:number;
  init:()=>State;
  find:(root:string,id:string)=>Promise<string|undefined>;
  parse:(thread:TokenThread<State>,line:string,since:number,totals:TokenTotals)=>void;
@@ -239,6 +290,7 @@ type Reader<State>={
 };
 
 class PtyTokenRecords<State>{
+ unavailableReason?:string;
  private readonly threads=new Map<string,TokenThread<State>>();
  private invalidRegistration=false;
  private queue=Promise.resolve();
@@ -272,14 +324,22 @@ class PtyTokenRecords<State>{
   try{
    thread.path??=await this.reader.find(thread.root,thread.id);
    if(!thread.path)return;
+   // Only publish archived totals after the stream, cap and final file identity checks succeed.
+   const staged=thread.path.endsWith('.zst')?new TokenTotals():undefined;
    const caughtUp=await readLines(thread.root,thread.path,thread.cursor,
-    line=>this.reader.parse(thread,line,since,this.totals),()=>{
+    line=>this.reader.parse(thread,line,since,staged??this.totals),()=>{
      this.reader.oversize?.(thread.state);
      thread.invalid=true;
-    });
+    },this.reader.expandedLimit);
+   if(staged)for(const {model,input,output,cacheRead,cacheCreation} of staged.snapshot().items){
+    if(!this.totals.addPtyCodex(model,{input,output,cacheRead,cacheCreation}))thread.invalid=true;
+   }
    thread.unreadable=final&&!caughtUp;
   }catch(error){
-   thread.blocked=error===invalidRecord||!!thread.path&&missing(error);
+   if(error===missingZstd){
+    this.unavailableReason='압축 기록을 읽으려면 Node.js 22.15 이상이 필요합니다.';
+    thread.blocked=true;
+   }else thread.blocked=error===invalidRecord||!!thread.path&&missing(error);
    thread.unreadable=true;
   }
  }
@@ -313,8 +373,8 @@ class PtyTokenRecords<State>{
 }
 
 export class CodexTokenRecords extends PtyTokenRecords<CodexState>{
- constructor(totals:TokenTotals,isRunning?:(owner:string)=>boolean){
-  super(totals,{source:'app-pty-codex',init:()=>({}),find:findRollout,parse:parseCodexLine,
+ constructor(totals:TokenTotals,isRunning?:(owner:string)=>boolean,expandedLimit=maxExpandedBytes){
+  super(totals,{source:'app-pty-codex',expandedLimit,init:()=>({}),find:(root,id)=>findRollout(root,id,true,true),parse:parseCodexLine,
    oversize:state=>{state.model=undefined;}},isRunning);
  }
 }

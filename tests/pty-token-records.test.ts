@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {appendFile,mkdir,mkdtemp,realpath,rename,rm,rmdir,symlink,truncate,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
+import {randomBytes} from 'node:crypto';
+import * as zlib from 'node:zlib';
 import {dirname,join} from 'node:path';
 import {ClaudeTokenRecords,CodexTokenRecords,claudeTokenRoot,codexTokenRoot} from '../backend/pty-token-records.js';
 import {TokenTotals} from '../backend/token-totals.js';
@@ -266,4 +268,63 @@ test('limits each read to 4 MiB, then resumes without counting ignored records',
  await records.refresh();
  assert.equal(records.unavailable,false);
  assert.deepEqual(totals.snapshot().items,[{...item(12),output:6,cacheRead:8,cacheCreation:4}]);
+});
+
+test('reads compressed Codex CRLF records once through the verified handle',async t=>{
+ if(!zlib.zstdCompressSync)return t.skip('zstd 미지원');
+ const {file,totals,records}=await fixture(t);
+ await writeFile(file()+'.zst',zlib.zstdCompressSync(model()+'\r\n'+count(13)+'\r\n'));
+ await records.refresh();
+ await records.refresh();
+ assert.deepEqual(totals.snapshot().items,[item()]);
+ assert.equal(records.unavailable,false);
+});
+
+test('skips an oversized archive line and resumes at the next model context',async t=>{
+ if(!zlib.zstdCompressSync)return t.skip('zstd 미지원');
+ const {file,totals,records}=await fixture(t);
+ const rows=[model(),count(13),'x'.repeat(3*1024*1024),count(26),model('after'),count(39),''];
+ await writeFile(file()+'.zst',zlib.zstdCompressSync(rows.join('\r\n')));
+ await records.refresh();
+ await records.refresh();
+ assert.deepEqual(totals.snapshot().items,[item(),item(6,'after')]);
+ assert.equal(records.unavailable,true);
+});
+
+test('rejects corrupt, truncated and ambiguous compressed records',async t=>{
+ if(!zlib.zstdCompressSync)return t.skip('zstd 미지원');
+ const rows=model()+'\n'+count(13)+'\n';
+ for(const data of [Buffer.from('bad'),Buffer.alloc(4194305),zlib.zstdCompressSync(rows+' '.repeat(1048578)),
+  zlib.zstdCompressSync(rows+'{'),zlib.zstdCompressSync(rows).subarray(0,-1),null]){
+  const {file,totals,records}=await fixture(t);
+  if(!data)await writeFile(file(),rows);
+  await writeFile(file()+'.zst',data??zlib.zstdCompressSync(rows));
+  await records.refresh();
+  assert.deepEqual(totals.snapshot().items,[]);
+  assert.equal(records.unavailable,true);
+ }
+});
+
+test('streams archives larger than 4 MiB before and after compression exactly once',async t=>{
+ if(!zlib.createZstdDecompress)return t.skip('zstd 미지원');
+ const {file,records,totals}=await fixture(t);
+ const noise=Array.from({length:90},()=>JSON.stringify({data:randomBytes(50000).toString('base64')}));
+ const data=zlib.zstdCompressSync([model(),...noise,count(13),''].join('\r\n'));
+ assert.ok(data.length>4194304);
+ await writeFile(file()+'.zst',data);
+ await records.refresh();
+ await records.refresh();
+ assert.deepEqual(totals.snapshot().items,[item()]);
+ assert.equal(records.unavailable,false);
+});
+
+test('an expanded archive over the cap contributes no earlier rows',async t=>{
+ if(!zlib.createZstdDecompress)return t.skip('zstd 미지원');
+ const {root,file,totals}=await fixture(t);
+ const records=new CodexTokenRecords(totals,undefined,65536);
+ records.register('pty',root,thread);
+ await writeFile(file()+'.zst',zlib.zstdCompressSync(model()+'\n'+count(13)+'\n'+'{}\n'.repeat(30000)));
+ await records.refresh();
+ assert.equal(records.unavailable,true);
+ assert.deepEqual(totals.snapshot().items,[]);
 });

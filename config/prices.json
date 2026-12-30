@@ -1,0 +1,157 @@
+{
+  "currency": "USD",
+  "perTokens": 1000000,
+  "checkedAt": "2026-12-30",
+  "tier": "Standard text, Claude 5m/1h and Codex 30m writes",
+  "models": {
+    "claude-opus-5-6": {
+      "input": 4,
+      "cached": 0.2,
+      "cacheWrite": 5,
+      "output": 20,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "cacheWrite1h": 8
+    },
+    "claude-opus-5-5": {
+      "input": 4,
+      "cached": 0.2,
+      "cacheWrite": 5,
+      "output": 20,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "cacheWrite1h": 8
+    },
+    "claude-sonnet-5-6": {
+      "input": 2,
+      "cached": 0.1,
+      "cacheWrite": 2.5,
+      "output": 10,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "cacheWrite1h": 4
+    },
+    "claude-sonnet-5-5": {
+      "input": 2,
+      "cached": 0.1,
+      "cacheWrite": 2.5,
+      "output": 10,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "cacheWrite1h": 4
+    },
+    "gpt-6.3-astra": {
+      "input": 8,
+      "cached": 0.4,
+      "cacheWrite": 10,
+      "output": 40,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "cached": 0.1,
+      "cacheWrite": 2.5,
+      "output": 10,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6.1-sol": {
+      "input": 2,
+      "cached": 0.1,
+      "cacheWrite": 2.5,
+      "output": 10,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
+    },
+    "gemini-4-neon": {
+      "input": 3,
+      "cached": 0.15,
+      "cacheWrite": null,
+      "output": 15,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "validUntil": "2027-01-12"
+    },
+    "gemini-4-carbon": {
+      "input": 4,
+      "cached": 0.2,
+      "cacheWrite": null,
+      "output": 20,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "validUntil": "2027-01-12"
+    },
+    "gemini-4-hydrogen": {
+      "input": 1.5,
+      "cached": 0.075,
+      "cacheWrite": null,
+      "output": 7.5,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "validUntil": "2027-01-12"
+    },
+    "gemini-helium": {
+      "input": 1.5,
+      "cached": 0.075,
+      "cacheWrite": null,
+      "output": 7.5,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "validUntil": "2027-01-12"
+    },
+    "gpt-6.2-astra": {
+      "input": 8,
+      "cached": 0.4,
+      "cacheWrite": 10,
+      "output": 40,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6.1-terra": {
+      "input": 1,
+      "cached": 0.05,
+      "cacheWrite": 1.25,
+      "output": 5,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6-luna": {
+      "input": 0.1,
+      "cached": 0.01,
+      "cacheWrite": 0.125,
+      "output": 0.5,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6-sol": {
+      "input": 2,
+      "cached": 0.2,
+      "cacheWrite": 2.5,
+      "output": 10,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "gpt-6-astra": {
+      "input": 10,
+      "cached": 1,
+      "cacheWrite": 12.5,
+      "output": 50,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "claude-haiku-5-5": {
+      "input": 0.1,
+      "cached": 0.01,
+      "cacheWrite": 0.125,
+      "cacheWrite1h": 0.2,
+      "output": 0.5,
+      "above": 100000,
+      "long": {
+        "input": 0.5,
+        "cached": 0.05,
+        "cacheWrite": 0.625,
+        "cacheWrite1h": 1,
+        "output": 2.5
+      },
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    "claude-fable-5-2": {
+      "input": 8,
+      "cached": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16,
+      "output": 40,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    }
+  },
+  "openaiLongPrompt": {
+    "above": 272000,
+    "inputMultiplier": 2,
+    "outputMultiplier": 1.5
+  }
+}

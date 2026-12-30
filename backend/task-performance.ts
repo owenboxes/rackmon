@@ -1,5 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative } from 'node:path';
+import { priceUsage } from './run-records.js';
 
 type RecordData = Record<string, unknown>;
 type TaskEvent = { at: number; action: string; kind: unknown; critical: unknown; important: unknown };
@@ -109,7 +110,7 @@ const agentInput = () => ({ input: 0, tasks: 0 });
 function newPeriod() {
   return {
     approvedTasks: 0,
-    claude: { calls: 0, ...headerTokens() },
+    claude: { calls: 0, ...headerTokens(), costUnits: 0 as number | null, costIsMinimum: false },
     codex: agentInput(),
     agy: agentInput(),
     errorRows: 0,
@@ -149,11 +150,13 @@ function periodTotals(period: ReturnType<typeof newPeriod>) {
   const { approvedTasks, claude, codex, agy, errorRows, errorTasks } = period;
   const { input, cacheCreation, cacheRead, output } = claude;
   const total = input + cacheCreation + cacheRead + output;
-  const costUnits = Math.round((input * 100 + cacheCreation * 125 + cacheRead * 10 + output * 500) / 100);
+  // Legacy field name, now API-equivalent USD. An unpriced call makes the period unknown.
+  const costUnits = claude.calls ? claude.costUnits : null;
   return {
     approvedTasks,
     claude: { ...claude, total, costUnits },
-    perTask: { calls: ratio(claude.calls, approvedTasks), total: ratio(total, approvedTasks), costUnits: ratio(costUnits, approvedTasks) },
+    perTask: { calls: ratio(claude.calls, approvedTasks), total: ratio(total, approvedTasks),
+      costUnits: costUnits === null ? null : ratio(costUnits, approvedTasks, 10) },
     codex: { ...codex, perTask: codex.tasks ? codex.input / codex.tasks : null },
     agy: { ...agy, perTask: agy.tasks ? agy.input / agy.tasks : null },
     scriptErrors: { rows: errorRows, tasks: errorTasks.size },
@@ -194,18 +197,26 @@ function efficiencyRollup(start: number, split: Options['split'], sessionLimits:
       }
     },
     finish(rows: RecordData[], available: boolean) {
+      const models = new Map<string, string | null>();
       for (const row of rows) {
+        const sessionId = label(row.sessionId);
+        if (row.kind === 'launch' && sessionId) models.set(sessionId, label(row.modelArg) ?? null);
         if (row.kind !== 'call') continue;
         const { input, cacheCreation, cacheRead, output } = row;
-        const sessionId = label(row.sessionId);
         const at = timestamp(row.at);
         if (!sessionId || !Number.isFinite(at) || !(at >= start) ||
           !tokenCount(input) || !tokenCount(cacheCreation) || !tokenCount(cacheRead) || !tokenCount(output)) continue;
         const periods = periodsAt(at);
+        const { usd, quality } = priceUsage(label(row.model) ?? models.get(sessionId) ?? null,
+          { input, cached: cacheRead, cacheWrite: cacheCreation, output,
+            cacheWrite1h: tokenCount(row.cacheWrite1h) ? row.cacheWrite1h : cacheCreation === 0 ? 0 : null },
+          new Date(at).toISOString(), true);
         const context = input + cacheRead + cacheCreation;
         addSession(sessions, sessionId, at, context);
         addSession(periods[0].sessions, sessionId, at, context);
         for (const { claude } of periods) {
+          claude.costUnits = usd === null || claude.costUnits === null ? null : claude.costUnits + usd;
+          claude.costIsMinimum = claude.costUnits !== null && (claude.costIsMinimum || quality === 'partial');
           claude.calls++;
           claude.input += input;
           claude.cacheCreation += cacheCreation;
@@ -218,6 +229,7 @@ function efficiencyRollup(start: number, split: Options['split'], sessionLimits:
         const { approvedTasks, claude, perTask, codex, agy, scriptErrors } = periodTotals(period);
         return {
           approvedTasks, claudeCalls: claude.calls, claudeTotal: claude.total, costUnits: claude.costUnits,
+          costIsMinimum: claude.costIsMinimum,
           cacheReadShare: ratio(claude.cacheRead, claude.total, 3),
           perTask, codexPerTask: codex.perTask, agyPerTask: agy.perTask, scriptErrors,
           sessions: sessionStats(period.sessions, limits),
