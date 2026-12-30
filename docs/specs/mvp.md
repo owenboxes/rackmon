@@ -85,6 +85,22 @@ M7이 끝나면 화면 개발로 넘어간다.
 - 방향을 정하는 질문, 외부 전송, 복구할 수 없는 삭제, 권한·한도 변경은 사용자에게 묻는다. 훅 설치는 자기 팀에만 영향이 있으면 팀 코디네이터가, 아니면 최상위가 결정한다. 배포, 높은 위험, 담당 팀이 없는 파일, 새 규칙, 테스트 삭제는 최상위가 결정한다. `strict` 설정에서는 이것도 사용자에게 묻는다.
 - 답이 없거나 형식이 틀리면 거부로 처리한다.
 
+### 앱 API (M7)
+기존 API와 같은 출처·토큰 검사를 적용한다. 오류는 `{error}`로 답한다.
+
+| 요청 | 내용 |
+|---|---|
+| `POST /api/goals` `{tenant, text, check, limits?}` | 목표 시작. `202 {id, status}`. 기준 커밋은 프로그램이 정함 |
+| `GET /api/goals`, `GET /api/goals/:id` | `{id, status, text, question, summary, cost: {usd, tokens, partial}, tasks}` |
+| `POST /api/goals/:id/answer` `{text}` | 방향을 묻는 질문에 답함 |
+| `POST /api/goals/:id/stop`, `/resume` | 멈춤, 이어가기 |
+| `POST /api/goals/:id/tasks/:task/decision` `{decision, hash}` | 사용자에게 올라온 승인. `approve` 또는 `reject` |
+| `PUT /api/org` `{org, revision}` | 설정 변경. 앱에서 사용자가 하는 것만 허용 |
+
+- 목표 상태: `planning`, `running`, `waiting`, `needs-user`, `done`, `failed`, `stopped`
+- 과제: `{id, team, title, risk, status, after, startedAt, endedAt, agents: [{role, cli, model}], hash, approval: {status, level, by, reason}, audits: [{severity, reason, decision}]}`
+- 과제 상태: `pending`, `running`, `waiting`, `paused`, `checked`, `needs-user`, `applied`, `failed`, `blocked`, `stopped`
+
 ### 실행 중 감사 (M8)
 - **프로그램이 사실을 모은다.** 도구와 명령 종류별 횟수, 같은 명령의 반복, 바뀐 파일, 토큰 사용 속도, 결과 없이 지난 시간, 막힌 시도, 훅 설치 기록이다. 명령 전문과 파일 내용은 저장하거나 보내지 않는다.
 - **Antigravity가 평가한다.** 사실만 글로 받아 낭비, 불필요한 작업, 금지된 일로 나누고 근거를 단다. 사실에 없는 근거를 대면 무시한다.

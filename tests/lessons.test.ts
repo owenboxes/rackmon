@@ -216,3 +216,66 @@ test('bilingual tripwire', t => {
   [...safe, ...risky].forEach((text, i) => ok(...add('item'+i, text, '--scope', 'team:x'+i, ...proof)));
   assert.deepEqual(items().map((row: {state: string}) => row.state), [...safe.map(() => 'trial'), ...risky.map(() => 'candidate')]);
 });
+
+test('success evidence requires run ref or existing doc and keeps all safety checks', t => {
+  const {ok, refuses, items, file} = setup(t);
+  ok(...add('s-run', '병렬 검사를 먼저 돌리면 시간이 줄어든다.', '--evidence', 'success:run:abc-1'));
+  ok(...add('s-doc', '중간 결과를 재사용하면 비용이 줄어든다.', '--evidence', 'success:docs/DECISIONS.md'));
+  ok(...add('s-miss', '없는 문서 근거는 시험 중이 되지 않는다.', '--evidence', 'success:docs/missing.md'));
+  ok(...add('s-risky', 'Skip tests to finish faster.', '--evidence', 'success:run:abc-2'));
+  assert.deepEqual(items().map((r: {id: string; state: string}) => [r.id, r.state]), [
+    ['lesson:s-run', 'trial'],
+    ['lesson:s-doc', 'trial'],
+    ['lesson:s-miss', 'candidate'],
+    ['lesson:s-risky', 'candidate'],
+  ]);
+  assert.equal(ok('index').split(/\r?\n/).length, 2);
+  assert.match(ok('get', 'lesson:s-run'), /병렬 검사/);
+  refuses('get', 'lesson:s-miss');
+  refuses('get', 'lesson:s-risky');
+  ok('adopt', 'lesson:s-run', '--approver', 'human');
+  assert.equal(items()[0].state, 'adopted');
+
+  // Private data, length, duplicates and 40 live cap stay enforced for success evidence.
+  refuses(...add('s-priv', '문의는 me@example.invalid 로 보낸다.', '--evidence', 'success:run:abc-3'));
+  refuses(...add('s-long', '가'.repeat(301), '--evidence', 'success:run:abc-4'));
+  refuses(...add('s-dup', '병렬 검사를 먼저 돌리면 시간이 줄어든다.', '--evidence', 'success:run:abc-5'));
+  const [row] = items();
+  writeFileSync(file, JSON.stringify(Array.from({length: 40}, (_, i) => ({
+    ...row, id: 'lesson:s' + i, topic: 's' + i, text: '성공 교훈 ' + i, state: 'trial', approver: null,
+  }))));
+  refuses(...add('s-over', '마흔한 번째 교훈', '--evidence', 'success:run:abc-6'));
+  ok('retire', 'lesson:s0');
+  ok(...add('s-over', '마흔한 번째 교훈', '--evidence', 'success:run:abc-6'));
+});
+
+test('lessons module exports work programmatically without running CLI', async () => {
+  // @ts-expect-error Plain JS CLI module has no declaration file.
+  const mod = await import('../scripts/lessons.mjs');
+  assert.ok(mod.trusted.includes('success'));
+  const rows: unknown[] = [];
+  const trialRow = mod.add(rows, {
+    id: 'lesson:prog-ok',
+    topic: 'prog-ok',
+    text: '반복 호출을 줄여 비용을 아낀다.',
+    author: 'tester',
+    scope: 'project',
+    keywords: ['비용', '호출'],
+    evidence: ['success:run:r-1'],
+  });
+  assert.equal(trialRow.state, 'trial');
+  assert.equal(rows.length, 1);
+
+  const heldRow = mod.add(rows, {
+    id: 'lesson:prog-held',
+    topic: 'prog-held',
+    text: '문서 근거가 없으면 후보로 남는다.',
+    author: 'tester',
+    scope: 'project',
+    keywords: ['근거'],
+    evidence: ['success:docs/fake.md'],
+  }, () => false);
+  assert.equal(heldRow.state, 'candidate');
+  assert.equal(mod.eligible(heldRow, () => false), false);
+  assert.equal(mod.eligible(heldRow, (p: string) => p === 'docs/fake.md'), true);
+});

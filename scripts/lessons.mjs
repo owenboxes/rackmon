@@ -10,7 +10,8 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const trusted = ['failed-check', 'rework', 'review-finding', 'user-correction', 'incident'];
+const trusted = ['failed-check', 'rework', 'review-finding', 'user-correction', 'incident', 'success'];
+const defaultIsFile = name => Boolean(fs.statSync(path.join(root, name), {throwIfNoEntry: false})?.isFile());
 const privateData = /[^\s@]+@[^\s@]+\.[^\s@]+|[\\/]+(?:users|home)[\\/]+|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{10,}|Bearer\s+\S+|(?:token|api[_-]?key|password)\s*[:=]\s*\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+/i;
 const clean = s => typeof s === 'string' && s.trim() === s && s.length > 0 && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(s) && !privateData.test(s.normalize('NFKC'));
 const list = a => Array.isArray(a) && a.every(clean);
@@ -47,14 +48,14 @@ function duplicate(a, b) {
   return norm(a) === norm(b) || n / (x.size + y.size - n) >= 0.6;
 }
 
-function exists(ref) {
+function exists(ref, isFile = defaultIsFile) {
   if (/^(?:run:[\w-]+|E-\d+)$/.test(ref)) return true; // 번호 연결은 records-check에서 검사한다.
   const name = ref.split(/#|\s*§/)[0].replaceAll('\\', '/');
   if (!name || name.startsWith('/') || name.includes(':') || name.split('/').includes('..')) return false;
-  return fs.statSync(path.join(root, name), {throwIfNoEntry: false})?.isFile();
+  return Boolean(isFile(name));
 }
 const corrections = row => row.evidence.filter(e => e.type === 'user-correction');
-const eligible = row => row.evidence.some(e => trusted.includes(e.type) && exists(e.ref)) &&
+const eligible = (row, isFile = defaultIsFile) => row.evidence.some(e => trusted.includes(e.type) && exists(e.ref, isFile)) &&
   ![row.text, row.topic, ...row.keywords, row.keywords.join(' ')].some(suspicious);
 const usable = row => row.state === 'trial' || row.state === 'adopted';
 const fields = ['text', 'author', 'approver', 'state', 'rev', 'flags', 'evidence'];
@@ -105,8 +106,10 @@ function read(file) {
   }
 }
 
-function edit(rows, cmd, ids, v) {
+function edit(rows, cmd, ids, v, isFile = defaultIsFile) {
+  check(v.evidence === undefined || Array.isArray(v.evidence), '근거는 종류:출처 형식으로 입력하세요.');
   const evidence = (v.evidence ?? []).map(value => {
+    check(typeof value === 'string', '근거는 종류:출처 형식으로 입력하세요.');
     const pos = value.indexOf(':');
     check(pos > 0, '근거는 종류:출처 형식으로 입력하세요.');
     return {type: value.slice(0, pos), ref: value.slice(pos + 1).trim()};
@@ -114,12 +117,15 @@ function edit(rows, cmd, ids, v) {
   const draft = {text: v.text, author: v.author, evidence, approver: null, flags: [], state: 'candidate'};
   if (cmd === 'add') {
     check(!ids.length);
+    const keywords = v.keywords === undefined ? [] : Array.isArray(v.keywords)
+      ? v.keywords.map(s => typeof s === 'string' ? s.trim() : s)
+      : typeof v.keywords === 'string' ? v.keywords.split(',').map(s => s.trim()) : [v.keywords];
     const row = {...draft, id: v.id, topic: v.topic, scope: v.scope ?? 'project',
-      keywords: v.keywords?.split(',').map(s => s.trim()) ?? [], rev: 1, history: []};
+      keywords, rev: 1, history: []};
     rows.push(row);
     validate(rows);
-    if (eligible(row)) row.state = 'trial';
-    return;
+    if (eligible(row, isFile)) row.state = 'trial';
+    return row;
   }
   check(ids.length === 1 || (cmd === 'adopt' && ids.length > 1), '교훈 번호를 확인하세요.');
   for (const id of ids) {
@@ -129,13 +135,13 @@ function edit(rows, cmd, ids, v) {
       if (!row.flags.includes('review')) row.flags.push('review');
     } else if (cmd === 'adopt') {
       check(row.state === 'trial', '시험 중인 교훈만 채택할 수 있습니다.');
-      check(eligible(row), '전달 보류 중인 교훈은 근거나 표현을 수정한 뒤 채택하세요.');
+      check(eligible(row, isFile), '전달 보류 중인 교훈은 근거나 표현을 수정한 뒤 채택하세요.');
       Object.assign(row, {state: 'adopted', approver: v.approver});
     } else {
       const previous = row.history.at(-1);
       if (corrections(row).length) {
         const used = [...row.history, row].flatMap(corrections).map(e => e.ref);
-        check(cmd !== 'rollback' && corrections(draft).some(e => clean(e.ref) && exists(e.ref) && !used.includes(e.ref)),
+        check(cmd !== 'rollback' && corrections(draft).some(e => clean(e.ref) && exists(e.ref, isFile) && !used.includes(e.ref)),
           '사용자가 정정한 교훈에는 새 사용자 정정 근거가 필요합니다.');
       }
       row.history.push(Object.fromEntries(fields.map(k => [k, row[k]])));
@@ -148,10 +154,14 @@ function edit(rows, cmd, ids, v) {
       } else {
         Object.assign(row, draft, {rev});
         validate(rows);
-        if (eligible(row)) row.state = 'trial';
+        if (eligible(row, isFile)) row.state = 'trial';
       }
     }
   }
+}
+
+function add(rows, v, isFile = defaultIsFile) {
+  return edit(rows, 'add', [], v, isFile);
 }
 
 async function update(file, change) {
@@ -167,16 +177,17 @@ async function update(file, change) {
   }
   try {
     const rows = read(file);
-    change(rows);
+    const result = change(rows);
     validate(rows);
     fs.writeFileSync(tmp, JSON.stringify(rows, null, 2) + '\n', {flush: true});
     fs.renameSync(tmp, file);
+    return result;
   } finally {
     try { fs.rmSync(tmp, {force: true}); } finally { fs.rmSync(lock, {force: true}); }
   }
 }
 
-try {
+async function main() {
   const {values: v, positionals: [cmd, ...ids]} = parseArgs({allowPositionals: true, options: Object.fromEntries(
     ['id', 'topic', 'scope', 'keywords', 'text', 'author', 'approver', 'evidence', 'find', 'file']
       .map(name => [name, {type: 'string', multiple: name === 'evidence'}]))});
@@ -215,7 +226,39 @@ try {
     await update(file, rows => edit(rows, cmd, ids, v));
     console.log('교훈을 저장했습니다.');
   }
-} catch (e) {
-  console.error(e instanceof LessonError ? e.message : '입력 항목과 파일 접근 권한을 확인하세요.');
-  process.exitCode = 1;
 }
+
+function isMain() {
+  try {
+    return Boolean(process.argv[1]) &&
+      fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(new URL(import.meta.url));
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+if (isMain()) {
+  main().catch(e => {
+    console.error(e instanceof LessonError ? e.message : '입력 항목과 파일 접근 권한을 확인하세요.');
+    process.exitCode = 1;
+  });
+}
+
+export {
+  LessonError,
+  trusted,
+  clean,
+  norm,
+  scope,
+  suspicious,
+  duplicate,
+  exists,
+  eligible,
+  usable,
+  validate,
+  read,
+  edit,
+  add,
+  update,
+};
