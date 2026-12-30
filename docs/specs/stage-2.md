@@ -49,7 +49,7 @@ G-4는 사용자가 직접 로그인한 Claude와 Codex의 두 번째 계정으�
 | 항목 | 규칙 | 근거 |
 |---|---|---|
 | 크기 | CPU 4개, 메모리 3GB. 설정으로 바꿀 수 있음 | E-17 (가짜 모델, 가벼운 작업으로 1회) |
-| 시작 조건 | `여유 메모리 − 6GB`가 `한도 + 0.7GB`보다 크고, 팀 수가 `teamsRunning`보다 적을 것 | E-17 |
+| 시작 조건 | `여유 메모리 − 6GB`가 `한도 + 0.7GB` 이상이고, 팀 수가 `teamsRunning`보다 적을 것 | E-17 |
 | 계산 범위 | **PC 전체에서 한 번에 하나씩** 확인하고 예약. 테넌트가 여러 개여도 합산 | `teamsRunning`은 테넌트별 값이라 그것만으로는 PC를 지키지 못함 |
 | 기다리는 팀 | 거부하지 않고 대기열에 넣고 이유를 표시 | |
 | 작업 위치 | 샌드박스 내부 디스크. Windows 폴더를 연결하지 않음 | E-10 |
@@ -155,7 +155,7 @@ CLI의 내장 하위 에이전트 대신 **프로그램이 하위 에이전트�
 | 과제 | `owns` | 먼저 끝나야 할 것 |
 |---|---|---|
 | 2-0 선행 시험 G-1~G-6 | 저장소 밖 시험 폴더 | 없음 |
-| 2-1 비용 계산과 기록을 공용 모듈로 옮기기 | `shared/run-usage.mjs`, `shared/run-usage.d.mts`, `backend/run-records.ts`, `tests/run-records.test.ts` | 없음 |
+| 2-1 비용 계산과 기록을 공용 모듈로 옮기기 | `shared/run-usage.mjs`, `shared/run-usage.d.mts`, `backend/run-records.ts`, `tests/run-records.test.ts`, `tests/run-usage.test.ts` | 없음 |
 | 2-2 사용량 읽기 오류 수정 | `backend/usage-limits.ts`, `backend/usage-snapshot.ts`, 관련 시험 | 없음 |
 | 2-3 샌드박스 관리와 PC 전체 예약 | `backend/sandbox.ts`, `backend/admission.ts`, 관련 시험 | 없음 |
 | 2-4 코드 넣기, 변경분 검사, 새 샌드박스에서 검사 | `backend/sandbox-files.ts`, 관련 시험 | 2-3 |
