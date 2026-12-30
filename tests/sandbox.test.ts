@@ -6,6 +6,7 @@ import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Sandbox, sandboxName, type Launch} from '../backend/sandbox.js';
+import {Admission} from '../backend/admission.js';
 
 function setup(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'aw-sbx-'));
@@ -43,7 +44,7 @@ function setup(t: test.TestContext) {
       if (args.includes('sudo')) code = state.failure === 'sudo' ? 0 : 127;
       if (args.includes('/usr/bin/pgrep')) code = state.failure === 'docker' ? 0 : 1;
       if (args[0] === 'policy' && ['allow', 'deny'].includes(args[1])) {
-        assert.deepEqual(args.slice(2, 5), ['network', '--sandbox', name]);
+        assert.deepEqual(args.slice(2, 5), ['network', '--sandbox', calls.find(a => a[0] === 'create')![2]]);
         if (state.failure !== 'network') rules.set(args.at(-1)!, args[1]);
       }
       if (args.includes('ls') && args[0] === 'policy') {
@@ -147,7 +148,7 @@ test('only recorded names can be stopped or removed after completion', async t =
   await box.create(name);
   const create = calls.find(a => a[0] === 'create')!;
   assert.deepEqual(create.slice(0, 7), ['create', '--name', name, '--cpus', '4', '--memory', '3g']);
-  assert.equal(create.at(-1), 'claude');
+  assert.equal(create.at(-1), 'shell');
   assert.ok(!create.some(arg => /[\\/]/.test(arg)));
   assert.deepEqual(await box.list(), [name, other, 'foreign']);
   const reopened = new Sandbox(dir, 'fake', launch);
@@ -182,4 +183,26 @@ test('each restart verifies policy, connects streams and can clear idle cache', 
   assert.deepEqual(calls.at(-1)?.slice(-2), ['echo-test', 'one argument']);
   child.stdin.end('ok');
   assert.equal(String((await once(child.stdout, 'data'))[0]), 'ok');
+});
+
+test('download policy exists only inside a fresh shell preparation and errors clean up', async t => {
+  const {box, calls, state, dir} = setup(t);
+  let freeBytes = 0;
+  const admission = new Admission(dir, name => box.status(name), () => ({cpus: 4, freeBytes}));
+  const build = async () => { throw new Error('fixture'); };
+  await assert.rejects(box.prepare('shell', build, admission), /메모리 부족/);
+  assert.equal(calls.length, 0);
+  freeBytes = 11 * 2 ** 30;
+  await assert.rejects(box.prepare('shell', build, admission), /fixture/);
+  assert.equal(state.status, 'absent');
+  assert.deepEqual(calls.filter(a => a[1] === 'allow').map(a => a.at(-1)), ['nodejs.org:443', 'registry.npmjs.org:443']);
+  assert.ok(calls.some(a => a[1] === 'deny' && a.at(-1) === 'api.anthropic.com:443'));
+});
+
+test('only Codex teams use the Codex image with the same restricted policy', async t => {
+  const {box, name, calls} = setup(t);
+  await box.create(name, {}, 'codex');
+  await box.start(name);
+  assert.equal(calls.find(a => a[0] === 'create')!.at(-1), 'codex');
+  assert.ok(!calls.some(a => a[1] === 'allow' && /nodejs|npmjs/.test(a.at(-1)!)));
 });

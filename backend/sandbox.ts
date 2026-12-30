@@ -1,9 +1,10 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import type {Readable, Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
+import {Admission} from './admission.js';
 
 export type Size = {cpus: number; memoryGB: number};
 export type SandboxStatus = 'running' | 'stopped' | 'absent';
@@ -128,7 +129,32 @@ export class Sandbox {
     unlinkSync(pending);
   }
 
-  async create(name = sandboxName(), size: Partial<Size> = {}) {
+  async create(name = sandboxName(), size: Partial<Size> = {}, team?: 'claude' | 'codex') {
+    return this.createImage(name, size, team === 'codex' ? 'codex' : 'shell');
+  }
+
+  async prepare<T>(image: 'shell' | 'claude' | 'codex', build: (name: string) => Promise<T>,
+    admission = new Admission(dirname(this.dir), name => this.status(name))) {
+    const reservation = await admission.reserve({tenant: 'linux-tools', teamsRunning: null});
+    if (!reservation.ok) throw new Error('Linux 도구 준비 대기 중입니다. ' + reservation.reason);
+    const {name} = reservation;
+    try {
+      await this.createImage(name, {}, image);
+    } catch (error) {
+      await admission.release(name);
+      throw error;
+    }
+    try {
+      await this.protect(name, image === 'shell' ? ['nodejs.org:443', 'registry.npmjs.org:443'] : []);
+      await admission.markRunning(name);
+      return await build(name);
+    } finally {
+      await this.remove(name, true);
+      await admission.release(name);
+    }
+  }
+
+  private async createImage(name: string, size: Partial<Size>, image: string) {
     const path = this.record(name);
     const {cpus, memoryGB} = sandboxSize(size);
     const pending = path + '.creating';
@@ -146,7 +172,7 @@ export class Sandbox {
     }
     try {
       await this.run(['create', '--name', name, '--cpus', String(cpus), '--memory', memoryGB + 'g',
-        '--deny-network', blocked, 'claude']);
+        '--deny-network', blocked, image]);
       renameSync(pending, path);
     } catch (error) {
       await this.recoverCreate(name);
@@ -155,7 +181,7 @@ export class Sandbox {
     return name;
   }
 
-  private async network(name: string) {
+  private async network(name: string, allowed: string[]) {
     const read = async () => policy(await this.run(['policy', 'ls', name, '--wide', '--type', 'network']));
     const before = await read();
     const extra = [...new Set([...before.allow, blocked])].filter(host => !allowed.includes(host) && !before.deny.has(host));
@@ -170,6 +196,10 @@ export class Sandbox {
   }
 
   async start(name: string) {
+    return this.protect(name, allowed);
+  }
+
+  private async protect(name: string, hosts: string[]) {
     this.owned(name);
     this.ready.delete(name);
     const root = ['exec', '-u', 'root', name];
@@ -189,7 +219,7 @@ export class Sandbox {
           await delay(500);
         }
       }
-      await this.network(name);
+      await this.network(name, hosts);
       // exec가 정지된 VM을 자동 부팅해도 이전 부팅의 실행 경로는 사용할 수 없다.
       const entry = '/run/aw-' + randomUUID();
       await this.run([...root, '/usr/bin/ln', '-s', '/usr/bin/env', entry]);
