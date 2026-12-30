@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync, rmSync, writeFileSync, readFileSync, unlinkSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {SandboxTools} from '../backend/sandbox-tools.js';
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, missing?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'aw-tools-'));
   t.after(() => rmSync(dir, {force: true, recursive: true}));
   writeFileSync(join(dir, 'package.json'), '{}');
@@ -26,7 +26,7 @@ function fixture(t: test.TestContext) {
       if (name === 'work') installs.push(Buffer.concat(chunks));
       stdout.end(name === 'work' ? '' : args[0] === 'cat' ? data : hash + '  binary\r\n1.2.3\r\n');
       stderr.end();
-      setImmediate(() => child.emit('close', fail ? 1 : 0));
+      setImmediate(() => child.emit('close', fail || (missing && args.some(a => a.includes(missing))) ? 1 : 0));
     });
     return child;
   }
@@ -47,12 +47,33 @@ test('only fresh images supply binaries, same lock reuses validated cache', asyn
   await tools.prepare(dir);
   assert.deepEqual(images, ['shell', 'claude', 'codex']);
   assert.deepEqual(await tools.check(), data);
-  assert.deepEqual(await tools.install('work'), {claude: hash, codex: hash, 'codex-exec-server': hash});
-  assert.deepEqual(installs, [data, data, data]);
+  assert.deepEqual(await tools.install('work'), {
+    claude: hash, codex: hash, 'codex-exec-server': hash, 'codex-code-mode-host': hash,
+  });
+  assert.deepEqual(installs, [data, data, data, data]);
   writeFileSync(join(dir, 'package-lock.json'), '{"version":1}');
   await tools.prepare(dir);
   assert.equal(images.length, 6);
 });
+
+test('a changed executable list leaves the old lock-based cache untouched', async t => {
+  const {dir, tools, images} = fixture(t);
+  const lock = createHash('sha256').update(readFileSync(join(dir, 'package-lock.json'))).digest('hex');
+  const old = join(dir, '22.16.0-' + lock);
+  mkdirSync(old);
+  writeFileSync(join(old, 'manifest.json'), '{}');
+  assert.notEqual(await tools.prepare(dir), old);
+  assert.equal(readFileSync(join(old, 'manifest.json'), 'utf8'), '{}');
+  assert.deepEqual(images, ['shell', 'claude', 'codex']);
+});
+
+for (const helper of ['codex-exec-server', 'codex-code-mode-host']) {
+  test('preparation refuses a missing ' + helper, async t => {
+    const {dir, tools} = fixture(t, helper);
+    await assert.rejects(tools.prepare(dir));
+    await assert.rejects(tools.check());
+  });
+}
 
 test('interruption and concurrent publishers never expose partial tools', async t => {
   const {dir, tools, data, stop} = fixture(t);
@@ -67,7 +88,7 @@ test('interruption and concurrent publishers never expose partial tools', async 
 test('changed archive and CLI fail closed before use', async t => {
   const {dir, tools, installs} = fixture(t);
   const cache = await tools.prepare(dir);
-  for (const file of ['tools.tar.gz', 'claude', 'codex', 'codex-exec-server']) {
+  for (const file of ['tools.tar.gz', 'claude', 'codex', 'codex-exec-server', 'codex-code-mode-host']) {
     const path = join(cache, file);
     const original = readFileSync(path);
     writeFileSync(path, 'tampered');

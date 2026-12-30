@@ -8,9 +8,10 @@ import type {Sandbox, Launch} from './sandbox.js';
 const node = '22.16.0';
 // https://nodejs.org/dist/v22.16.0/SHASUMS256.txt (linux-x64.tar.gz)
 const checksum = 'fb870226119d47378fa9c92c4535389c72dae14fcc7b47e6fdcc82c43de5a547';
-const cli = ['claude', 'codex', 'codex-exec-server'] as const;
+export const codexHelpers = ['codex-exec-server', 'codex-code-mode-host'] as const;
+export const cliFiles = ['claude', 'codex', ...codexHelpers] as const;
 const archive = 'tools.tar.gz';
-const files = [archive, ...cli] as const;
+const files = [archive, ...cliFiles] as const;
 type File = typeof files[number];
 type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'>;
 
@@ -110,7 +111,8 @@ export class SandboxTools {
     const lock = await readFile(join(repo, 'package-lock.json'), 'utf8');
     const pkg = await readFile(join(repo, 'package.json'), 'utf8');
     const lockHash = createHash('sha256').update(lock).digest('hex');
-    const dir = join(this.cache, node + '-' + lockHash);
+    const inventory = createHash('sha256').update(JSON.stringify(cliFiles)).digest('hex').slice(0, 16);
+    const dir = join(this.cache, node + '-' + lockHash + '-' + inventory);
     const manifest = join(dir, 'manifest.json');
     await mkdir(this.cache, {recursive: true});
     try {
@@ -123,13 +125,15 @@ export class SandboxTools {
         const versions: Record<string, string> = {node};
         for (const image of ['shell', 'claude', 'codex'] as const) {
           await this.box.prepare(image, async name => {
-            const outputs: readonly File[] = image === 'shell' ? [archive] : image === 'claude' ? [image] : cli.slice(1);
+            const outputs: readonly File[] = image === 'shell' ? [archive] : image === 'claude' ? [image] : cliFiles.slice(1);
             for (const file of outputs) {
               const isNode = file === archive;
               const path = isNode ? '/tmp/tools.tar.gz' : '/tmp/' + file;
               const script = isNode ? build : `set -eu
 binary=$(readlink -f "$(command -v ${image})")
-ln -s "${file === 'codex-exec-server' ? '$(dirname "$binary")/codex-exec-server' : '$binary'}" ${path}
+source="${file === image ? '$binary' : '$(dirname "$binary")/' + file}"
+test -f "$source" && test -x "$source" || exit 1
+ln -s "$source" ${path}
 sha256sum ${path}
 echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
               const info = await run(this.box.exec(name, ['sh', '-c', script]), isNode ? JSON.stringify([pkg, lock]) : '');
@@ -177,11 +181,11 @@ echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
 
   async install(name: string) {
     const {dir, hashes} = this.ready();
-    for (const file of cli) verify(await digest(join(dir, file)), hashes[file]);
-    for (const file of cli) {
+    for (const file of cliFiles) verify(await digest(join(dir, file)), hashes[file]);
+    for (const file of cliFiles) {
       await run(this.box.execRoot(name, ['/bin/sh', '-c', install, 'install', file, hashes[file]]),
         createReadStream(join(dir, file)));
     }
-    return {claude: hashes.claude, codex: hashes.codex, 'codex-exec-server': hashes['codex-exec-server']};
+    return Object.fromEntries(cliFiles.map(file => [file, hashes[file]])) as Record<typeof cliFiles[number], string>;
   }
 }

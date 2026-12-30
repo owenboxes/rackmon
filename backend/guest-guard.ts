@@ -1,10 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import type {Sandbox} from './sandbox.js';
+import {cliFiles, codexHelpers} from './sandbox-tools.js';
 
 type Box = Pick<Sandbox, 'execRoot' | 'stop'>;
 type Alert = (reason: string) => void;
 type Cli = 'claude' | 'codex';
-export type CliHashes = Partial<Record<Cli | 'codex-exec-server', string>>;
+export type CliHashes = Partial<Record<typeof cliFiles[number], string>>;
 const python = ['/usr/bin/python3', '-ISu', '-c'];
 
 // /run의 잠금을 잡은 채 실행 세대를 확인하고 cgroup에 들어간다.
@@ -129,17 +130,16 @@ def digest(path, st):
             cache[key] = hashlib.file_digest(src, 'sha256').hexdigest()
     return cache[key]
 
-for cli, expected in zip(('claude', 'codex', 'codex-exec-server'), sys.argv[2:], strict=True):
+for cli, expected in zip(${JSON.stringify(cliFiles)}, sys.argv[2:], strict=True):
     dest = bins/cli
     if expected == '-':
-        if cli == 'codex-exec-server' and 'codex' in known.values() and dest.exists():
-            raise ValueError()
         continue
     secure(dest)
     st = dest.stat()
     if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o001 or digest(dest, st) != expected:
         raise ValueError()
-    if cli != 'codex-exec-server':
+    # 보조 파일도 검증하지만 CLI로 등록하지 않는다. 이름과 무관하게 실제 CLI 해시를 감시한다.
+    if cli in ('claude', 'codex'):
         known[expected] = cli
         sizes.add(st.st_size)
 if not known:
@@ -273,13 +273,16 @@ export function recoverAgents(box: Box, name: string) {
 }
 
 export async function openGuard(box: Box, name: string, hashes: CliHashes, alert: Alert) {
-  const files = ['claude', 'codex', 'codex-exec-server'] as const;
-  if (!hashes || (!hashes.claude && !hashes.codex) || (hashes['codex-exec-server'] && !hashes.codex) ||
-      Object.entries(hashes).some(([key, value]) => !files.some(file => file === key) ||
+  if (!hashes || (!hashes.claude && !hashes.codex) ||
+      codexHelpers.some(file => Boolean(hashes[file]) !== Boolean(hashes.codex)) ||
+      Object.entries(hashes).some(([key, value]) => !cliFiles.some(file => file === key) ||
         typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value))) {
     throw new Error('실행 파일의 SHA-256 해시를 확인하세요.');
   }
-  return connect(box, name, randomUUID(), alert, files.map(file => hashes[file]?.toLowerCase() ?? '-'));
+  const values = cliFiles.map(file => hashes[file]?.toLowerCase() ?? '-');
+  const supplied = values.filter(value => value !== '-');
+  if (new Set(supplied).size !== supplied.length) throw new Error('실행 파일 해시가 중복됩니다.');
+  return connect(box, name, randomUUID(), alert, values);
 }
 
 function connect(box: Box, name: string, generation: string, alert: Alert, hashes: string[] = []) {

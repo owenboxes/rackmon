@@ -6,7 +6,10 @@ import {openGuard, recoverAgents} from '../backend/guest-guard.js';
 
 const claude = 'a'.repeat(64);
 const codex = 'b'.repeat(64);
-function fake(hashes: Parameters<typeof openGuard>[2] = {claude, codex}) {
+const server = 'c'.repeat(64);
+const host = 'd'.repeat(64);
+const suite = {codex, 'codex-exec-server': server, 'codex-code-mode-host': host};
+function fake(hashes: Parameters<typeof openGuard>[2] = {claude, ...suite}) {
   const calls: string[][] = [];
   const lines: string[] = [];
   const alerts: string[] = [];
@@ -36,6 +39,7 @@ test('readiness, separate streams, memory, one stop and team barrier', async () 
   assert.equal(f.calls.length, 1);
   f.send('ready claude codex');
   const guard = await opening;
+  assert.throws(() => guard.start('a', 'codex-code-mode-host' as 'codex', []));
   assert.throws(() => guard.start('../a', 'claude', []));
   const a = guard.start('a', 'claude', []);
   const b = guard.start('b', 'codex', []);
@@ -147,7 +151,7 @@ test('fallback failure is visible to the caller and the alert handler', async ()
 
 test('a silent monitor stops the sandbox even without a pending request', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
-  const f = fake({codex});
+  const f = fake(suite);
   const opening = f.open();
   f.send('ready codex');
   const guard = await opening;
@@ -207,10 +211,21 @@ test('hashes must name supported tools and readiness must match the requested CL
     await assert.rejects(async () => f.open(), /해시/);
     assert.equal(f.calls.length, 0);
   }
-  const f = fake({codex, 'codex-exec-server': 'c'.repeat(64)});
+  const f = fake(suite);
   const opening = f.open();
-  assert.deepEqual(f.calls[0].slice(-3), ['-', codex, 'c'.repeat(64)]);
+  assert.deepEqual(f.calls[0].slice(-4), ['-', codex, server, host]);
   f.send('ready claude codex');
   await assert.rejects(opening);
   assert.equal(f.stops(), 1);
+});
+
+test('Codex needs both distinct helpers and neither can be supplied alone', async () => {
+  for (const hashes of [{codex}, {codex, 'codex-exec-server': server}, {codex, 'codex-code-mode-host': host},
+    {claude, 'codex-code-mode-host': host}, {...suite, 'codex-code-mode-host': codex.toUpperCase()}]) {
+    const f = fake(hashes);
+    const opening = f.open();
+    if (f.calls.length) f.helper.emit('close', 1);
+    await assert.rejects(opening, /해시/);
+    assert.equal(f.calls.length, 0);
+  }
 });
