@@ -119,7 +119,7 @@ async function fixture(t:TestContext, dynamic=false, codexDesks=false){
       'X-Agent-World-Event-Terminal':terminalId,'X-Agent-World-Event-Nonce':nonce,
       'X-Agent-World-Event-At':String(at),'X-Agent-World-Event-Proof':proof},'POST',JSON.stringify(event));
   };
-  return {root,supervisorDir,runtime,runtimeSnapshot,snapshot,server,send,get,auth,codex,launch,notify,actualSnapshot,
+  return {root,supervisorDir,runtime,runtimeSnapshot,snapshot,server,send,get,auth,codex,launch,notify,
     disableNotify:()=>write(join(roots.codex,'config.toml'),'notify = ["existing"]\n')};
 }
 
@@ -260,17 +260,22 @@ test('Codex desk history selects only threads observed by its current notify-ena
 });
 
 test('Codex desk history discards a page when the default thread or current PTY changes during the read',async t=>{
-  const {get,launch,notify,runtime,runtimeSnapshot,actualSnapshot}=await fixture(t,false,true);
+  const {get,launch,notify,runtime}=await fixture(t,false,true);
   const {terminal,secret,exit}=await launch(3);
   assert.ok(secret);
   assert.equal((await notify(terminal.id,thread,secret)).status,200);
+  const actualThreads=runtime.deskCodexThreads.bind(runtime);
+  const threads=t.mock.method(runtime,'deskCodexThreads');
   const assertChanged=async(change:()=>void)=>{
-    let first=true;
-    runtimeSnapshot.mock.mockImplementation(()=>{
-      const snapshot=actualSnapshot();
-      if(first){first=false;queueMicrotask(change);}
-      return snapshot;
+    threads.mock.mockImplementationOnce(deskId=>{
+      const selected=actualThreads(deskId);
+      assert.equal(selected.at(-1),thread);
+      queueMicrotask(change);
+      return selected;
     });
+    // Supervisor refreshes can take an unrelated snapshot before the request arrives.
+    runtime.snapshot();
+    await new Promise<void>(resolve=>setImmediate(resolve));
     const response=await get(desk(3));
     assert.equal(response.status,200);
     assert.equal(response.body.status,'changed');
