@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { WorldStore } from './store.js';
 import { RuntimeManager, type RuntimeOptions } from './runtime.js';
 import { createWorldServer, type Options } from './server.js';
+import { createTeamApi } from './team-api.js';
 import { limitedErrorLog } from './crash-log.js';
 export interface StartOptions {
   port:number;store?:WorldStore;staticRoot?:string;supervisorDir?:string;layoutFile?:string;layoutStore?:'app-data'|'project';
@@ -17,12 +18,13 @@ export async function startWorld(options:StartOptions){
   const errorLog=options.errorLog?limitedErrorLog(options.errorLog):undefined;
   const runtime=new RuntimeManager({providers:options.providers,layoutFile:options.layoutFile,layoutStore:options.layoutStore,hookScript:options.hookScript,agySettingsFile:options.agySettingsFile,onboarding:options.onboarding,errorLog});
   await runtime.initialize();
-  const server=createWorldServer({store,runtime,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
+  const teams=options.projectRoot?createTeamApi({repo:resolve(options.projectRoot)}):undefined;
+  const server=createWorldServer({store,runtime,teams,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
   await server.supervisorReady();
-  let stopped=false;
+  let closing:Promise<void>|undefined;
   try{await new Promise<void>((accept,reject)=>{server.once('error',reject);server.listen(options.port,'127.0.0.1',()=>{server.removeListener('error',reject);accept();});});}
   catch(error){runtime.close();throw error;}
   const address=server.address() as {port:number};const url=`http://127.0.0.1:${address.port}`;
   try{await server.userApproval.writeEndpoint(address.port);}catch(error){runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));throw error;}
-  return{store,runtime,server,url,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),async close(){if(stopped)return;stopped=true;server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}};
+  return{store,runtime,server,url,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=teams?.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;}})();}};
 }
