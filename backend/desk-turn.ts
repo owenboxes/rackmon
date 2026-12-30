@@ -6,6 +6,8 @@ import type {ChatItem,ChatSnapshot} from '../shared/workplace.js';
 import type {ChatSpawn} from './header-chat.js';
 import {isSessionRecordId} from './pty-token-records.js';
 import {redactTerminal} from './runtime.js';
+import {resolve,toArgs,validateModelId,type ModelPolicy,type ResolvedSettings} from '../shared/model-settings.mjs';
+import type {LaunchSettings} from '../shared/workplace.js';
 
 type ChatProcess=ReturnType<ChatSpawn>;
 const messageLimit=32768,itemLimit=4096,lineLimit=1024*1024;
@@ -15,7 +17,57 @@ const changedIdText='대화 ID가 달라져 이어갈 수 없어요. 대화를 �
 const missingIdText='현재 대화 ID를 확인할 수 없어 이어갈 수 없어요.';
 type TurnOptions={file:string;cwd:string;env:Record<string,string>;spawn?:ChatSpawn;modelArgs?:string[];sessionId?:string};
 
+class DeskModel {
+  private pending?:ResolvedSettings;
+  launch?:LaunchSettings;
+  private priorLaunch?:LaunchSettings;
+  private rejected?:string;
+  private context=0;
+  private windows=new Map<string,number>();
+  constructor(private agent:'codex'|'antigravity',private options:TurnOptions){}
+  observe(usage:any,actual:unknown){
+    const model=this.options.modelArgs?.[1],size=usage?.model_context_window??usage?.contextWindow;
+    if(this.launch&&typeof actual==='string'&&validateModelId(this.agent,actual).ok)this.launch.observedModel=actual;
+    if(model&&Number.isSafeInteger(size)&&size>0)this.windows.set(model,size);
+    if(Number.isSafeInteger(usage?.input_tokens)&&usage.input_tokens>=0)this.context=usage.input_tokens+
+      (Number.isSafeInteger(usage.output_tokens)&&usage.output_tokens>0?usage.output_tokens:0);
+  }
+  update(policy:ModelPolicy,busy:boolean){
+    const next=resolve({agent:this.agent,policy});
+    if(!next.modelArg||this.rejected===next.modelArg)return;
+    this.rejected=undefined;
+    if(next.modelArg===this.options.modelArgs?.[1]){this.pending=undefined;return;}
+    if(next.modelArg===this.pending?.modelArg)return;
+    this.pending=next;
+    if(busy)return '모델 변경 대기 중이에요. 응답이 끝난 뒤 적용해요.';
+  }
+  begin(note:(message:string)=>void){
+    const next=this.pending;if(!next)return;
+    this.pending=undefined;
+    if((this.windows.get(next.model)??Infinity)<this.context){
+      note('새 모델의 문맥 크기를 넘어요. 이전 모델을 유지했어요. 요약 후 계속할지 결정해 주세요.');return;
+    }
+    const previous=this.options.modelArgs??[];
+    const {modelArg,effortArg,source,fallbackReason}=next;
+    this.priorLaunch=this.launch;
+    this.launch={modelArg,effortArg,source,fallbackReason,at:new Date().toISOString()};
+    this.options.modelArgs=toArgs(this.agent,next);
+    return previous;
+  }
+  restore(previous:string[]){
+    this.rejected=this.options.modelArgs?.[1];
+    this.options.modelArgs=previous;
+    this.launch=this.priorLaunch;
+  }
+}
+
 export class CodexDeskTurn {
+  private model:DeskModel;
+  get launchSettings(){return this.model.launch;}
+  updatePolicy(policy:ModelPolicy){
+    const notice=this.model.update(policy,!!this.child||this.state==='busy');
+    if(notice)this.note(notice);
+  }
   readonly events=new EventEmitter();
   private items:ChatItem[]=[];
   private state:ChatSnapshot['state']='idle';
@@ -32,6 +84,7 @@ export class CodexDeskTurn {
   private resumeTimer?:ReturnType<typeof setTimeout>;
 
   constructor(private options:TurnOptions){
+    this.model=new DeskModel('codex',options);
     if(options.sessionId!==undefined){if(!isSessionRecordId(options.sessionId))throw Error('올바른 대화 ID가 필요해요.');this.threadId=options.sessionId.toLowerCase();this.resumed=true;this.resumePending=true;}
   }
 
@@ -73,7 +126,14 @@ export class CodexDeskTurn {
     if(this.exitedState)return;
     this.add({role:'user',text});
     if(this.exitedState)return;
+    const previous=this.model.begin(message=>this.note(message));
+    this.run(text,this.threadId?previous:undefined);
+  }
 
+  private run(text:string,previous?:string[],retry=false){
+    if(this.exitedState)return;
+    if(previous||retry)this.resumePending=true;
+    let rejected=false,started=false,acted=false;
     const {file,cwd,env}=this.options;
     const threadId=this.threadId;
     const modelArgs=this.options.modelArgs??[];
@@ -110,6 +170,7 @@ export class CodexDeskTurn {
     };
     let completed=false;
     const handle=(event:any)=>{
+      if(event?.type==='item.started'||event?.type==='item.completed')acted=true;
       switch(event?.type){
         case 'thread.started':
           if(typeof event.thread_id!=='string'||!isSessionRecordId(event.thread_id)||
@@ -119,18 +180,22 @@ export class CodexDeskTurn {
             return;
           }
           this.threadId=event.thread_id.toLowerCase();
+          started=true;
           if(!this.idNotified){this.idNotified=true;this.events.emit('session-id',this.threadId);}
           break;
         case 'item.completed':
           this.addCompletedItem(event.item);
           break;
         case 'turn.completed':
+          this.model.observe(event.usage,event.model);
           if(pendingError)return;
           completed=true;
           // Keep the child owned until its streams close and its exit code is known.
           this.change(this.resumeTimer?'busy':'idle');
           break;
         case 'turn.failed':
+          rejected=true;
+          fail('Codex 응답에 실패했어요.');break;
         case 'error':
           fail('Codex 응답에 실패했어요.');
           break;
@@ -159,6 +224,17 @@ export class CodexDeskTurn {
       if(!active()){stderr='';return;}
       read(decoder.end()+'\n');
       if(!active())return;
+      if((previous||retry)&&(!started||code!==0||!completed||pendingError)){
+        this.child=undefined;this.clearResumeTimer();stderr='';
+        // Only replay an explicit rejection, never an uncertain write or tool execution.
+        if(previous&&rejected&&!acted&&!completed){
+          this.model.restore(previous);
+          this.note('모델 변경에 실패해 이전 모델로 같은 대화를 다시 시도해요.');
+          this.run(text,undefined,true);return;
+        }
+        this.blockedReason='같은 대화를 이어갈 수 없어 멈췄어요. 이전 모델과 세션을 확인해 주세요.';
+        this.resumePending=false;this.failure='RESUME_FAILED';this.fail(this.blockedReason);return;
+      }
       if(code!==0||!completed||pendingError){
         if(this.resumePending)this.failure=code===1&&stderr.includes('no rollout found for thread id')?'SESSION_NOT_FOUND':'RESUME_FAILED';
         fail('Codex 프로세스가 응답을 마치지 못했어요.',false,true);
@@ -224,6 +300,12 @@ export class CodexDeskTurn {
 }
 
 export class AgyDeskTurn {
+  private model:DeskModel;
+  get launchSettings(){return this.model.launch;}
+  updatePolicy(policy:ModelPolicy){
+    const notice=this.model.update(policy,!!this.child||this.state==='busy');
+    if(notice)this.note(notice);
+  }
   readonly events=new EventEmitter();
   private items:ChatItem[]=[];
   private state:ChatSnapshot['state']='idle';
@@ -240,6 +322,7 @@ export class AgyDeskTurn {
   private resumeTimer?:ReturnType<typeof setTimeout>;
 
   constructor(private options:TurnOptions){
+    this.model=new DeskModel('antigravity',options);
     if(options.sessionId!==undefined){if(!isSessionRecordId(options.sessionId))throw Error('올바른 대화 ID가 필요해요.');this.conversationId=options.sessionId.toLowerCase();this.resumed=true;this.resumePending=true;}
   }
 
@@ -281,7 +364,14 @@ export class AgyDeskTurn {
     if(this.exitedState)return;
     this.add({role:'user',text});
     if(this.exitedState)return;
+    const previous=this.model.begin(message=>this.note(message));
+    this.run(text,this.conversationId?previous:undefined);
+  }
 
+  private run(text:string,previous?:string[],retry=false){
+    if(this.exitedState)return;
+    if(previous||retry)this.resumePending=true;
+    let rejected=false,started=false,acted=false;
     const {file,cwd,env}=this.options,conversationId=this.conversationId;
     const args=['--input-format','stream-json','--output-format','stream-json','--print-timeout','600s',
       ...(this.options.modelArgs??[]),...(conversationId?['--conversation',conversationId]:[]),'-p='];
@@ -317,6 +407,7 @@ export class AgyDeskTurn {
     };
     let assistant:{role:'assistant';text:string}|undefined;
     const handle=(event:any)=>{
+      if(event?.event==='step_update')acted=true;
       if(event?.event==='init'||event?.event==='result'){
         const id=event.event==='init'?event.conversation_id:event.result?.conversation_id;
         if(typeof id==='string'&&isSessionRecordId(id)){
@@ -326,6 +417,7 @@ export class AgyDeskTurn {
           }
           if(event.event==='init'||event.result?.status==='SUCCESS'){
             this.conversationId=id.toLowerCase();
+            started=true;
             if(!this.idNotified){this.idNotified=true;this.events.emit('session-id',this.conversationId);}
             if(!active())return;
           }
@@ -340,11 +432,13 @@ export class AgyDeskTurn {
         this.publish(assistant);
       }else if(event?.event==='result'){
         if(event.result?.status==='SUCCESS'){
+          this.model.observe(event.result.usage,event.result.model);
           if(pendingError)return;
           completed=true;
           // Keep ownership until streams close so a bad exit cannot look successful.
           this.change(this.resumeTimer?'busy':'idle');
         }else if(event.result?.status==='ERROR'){
+          rejected=true;
           if(this.resumePending){
             notFound=typeof event.result.error==='string'&&/not found/i.test(event.result.error)&&typeof event.result.conversation_id==='string'&&event.result.conversation_id.toLowerCase()===conversationId;
             fail('',false);return;
@@ -374,6 +468,17 @@ export class AgyDeskTurn {
       if(!active()){stderr='';return;}
       read(decoder.end()+'\n');
       if(!active())return;
+      if((previous||retry)&&(!started||code!==0||!completed||pendingError)){
+        this.child=undefined;this.clearResumeTimer();stderr='';
+        // Only replay an explicit rejection, never an uncertain write or tool execution.
+        if(previous&&rejected&&!acted&&!completed){
+          this.model.restore(previous);
+          this.note('모델 변경에 실패해 이전 모델로 같은 대화를 다시 시도해요.');
+          this.run(text,undefined,true);return;
+        }
+        this.blockedReason='같은 대화를 이어갈 수 없어 멈췄어요. 이전 모델과 세션을 확인해 주세요.';
+        this.resumePending=false;this.failure='RESUME_FAILED';this.fail(this.blockedReason);return;
+      }
       if(code!==0||!completed||pendingError){
         const error=toolSummary(stderr);
         if(this.resumePending)this.failure=code===1&&notFound&&!response?'SESSION_NOT_FOUND':'RESUME_FAILED';

@@ -47,6 +47,15 @@ export class HeaderChat {
  private usageToolNames=new Map<string,string>();private usageTools=new Map<string,{count:number;bytes:number}>();
  private modelContext?:ReturnType<typeof workTypeOf>&{policy:object};
  private lastLaunch:LaunchSettings|null=null;
+ private pendingPolicy?:ModelPolicy;
+ private rejectedModel?:string;
+ private switching?:{previous:object;text:string;retry:boolean;acted:boolean};
+ private control?:{id:string;policy:object;model:string;timer:ReturnType<typeof setTimeout>};
+ private windows=new Map<string,number>();
+ private usedContext=0;
+ private turnOutput=0;
+ private primaryModel?:string;
+ private hasTurn=false;
  private tokenProcessKey?:string;
  private supervisorDir?:()=>Promise<string|undefined>;
  private personalResumePending=false;private personalClosing=false;private personalStderr='';private sessionNotified=false;
@@ -67,6 +76,19 @@ export class HeaderChat {
   this.currentSessionId=options.sessionId;this.startProcess(options.sessionId,options.resume===true);
  }
  get launchSettings(){return this.lastLaunch;}
+ updatePolicy(policy:ModelPolicy){
+  if(!this.modelContext||this.exitedState)return;
+  if(this.options.personal)policy={...policy,headerClaude:{mode:'fixed'}};
+  const {workType,taskKey}=this.modelContext;
+  const {modelArg}=resolve({agent:'claude',policy,workType,taskKey:taskKey??undefined});
+  if(!modelArg||modelArg===this.rejectedModel)return;
+  this.rejectedModel=undefined;
+  if(modelArg===this.lastLaunch?.modelArg){this.pendingPolicy=undefined;return;}
+  this.pendingPolicy=policy;
+  if(this.state==='busy'||this.phase!=='none'){
+   this.note('모델 변경 대기 중이에요. 응답이 끝난 뒤 적용해요.');this.change(this.state);
+  }
+ }
  get exitedState(){return this.state==='exited';}
  note(text:string){if(!this.exitedState)this.add({role:'system-note',text:redactTerminal(text)});}
  private processEnded(){if(!this.personalEnded){this.personalEnded=true;this.events.emit('process-ended');}}
@@ -88,14 +110,22 @@ export class HeaderChat {
   this.change('busy');
  }
  setSupervisorDir(read:()=>Promise<string|undefined>){this.supervisorDir=read;}
- private startProcess(sessionId:string,resume=false){
+ private startProcess(sessionId:string,resume=false,sameSession=false){
   const options=this.options,generation=++this.generation;
   this.lastLaunch=null;
-  this.resetUsage();this.usageSession=this.rotationNumber+(generation===1?0:1);
+  this.primaryModel=undefined;
+  if(!sameSession){
+   this.hasTurn=resume;
+   this.resetUsage();this.usageSession=this.rotationNumber+(generation===1?0:1);
+   this.usedContext=0;
+   if(this.pendingPolicy&&this.modelContext)this.modelContext.policy=this.pendingPolicy;
+   this.pendingPolicy=undefined;
+  }
   this.buffer='';this.bufferBytes=0;this.droppingLine=false;this.decoder=new StringDecoder('utf8');
   // Variadic --mcp-config needs the session flag immediately after its JSON value.
   const args=[...options.args,'-p','--input-format','stream-json','--output-format','stream-json','--verbose',...(options.personal?(options.persistSession?[]:['--no-session-persistence']):HEADER_CHAT_LEAN_ARGS),resume?'--resume':'--session-id',sessionId];
   if(options.settings)args.push('--settings',options.settings);
+  if(options.usageFile)args.push('--include-partial-messages');
   let launch:LaunchSettings|null=null;
   if(this.modelContext){
    const {policy,workType,taskKey}=this.modelContext;
@@ -108,7 +138,7 @@ export class HeaderChat {
   }
   this.child=(options.spawn||((file,args,opts)=>spawn(file,args,opts) as ChatProcess))(options.file,args,{cwd:options.cwd,env:options.env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
   this.currentSessionId=sessionId;
-  if(options.tokenTotals)this.tokenProcessKey=randomUUID();
+  if(options.tokenTotals)this.tokenProcessKey??=randomUUID();
   this.lastLaunch=launch;
   if(launch){
    const {at,workType,modelArg,effortArg,source,fallbackReason}=launch;
@@ -141,11 +171,11 @@ export class HeaderChat {
     if(generation===this.generation&&this.personalResumePending){
      this.finishPersonalResume(code===1&&this.personalStderr.includes('No conversation found with session ID')?'SESSION_NOT_FOUND':'RESUME_FAILED');
     }else if(generation===this.generation)end(`프로세스 종료 · 코드 ${typeof code==='number'?code:'없음'}`);
-    this.processEnded();
+    if(generation===this.generation||this.exitedState)this.processEnded();
    });
    return;
   }
-  if(options.personal&&child instanceof ChildProcess)child.once('close',()=>this.processEnded());
+  if(options.personal&&child instanceof ChildProcess)child.once('close',()=>{if(generation===this.generation||this.exitedState)this.processEnded();});
   child.on('error',()=>end(this.phase==='none'?'대화 프로세스 오류':'세션 교체 프로세스 오류',true));
   child.stdin instanceof EventEmitter&&child.stdin.on('error',()=>end('대화 입력 연결 종료',true));
   child.on('exit',(code:number|null)=>end(this.phase==='none'?`프로세스 종료 · 코드 ${typeof code==='number'?code:'없음'}`:'세션 교체 중 프로세스 종료'));
@@ -167,7 +197,7 @@ export class HeaderChat {
   this.tokenProcessKey=undefined;
   if(key)this.options.tokenTotals?.close(key);
  }
- private exited(reason:string){if(this.state==='exited')return;this.clearResumeTimer();this.closeTokenProcess();this.clearNotices();this.pendingSends.length=0;this.restartInterrupted=undefined;this.resetUsage();this.blocked=true;this.phase='none';this.pendingRotation=false;this.shellTools.clear();this.generation++;this.reason=redactTerminal(reason).slice(0,200);this.buffer='';this.change('exited');}
+ private exited(reason:string){if(this.state==='exited')return;clearTimeout(this.control?.timer);this.control=undefined;this.clearResumeTimer();this.closeTokenProcess();this.clearNotices();this.pendingSends.length=0;this.restartInterrupted=undefined;this.resetUsage();this.blocked=true;this.phase='none';this.pendingRotation=false;this.shellTools.clear();this.generation++;this.reason=redactTerminal(reason).slice(0,200);this.buffer='';this.change('exited');}
  send(text:string,key:string){
   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text,'utf8')>32768||typeof key!=='string'||!/^[a-zA-Z0-9_-]{16,100}$/.test(key))throw Error('메시지(32KB 이하)와 중복 방지 키를 확인해 주세요.');
   const hash=createHash('sha256').update(text).digest('hex'),prior=this.sent.get(key);
@@ -190,11 +220,65 @@ export class HeaderChat {
   this.sendUser(text,key,hash);
  }
  private sendUser(text:string,key:string,hash:string){
+  // A queued send can pick up a change made while the restarted session was being persisted.
+  const policy=this.pendingPolicy;this.pendingPolicy=undefined;
+  if(policy&&this.modelContext){
+   const {workType,taskKey}=this.modelContext;
+   const {model}=resolve({agent:'claude',policy,workType,taskKey:taskKey??undefined});
+   if((this.windows.get(model)??Infinity)<this.usedContext){
+    this.note('새 모델의 문맥 크기를 넘어요. 이전 모델을 유지했어요. 요약 후 계속할지 결정해 주세요.');
+   }else{
+    const resume=this.hasTurn;
+    this.sent.set(key,hash);this.change('busy');this.add({role:'user',text:redactTerminal(text)});
+    if(this.exitedState)return;
+    this.switching={previous:this.modelContext.policy,text,retry:false,acted:false};
+    void this.switchProcess(policy,resume);return;
+   }
+  }
   const generation=this.generation;
   // Record before writing: an uncertain write must never be retried automatically.
   this.sent.set(key,hash);this.pendingRotation=false;this.shellTools.clear();this.reason='';this.failure=undefined;this.change('busy');this.add({role:'user',text:redactTerminal(text)});
   if(generation===this.generation)this.blocked=false;
+  this.writeUser(text);
+ }
+ private async switchProcess(policy:object,resume:boolean){
   try{
+   if(this.options.personal&&!this.options.persistSession){
+    // The CLI cannot resume an ephemeral session. Wait for a correlated control response.
+    const {modelArg}=resolve({agent:'claude',policy:policy as ModelPolicy});
+    if(!modelArg)throw Error();
+    const id=randomUUID();
+    this.control={id,policy,model:modelArg,timer:setTimeout(()=>this.stopSwitch(),10000)};
+    this.child.stdin.write(JSON.stringify({type:'control_request',request_id:id,request:{subtype:'set_model',model:modelArg}})+'\n');
+    return;
+   }
+   await this.stopChild(true);
+   if(this.exitedState||!this.switching)return;
+   this.modelContext!.policy=policy;
+   this.personalResumePending=false;this.personalClosing=false;this.personalStderr='';this.clearResumeTimer();
+   this.startProcess(this.currentSessionId,resume,true);
+   this.pendingRotation=false;this.shellTools.clear();this.blocked=false;
+   this.writeUser(this.switching.text);
+  }catch{this.stopSwitch();}
+ }
+ private retrySwitch(){
+  const change=this.switching;
+  if(!change||change.retry||change.acted){this.stopSwitch();return;}
+  this.rejectedModel=this.control?.model??this.lastLaunch?.modelArg??undefined;
+  change.retry=true;
+  this.note('모델 변경에 실패해 이전 모델로 같은 대화를 다시 시도해요.');
+  void this.switchProcess(change.previous,true);
+ }
+ private stopSwitch(){
+  if(this.exitedState)return;
+  this.switching=undefined;this.failure='RESUME_FAILED';
+  const message='같은 대화를 이어갈 수 없어 멈췄어요. 이전 모델과 세션을 확인해 주세요.';
+  this.note(message);this.exited(message);this.kill();
+ }
+ private writeUser(text:string){
+  const generation=this.generation;
+  try{
+   this.hasTurn=true;
    this.child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n');
    if(this.options.personal&&!this.sessionNotified&&generation===this.generation&&!this.personalClosing){this.sessionNotified=true;this.events.emit('session-id',this.currentSessionId);}
   }catch{
@@ -210,6 +294,7 @@ export class HeaderChat {
  notice(text:string){
   if(this.state==='exited'||this.sentNotices.has(text)||this.notices.some(notice=>notice.text===text))return;
   this.notices.push({text});if(this.notices.length>20)this.notices.shift();
+  if(this.switching)return;
   if(this.processStopped){
    if(this.phase==='none')this.resumeForNotice();
    return;
@@ -239,6 +324,7 @@ export class HeaderChat {
   try{this.autoSend(notice.text,!notice.shown);}catch{this.exited('대화 입력 연결 종료');try{this.child.kill();}catch{}}
  }
  private autoSend(text:string,show=true){
+  this.hasTurn=true;
   this.shellTools.clear();this.pendingRotation=false;this.change('busy');if(show)this.add({role:'system-note',text});
   this.child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n');
  }
@@ -257,11 +343,11 @@ export class HeaderChat {
    else this.stopRotation(e instanceof Error&&e.message==='HANDOFF 크기 제한 초과'?e.message:'HANDOFF 읽기 실패');
   }
  }
- private async killForRotation(){
-  this.resetUsage();
+ private async killForRotation(){this.resetUsage();await this.stopChild(false);}
+ private async stopChild(sameSession:boolean){
   const child=this.child;this.generation++;this.processStopped=true;
   await new Promise<void>((resolve,reject)=>{
-   const done=()=>{clearTimeout(timer);child.off('exit',done);this.closeTokenProcess();resolve();};
+   const done=()=>{clearTimeout(timer);child.off('exit',done);if(!sameSession)this.closeTokenProcess();resolve();};
    const timer=setTimeout(()=>{child.off('exit',done);reject(Error('세션 교체 종료 실패'));},5000);
    child.once('exit',done);
    try{if(!child.kill()){clearTimeout(timer);child.off('exit',done);reject(Error('세션 교체 종료 실패'));}}
@@ -371,7 +457,8 @@ export class HeaderChat {
  private read(chunk:string){
   if(this.state==='exited')return;
   let offset=0;
-  while(offset<chunk.length){
+  const generation=this.generation;
+  while(offset<chunk.length&&generation===this.generation){
    const end=chunk.indexOf('\n',offset),part=chunk.slice(offset,end===-1?undefined:end);
    if(!this.droppingLine){
     this.bufferBytes+=Buffer.byteLength(part,'utf8');
@@ -384,6 +471,7 @@ export class HeaderChat {
   }
  }
  private resetUsage(){
+  this.turnOutput=0;this.switching=undefined;
   this.pendingUsage=undefined;this.usageToolNames.clear();this.usageTools.clear();this.usageCalls=0;this.usageFirst=true;
   this.sessionCalls=0;this.sessionContextTokens=0;this.sessionLimitNotified=false;
  }
@@ -401,19 +489,36 @@ export class HeaderChat {
  private flushUsage(){
   if(!this.pendingUsage)return;
   const {id:_,...usage}=this.pendingUsage;
+  this.turnOutput+=usage.output;
   this.appendUsage({kind:'call',session:this.usageSession,sessionId:this.currentSessionId,first:this.usageFirst,...usage});
   this.pendingUsage=undefined;this.usageFirst=false;this.usageCalls++;this.sessionCalls++;
  }
  private parseUsage(value:any){
+  if(value?.type==='result'){
+   const {tokenTotals}=this.options;
+   const processKey=this.tokenProcessKey,modelUsage=value.modelUsage;
+   if(tokenTotals&&processKey&&modelUsage&&typeof modelUsage==='object'&&!Array.isArray(modelUsage)){
+    for(const [model,usage] of Object.entries<Record<string,unknown>|null>(modelUsage)){
+     tokenTotals.record('header-chat',processKey,model,{
+      input:usage?.inputTokens,output:usage?.outputTokens,
+      cacheRead:usage?.cacheReadInputTokens,cacheCreation:usage?.cacheCreationInputTokens,
+     });
+    }
+   }
+  }
   const {usageFile,rotation}=this.options;
   if(!usageFile&&!rotation)return;
   const message=value?.message;
+  if(value?.type==='stream_event'&&value.event?.type==='message_delta'&&this.pendingUsage){
+   const output=value.event.usage?.output_tokens;
+   if(Number.isSafeInteger(output)&&output>=0)this.pendingUsage.output=output;
+  }
   if(value?.type==='assistant'){
    if(typeof message?.id==='string'){
     if(this.pendingUsage&&this.pendingUsage.id!==message.id)this.flushUsage();
     if(message.usage&&typeof message.usage==='object'){
      const count=(key:string)=>typeof message.usage[key]==='number'&&Number.isFinite(message.usage[key])?message.usage[key]:0;
-     this.pendingUsage={id:message.id,input:count('input_tokens'),cacheCreation:count('cache_creation_input_tokens'),cacheRead:count('cache_read_input_tokens'),output:count('output_tokens')};
+     this.pendingUsage={id:message.id,input:count('input_tokens'),cacheCreation:count('cache_creation_input_tokens'),cacheRead:count('cache_read_input_tokens'),output:Math.max(this.pendingUsage?.output??0,count('output_tokens'))};
     }
    }
    if(usageFile&&Array.isArray(message?.content))for(const block of message.content){
@@ -426,12 +531,42 @@ export class HeaderChat {
    total.count++;total.bytes+=Buffer.byteLength(JSON.stringify(block.content??''),'utf8');this.usageTools.set(name,total);
   }
   if(value?.type==='result'){
-   this.flushUsage();this.appendUsage({kind:'turn',session:this.usageSession,sessionId:this.currentSessionId,calls:this.usageCalls,isError:value.is_error===true,tools:Object.fromEntries(this.usageTools)});
+   const output=value.usage?.output_tokens;
+   if(this.pendingUsage&&Number.isSafeInteger(output)&&output>=this.turnOutput)this.pendingUsage.output=output-this.turnOutput;
+   this.flushUsage();this.turnOutput=0;
+   this.appendUsage({kind:'turn',session:this.usageSession,sessionId:this.currentSessionId,model:this.primaryModel??this.lastLaunch?.modelArg,calls:this.usageCalls,isError:value.is_error===true,tools:Object.fromEntries(this.usageTools)});
    this.usageCalls=0;this.usageTools.clear();
   }
  }
  private parse(value:any){
   if(this.personalClosing)return;
+  if((value?.type==='result'||value?.type==='system'&&value.subtype==='init')&&value.session_id!==undefined&&value.session_id!==this.currentSessionId){
+   this.stopSwitch();return;
+  }
+  const actual=value?.type==='system'&&value.subtype==='init'?value.model:value?.type==='assistant'?value.message?.model:undefined;
+  if(typeof actual==='string'&&validateModelId('claude',actual).ok)this.primaryModel=actual;
+  if(this.switching){
+   if(this.control){
+    const {id,model,policy,timer}=this.control;
+    if(value?.type!=='control_response'||value.response?.request_id!==id)return;
+    clearTimeout(timer);
+    if(value.response.subtype!=='success'){this.retrySwitch();return;}
+    this.control=undefined;this.modelContext!.policy=policy;
+    if(this.lastLaunch)this.lastLaunch={...this.lastLaunch,modelArg:model,observedModel:undefined,at:new Date().toISOString()};
+    this.primaryModel=undefined;
+    try{this.writeUser(this.switching.text);}catch{this.stopSwitch();}
+    return;
+   }
+   if(value?.type==='assistant'&&Array.isArray(value.message?.content)&&value.message.content.some((block:any)=>block?.type==='tool_use'))this.switching.acted=true;
+   if(value?.type==='result'){
+    if(value.is_error!==false){
+     this.parseUsage(value);
+     if(value.is_error===true)this.retrySwitch();else this.stopSwitch();
+     return;
+    }
+    this.switching=undefined;
+   }
+  }
   if(this.personalResumePending&&value?.type==='result'){
    if(value.is_error===true){this.waitPersonalClose();return;}
    this.clearResumeTimer();this.personalResumePending=false;this.personalStderr='';
@@ -454,21 +589,20 @@ export class HeaderChat {
    }
   }
   if(value?.type==='result'){
-   const {tokenTotals}=this.options;
-   const processKey=this.tokenProcessKey,modelUsage=value.modelUsage;
-   if(tokenTotals&&processKey&&modelUsage&&typeof modelUsage==='object'&&!Array.isArray(modelUsage)){
-    for(const [model,usage] of Object.entries<Record<string,unknown>|null>(modelUsage)){
-     tokenTotals.record('header-chat',processKey,model,{
-      input:usage?.inputTokens,output:usage?.outputTokens,
-      cacheRead:usage?.cacheReadInputTokens,cacheCreation:usage?.cacheCreationInputTokens,
-     });
-    }
-   }
+   const modelUsage=value.modelUsage;
    const iterations=value.usage?.iterations;const usage=Array.isArray(iterations)&&iterations.length?iterations.at(-1):value.usage;
    const count=(key:string)=>typeof usage?.[key]==='number'&&Number.isFinite(usage[key])?usage[key]:0;
    const contextTokens=count('input_tokens')+count('cache_read_input_tokens')+count('cache_creation_input_tokens');
    this.sessionContextTokens=Math.max(this.sessionContextTokens,contextTokens);
-   const model=value.modelUsage&&typeof value.modelUsage==='object'?Object.values(value.modelUsage)[0] as any:undefined;
+   this.usedContext=contextTokens+count('output_tokens');
+   const models=Object.keys(modelUsage??{});
+   for(const name of models){
+    const size=modelUsage[name]?.contextWindow;
+    if(validateModelId('claude',name).ok&&Number.isSafeInteger(size)&&size>0)this.windows.set(name,size);
+   }
+   const primary=this.primaryModel??this.lastLaunch?.modelArg;
+   const model=primary&&Object.hasOwn(modelUsage??{},primary)?modelUsage[primary]:models.length===1?modelUsage[models[0]]:undefined;
+   if(model&&this.lastLaunch?.modelArg&&Number.isSafeInteger(model.contextWindow)&&model.contextWindow>0)this.windows.set(this.lastLaunch.modelArg,model.contextWindow);
    this.add({role:'result',contextTokens,contextWindow:typeof model?.contextWindow==='number'&&Number.isFinite(model.contextWindow)&&model.contextWindow>0?model.contextWindow:null,isError:value.is_error===true});this.change('idle');
    this.shellTools.clear();
    if(this.phase==='handoff'){

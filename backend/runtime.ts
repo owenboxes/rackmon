@@ -1,4 +1,5 @@
 import {EventEmitter} from 'node:events';
+import {watchFile,unwatchFile,openSync,readSync,closeSync,fstatSync,constants} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {access,realpath,stat,readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {join,isAbsolute,dirname,delimiter,resolve,basename} from 'node:path';
@@ -6,7 +7,7 @@ import {homedir,tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {defaultDesks,defaultDeskPosition,isPersonalDesk,validateDesks,recoverWorkplace,normalizeProjectRoot,planProjectMigration,type Project,type Desk,type ProviderId,type RuntimeSnapshot as WorkplaceSnapshot,type ManagedTerminal as WorkplaceTerminal,type LaunchSettings} from '../shared/workplace.js';
 import type {DeskChatPrepareInput,DeskChatPrepareExpected,DeskChatPrepareResponse} from '../shared/workplace.js';
-import {loadPolicy,resolve as resolveModelSettings,toArgs,WORK_TYPES} from '../shared/model-settings.mjs';
+import {loadPolicy,resolve as resolveModelSettings,toArgs,validatePolicy,WORK_TYPES,type ModelPolicy} from '../shared/model-settings.mjs';
 import {ApprovalBroker} from './approval.js';
 import {createApprovalSettings,existingClaudeStatusLine} from './approval-settings.js';
 import {ActivityChannel,type AgyQuotaWindow,type ClaudeLimitsEvent} from './activity.js';
@@ -61,9 +62,11 @@ function claudeUsageWindow(window:ClaudeLimitsEvent['fiveHour']){
   const reset=new Date(window.resetsAt*1000);
   return Number.isFinite(reset.getTime())?{usedPercent:window.usedPercent,resetsAt:reset.toISOString()}:null;
 }
-function agyUsageWindow(window:AgyQuotaWindow|null){
+function agyUsageWindow(window:AgyQuotaWindow|null,now:number){
   if(!window)return null;
-  return {usedPercent:Math.round(10000-window.remaining*10000)/100,resetsAt:new Date(window.resetsAt*1000).toISOString()};
+  // An unused bucket has no reset yet. Expire the observation with the usage cache.
+  const expires=window.remaining===1&&window.resetsAt===0?now+600000:window.resetsAt*1000;
+  return {usedPercent:Math.round(10000-window.remaining*10000)/100,resetsAt:new Date(expires).toISOString()};
 }
 interface Entry {info:ManagedTerminal;pty:PtyHandle;output:string;events:EventEmitter;claudeSessionId?:string;codexTokenRoot?:string;deskChat?:HeaderChat|CodexDeskTurn|AgyDeskTurn;stoppingPty?:boolean;personalSessionId?:string;conversationId?:string;persistPersonal?:boolean;touchNeeded?:boolean}
 export class ConversationTargetError extends Error {
@@ -213,8 +216,8 @@ export class RuntimeManager {
     if(event.type==='agy-state'&&event.quota&&entry.info.provider==='antigravity'&&entry.info.statusSupported){
       const {gemini5h,geminiWeekly,thirdParty5h,thirdPartyWeekly}=event.quota;
       const now=this.options.usageLimits?.now?.()??Date.now();
-      this.limits.record('agy-gemini',{fivehour:agyUsageWindow(gemini5h),weekly:agyUsageWindow(geminiWeekly)},now);
-      this.limits.record('agy-3p',{fivehour:agyUsageWindow(thirdParty5h),weekly:agyUsageWindow(thirdPartyWeekly)},now);
+      this.limits.record('agy-gemini',{fivehour:agyUsageWindow(gemini5h,now),weekly:agyUsageWindow(geminiWeekly,now)},now);
+      this.limits.record('agy-3p',{fivehour:agyUsageWindow(thirdParty5h,now),weekly:agyUsageWindow(thirdPartyWeekly,now)},now);
     }
     if(event.type==='agent-turn-complete'){
       entry.info.turnCompletedAt=new Date().toISOString();
@@ -228,7 +231,18 @@ export class RuntimeManager {
           this.codexThreads.set(id,threads);
         }
       }
-    }else{const state=event.type==='agy-state'?event.state:event.type==='UserPromptSubmit'?'busy':'idle';if(event.type==='agy-state'&&entry.info.activity===state)return;entry.info.activity=state;entry.info.activityAt=new Date().toISOString();}this.changed();
+    }else{
+      if((event.type==='Stop'||event.type==='UserPromptSubmit')&&entry.info.provider!=='claude-code')return;
+      if(event.type==='agy-state'&&entry.info.provider!=='antigravity')return;
+      const state=event.type==='agy-state'?event.state:event.type==='UserPromptSubmit'?'busy':'idle';
+      if(event.type==='agy-state'&&entry.info.activity===state)return;
+      entry.info.activity=state;entry.info.activityAt=new Date().toISOString();
+      if(event.type==='Stop'&&this.pendingModels.delete(id)){
+        const policy=this.currentPolicy();
+        if(policy)this.terminalModel(entry,policy);
+      }
+    }
+    this.changed();
   });
   private hookUrl='';private hookCleanup=new Map<string,()=>Promise<void>>();private cleanups:Promise<void>[]=[];
   configureHookUrl(url:string){const parsed=new URL(url);if(parsed.protocol!=='http:'||parsed.hostname!=='127.0.0.1')throw Error('Invalid hook origin');this.hookUrl=new URL('/api/hooks/claude',url).href;}
@@ -270,7 +284,7 @@ export class RuntimeManager {
     if(input&&supplied(input,'target'))this.checkTarget(input.deskId,input.target,'header');
     const chat=this.chat(input?.deskId);
     const sessionId=this.desks.find(d=>d.id===input.deskId)?.claudeSessionId;
-    chat.send(input.text,input.key);
+    this.refreshChatModel(chat);chat.send(input.text,input.key);
     if(sessionId)this.touchSession('claude-code',sessionId);return{ok:true};
   }
   stopChat(deskId:number,target?:unknown){this.checkTarget(deskId,target,'header');const chat=this.chat(deskId);chat.stop();return{ok:true};}
@@ -317,7 +331,7 @@ export class RuntimeManager {
   sendDeskChat(input:{deskId:number;runId:unknown;text:string;key:string;target?:unknown}){
     if(input&&supplied(input,'target'))this.checkTarget(input.deskId,input.target,'desk',false,input.runId);
     const chat=this.activeDeskChat(input.deskId,input.runId),desk=this.desks.find(d=>d.id===input.deskId),entry=desk?.terminalId?this.entries.get(desk.terminalId):undefined;
-    chat.send(input.text,input.key);
+    this.refreshChatModel(chat);chat.send(input.text,input.key);
     if(entry?.persistPersonal){if(entry.personalSessionId)this.touchSession(entry.info.provider,entry.personalSessionId);else entry.touchNeeded=true;}
     return{ok:true};
   }
@@ -446,6 +460,69 @@ export class RuntimeManager {
   private closed=false;
   readonly defaultCwd:string;
   readonly modelSettings?:Readonly<{file:string;store:'app-data'|'project'}>;
+  // A save can race the file watcher. Keep send synchronous and read only a bounded policy.
+  private currentPolicy():ModelPolicy|undefined{
+    if(!this.modelSettings)return;
+    try{
+      const file=openSync(this.modelSettings.file,constants.O_RDONLY|constants.O_NONBLOCK);
+      try{
+        const stat=fstatSync(file);
+        if(!stat.isFile()||stat.size>16384)return;
+        const data=Buffer.alloc(stat.size);
+        if(readSync(file,data)!==data.length)return;
+        const policy=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));
+        if(validatePolicy(policy).ok)return policy;
+      }finally{closeSync(file);}
+    }catch{/* Keep the last validated selection on a missing or incomplete save. */}
+  }
+  private refreshChatModel(chat:HeaderChat|CodexDeskTurn|AgyDeskTurn){
+    const policy=this.currentPolicy();
+    if(policy)chat.updatePolicy(policy);
+  }
+  private readonly modelChanged=()=>{
+    if(this.closed)return;
+    const policy=this.currentPolicy();if(!policy)return;
+    for(const entry of this.entries.values()){
+      const {info}=entry;
+      if(info.state!=='running')continue;
+      const chat=entry.deskChat??this.chats.get(info.id);
+      if(chat)chat.updatePolicy(policy);
+      else this.terminalModel(entry,policy);
+    }
+  };
+  private terminalNote(entry:Entry,message:string){
+    const line='\r\n'+message+'\r\n';
+    entry.output=(entry.output+line).slice(-65536);entry.events.emit('data',line);
+  }
+  private terminalModel(entry:Entry,policy:ModelPolicy){
+    const {info}=entry;
+    if(this.closed||info.state!=='running'||!info.launchSettings)return;
+    const agent=info.provider==='claude-code'?'claude':info.provider;
+    const next=resolveModelSettings({agent,policy});
+    if(next.modelArg===info.launchSettings.modelArg){this.pendingModels.delete(info.id);return;}
+    const trusted=agent==='claude'&&entry.claudeSessionId&&info.approvalSupported;
+    if(trusted&&info.activity==='idle'){this.resumeTerminal(entry);return;}
+    const message=trusted&&info.activity==='busy'?'모델 변경 대기 중이에요. 응답이 끝난 뒤 같은 세션으로 다시 열어요.':
+      agent==='claude'?'모델 설정이 바뀌었어요. 현재 대화를 종료한 뒤 이전 세션을 이어 열어 주세요.':
+      '모델 설정이 바뀌었어요. 같은 세션으로 다시 열 수 있는지 확인할 수 없어 현재 터미널을 유지해요.';
+    this.terminalNote(entry,message);
+    if(trusted&&info.activity==='busy')this.pendingModels.add(info.id);
+  }
+  private pendingModels=new Set<string>();
+  private resumeTerminal(entry:Entry){
+    const {info,claudeSessionId}=entry,desk=this.desks[info.deskId];
+    if(this.closed||this.creationBusy||info.state!=='running'||info.activity!=='idle'||!claudeSessionId||entry.stoppingPty||
+      desk?.terminalId!==info.id||desk.claudeSessionId!==claudeSessionId||this.pendingDesks.has(desk.id))return;
+    const resume=()=>{
+      if(this.closed||desk.terminalId!==info.id||desk.claudeSessionId!==claudeSessionId)return;
+      void this.reopen({deskId:desk.id,key:randomUUID(),resume:true}).catch(()=>{
+        this.terminalNote(entry,'모델 변경 후 이전 세션을 다시 열지 못했어요. 세션을 확인해 주세요.');this.changed();
+      });
+    };
+    this.terminalNote(entry,'새 모델로 같은 세션을 다시 열어요.');
+    entry.stoppingPty=true;entry.events.once('exit',resume);
+    try{entry.pty.kill();}catch{entry.stoppingPty=false;entry.events.off('exit',resume);this.terminalNote(entry,'모델 변경을 중단했어요. 터미널을 확인해 주세요.');}
+  }
   readonly onboarding:Onboarding;
   private authenticationTerminal?:AuthTerminal;
   claimAuthTerminal(){return this.authenticationTerminal?.claim()??null;}
@@ -471,7 +548,11 @@ export class RuntimeManager {
     const file=options.modelSettingsFile??(options.layoutFile
       ?join(dirname(options.layoutFile),store==='app-data'?'model-settings.local.json':'model-settings.json')
       :undefined);
-    if(file)this.modelSettings={file,store};
+    if(file){
+      this.modelSettings={file,store};
+      watchFile(file,{persistent:false,interval:300},this.modelChanged);
+      this.events.once('shutdown',()=>unwatchFile(file,this.modelChanged));
+    }
   }
   initialize():Promise<void>{return this.initialization??=this.initializeOnce();}
   private async initializeOnce(){
@@ -536,8 +617,8 @@ export class RuntimeManager {
     return [...(this.codexThreads.get(id)??[])];
   }
   snapshot():RuntimeSnapshot{
-    const terminals=[...this.entries.values()].map(({info})=>{
-      const launchSettings=this.chats.get(info.id)?.launchSettings??info.launchSettings;
+    const terminals=[...this.entries.values()].map(({info,deskChat})=>{
+      const launchSettings=deskChat?.launchSettings??this.chats.get(info.id)?.launchSettings??info.launchSettings;
       return {...info,...(launchSettings?{launchSettings:structuredClone(launchSettings)}:{})};
     });
     const desks=structuredClone(this.desks);
@@ -769,12 +850,14 @@ export class RuntimeManager {
     const approvalScript=this.options.hookScript||resolve('hooks/claude-approval.cjs');
     if(provider.id==='claude-code'&&!input.chat){
       if(!this.hookUrl)limitsNote='한도 수신 경로 없음';
-      else if(await existingClaudeStatusLine([
+      else{
+       if(await existingClaudeStatusLine([
         this.options.claudeSettingsFile??join(homedir(),'.claude','settings.json'),
         join(cwd,'.claude','settings.json'),
         join(cwd,'.claude','settings.local.json'),
-      ]))limitsNote='기존 statusline 설정 유지';
-      else statusLineSource=join(dirname(approvalScript),'claude-statusline.cjs');
+       ]))limitsNote='이 터미널에서만 한도 수집 상태줄 사용';
+       statusLineSource=join(dirname(approvalScript),'claude-statusline.cjs');
+      }
     }
     if(this.closed)throw Error('앱이 종료 중이므로 CLI를 시작할 수 없어요.');
     if(approvalSupported||statusLineSource){
@@ -976,7 +1059,7 @@ export class RuntimeManager {
   terminal(id:string){const entry=this.entries.get(id);if(!entry)throw Error('앱에서 시작한 터미널을 찾을 수 없어요.');return entry;}
   input(id:string,data:string){const e=this.terminal(id);if(e.info.state!=='running'||typeof data!=='string'||Buffer.byteLength(data)>8192)throw Error('터미널 입력을 처리할 수 없어요.');e.pty.write(data);}
   resize(id:string,cols:number,rows:number){const e=this.terminal(id);if(!Number.isInteger(cols)||!Number.isInteger(rows)||cols<20||cols>300||rows<5||rows>150)throw Error('올바르지 않은 터미널 크기예요.');if(e.info.state==='running')e.pty.resize(cols,rows);}
-  private disposeApproval(id:string){this.codexThreads.delete(id);this.activity.remove(id);this.approvals.cancelTerminal(id);const cleanup=this.hookCleanup.get(id);this.hookCleanup.delete(id);if(cleanup)this.cleanups.push(cleanup());}
+  private disposeApproval(id:string){this.pendingModels.delete(id);this.codexThreads.delete(id);this.activity.remove(id);this.approvals.cancelTerminal(id);const cleanup=this.hookCleanup.get(id);this.hookCleanup.delete(id);if(cleanup)this.cleanups.push(cleanup());}
   private finishPtyTokens(id:string){
     for(const records of [this.codexTokens,this.claudeTokens]){
       const read=records.finish(id);

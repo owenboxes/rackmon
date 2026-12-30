@@ -7,6 +7,8 @@ function quotaWindow(bucket,at){
  const remaining=bucket?.remaining_fraction;
  if(!Number.isFinite(remaining)||remaining<0||remaining>1)return null;
  const seconds=bucket.reset_in_seconds;
+ // Unused buckets have no scheduled reset. Zero denotes an unknown reset.
+ if(remaining===1&&seconds==null&&bucket.reset_time==null)return {remaining,resetsAt:0};
  const resetsAt=Number.isFinite(seconds)&&seconds>=0
   ?Math.floor(at/1000)+Math.floor(seconds)
   :typeof bucket.reset_time==='string'?Math.floor(Date.parse(bucket.reset_time)/1000):NaN;
@@ -29,5 +31,5 @@ async function notify(raw){
  const body=JSON.stringify(event);
  await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Agent-World-Event-Terminal':id,'X-Agent-World-Event-Nonce':nonce,'X-Agent-World-Event-At':String(at),'X-Agent-World-Event-Proof':createHmac('sha256',secret).update(nonce+':'+at+':'+body).digest('hex')},body,signal:AbortSignal.timeout(2000)});
 }
-module.exports={mapAgyState};
+module.exports={mapAgyState,quotaWindow};
 if(require.main===module)void(async()=>{try{let raw='';for await(const chunk of process.stdin)raw+=chunk;const pending=notify(raw);raw='';await pending;}catch{}finally{process.stdout.write('\n');}})();
