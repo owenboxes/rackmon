@@ -1,4 +1,5 @@
-import {randomUUID} from 'node:crypto';
+import {createHmac, randomBytes, randomUUID} from 'node:crypto';
+import {posix, win32} from 'node:path';
 import type {Launch} from './sandbox.js';
 import {count, normalizeUsage, row, type Row, type Usage} from '../shared/run-usage.mjs';
 
@@ -6,6 +7,111 @@ export type Cli = 'claude' | 'codex';
 export type Snapshot = {input_tokens: number; cached_input_tokens: number; cache_write_input_tokens: number; output_tokens: number};
 export type Rates = Partial<Record<'five_hour' | 'seven_day', {utilization: number; resetsAt?: number}>>;
 export type Measurement = {model: string; id: string; usage?: Usage; total?: Snapshot};
+export type Activity = {phase: 'started'|'finished'; tool: string; command?: string; hash?: string;
+  failed?: boolean; denied?: boolean; files?: string[]; hook?: boolean; gitWrite?: boolean};
+
+// Only relative work-folder names leave the parser. Outside paths are not telemetry.
+export function activityPath(value: unknown, folder?: string): string | undefined {
+  if (typeof value !== 'string' || !value || /[\p{Cc}\p{Cf}]/u.test(value)) return;
+  let path = value.replace(/\\/g, '/');
+  if (posix.isAbsolute(path) || win32.isAbsolute(path)) {
+    if (!folder) return;
+    const base = folder.replace(/\\/g, '/').replace(/\/$/, '');
+    if (!path.toLowerCase().startsWith(base.toLowerCase()+'/')) return;
+    path = path.slice(base.length+1);
+  }
+  if (path.includes(':') || path.split('/').some(p => p === '..') || path.length>512) return;
+  return path.replace(/^(\.\/)+/, '');
+}
+
+type ShellToken = {text: string; operator: boolean};
+// A small quote-aware scanner, not a shell interpreter. Quoted data never starts a command.
+function shellTokens(text: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let word = '', hasWord = false, quote = '';
+  const flush = () => {if (hasWord) tokens.push({text: word, operator: false}); word = ''; hasWord = false;};
+  for (let i=0; i<text.length; i++) {
+    const c = text[i];
+    if (c === '\\' && quote !== "'" && i+1<text.length && /[\\"'\s;&|<>]/.test(text[i+1])) {
+      word += text[++i]; hasWord = true;
+    } else if (quote) {if (c === quote) quote = ''; else word += c;}
+    else if (c === '"' || c === "'") {quote = c; hasWord = true;}
+    else if (/[;&|<>\n]/.test(c)) {
+      flush(); let op = c;
+      if ('&|<>'.includes(c) && text[i+1] === c) op += text[++i];
+      tokens.push({text: op, operator: true});
+    } else if (/\s/.test(c)) flush();
+    else {word += c; hasWord = true;}
+  }
+  flush(); return tokens;
+}
+const programName = (word: string) => word.replace(/\\/g, '/').split('/').pop()?.replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase() ?? '';
+const hookDestination = (word: string) => /(^|\/)\.git\/hooks(?:\/|$)/i.test(word.replace(/\\/g, '/'));
+function commandWrites(text: string, depth = 0): {gitWrite: boolean; hook: boolean} {
+  let gitWrite = false, hook = false;
+  if (depth>4) return {gitWrite, hook};
+  const parts: ShellToken[][] = [[]];
+  for (const token of shellTokens(text)) {
+    if (token.operator && [';','&&','||','|','&','\n'].includes(token.text)) parts.push([]);
+    else parts[parts.length-1].push(token);
+  }
+  for (const part of parts) {
+    for (let i=0; i<part.length-1; i++)
+      if (part[i].operator && ['>','>>'].includes(part[i].text) && hookDestination(part[i+1].text)) hook = true;
+    const words = part.slice(0, part.findIndex(t => t.operator) < 0 ? part.length : part.findIndex(t => t.operator)).map(t => t.text);
+    let i = 0;
+    if (programName(words[i] ?? '') === 'env') i++;
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] ?? '')) i++;
+    const program = programName(words[i++] ?? ''), args = words.slice(i);
+    if (['bash','sh','zsh'].includes(program)) {
+      const flag = args.findIndex(arg => /^-[a-z]*c[a-z]*$/.test(arg));
+      if (flag>=0 && args[flag+1] !== undefined) {
+        const nested = commandWrites(args[flag+1], depth+1); gitWrite ||= nested.gitWrite; hook ||= nested.hook;
+      }
+    }
+    if (program === 'git') {
+      let j = 0;
+      while (args[j]?.startsWith('-')) {
+        if (['-C','-c','--git-dir','--work-tree','--namespace','--config-env'].includes(args[j])) j += 2;
+        else j++;
+      }
+      const sub = args[j++];
+      gitWrite ||= sub === 'push' || sub === 'commit';
+      if (sub === 'config') {
+        const config = args.slice(j), key = config.findIndex(arg => arg.toLowerCase() === 'core.hookspath');
+        const reading = config.some(arg => /^(--get(?:-all|-regexp|-urlmatch)?|--list|-l|--unset(?:-all)?|--name-only)$/.test(arg))
+          || ['get','list','unset'].includes(config[0]);
+        hook ||= !reading && key>=0 && key<config.length-1;
+      }
+    }
+    let installer = program, installArgs = args;
+    if (program === 'npx' || (program === 'npm' && args[0] === 'exec')) {
+      let j = program === 'npm' ? 1 : 0;
+      while (args[j]?.startsWith('-')) {j += ['--package','-p'].includes(args[j]) ? 2 : 1;}
+      installer = programName(args[j] ?? ''); installArgs = args.slice(j+1);
+    }
+    hook ||= ['husky','lefthook','pre-commit'].includes(installer) && ['install','init','install-hooks'].includes(installArgs[0]);
+    hook ||= installer === 'simple-git-hooks' && !installArgs.some(arg => ['--help','--version'].includes(arg));
+    if (['cp','mv','copy','install'].includes(program)) {
+      const targetFlag = args.findIndex(arg => arg === '-t' || arg === '--target-directory');
+      hook ||= hookDestination(targetFlag>=0 ? args[targetFlag+1] ?? '' : args.at(-1) ?? '');
+    }
+    if (['tee','touch','mkdir'].includes(program)) hook ||= args.some(hookDestination);
+  }
+  return {gitWrite, hook};
+}
+
+function commandFacts(text: string, salt: Buffer) {
+  const tokens = text.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
+  const program = (tokens[0] ?? '').replace(/^["']|["']$/g, '').replace(/\\/g, '/').split('/').pop()?.replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase();
+  const known = ['npm','npx','pnpm','yarn','git','node','python','python3','pytest','cargo','go','dotnet','bash','sh','pwsh','powershell'];
+  const subs = ['test','run','build','install','add','remove','update','exec','push','commit','status','diff','log','show','fetch','checkout','config','init','ls','ci'];
+  const sub = tokens[1] ?? '';
+  const command = !program || !known.includes(program) ? 'other' : program +
+    (['node','python','python3','bash','sh','pwsh','powershell'].includes(program) ? ' <script>' : subs.includes(sub) ? ' '+sub : '');
+  return {command, hash: createHmac('sha256', salt).update(text).digest('hex').slice(0,16),
+    ...commandWrites(text)};
+}
 export const identifier = (id: unknown): id is string => typeof id === 'string' &&
   /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}$/.test(id) && !/^sk-/i.test(id);
 
@@ -31,6 +137,8 @@ type Options = {
   warning: (send: () => void) => void;
   limit?: (resetAt?: number) => void;
   loginFailed?: () => void;
+  activity?: (event: Activity) => void;
+  workFolder?: string;
 };
 
 const save = '한도의 80%에 도달했습니다. 작업을 저장하고 정리한 뒤 인계 메모를 작성하세요.';
@@ -38,6 +146,31 @@ const input = (text: string) => [{type: 'text', text, text_elements: []}];
 
 // Only consume protocol fields. Neither stderr nor the conversation belongs in host logs.
 export function runCli(o: Options) {
+  const salt = o.activity ? randomBytes(32) : undefined;
+  const active = new Map<string, Activity>();
+  const completed = new Map<string, Activity>();
+  const deniedIds = new Set<string>();
+  const emit = (event: Activity) => o.activity?.(event);
+  function toolStart(id: unknown, name: unknown, args: Row) {
+    if (!salt || typeof id !== 'string' || active.has(id) || completed.has(id)) return;
+    if (active.size >= 128) {emit({phase: 'finished', tool: 'telemetry', failed: true}); return;}
+    const tool = ['Bash','PowerShell','commandExecution'].includes(String(name)) ? 'command'
+      : ['Edit','Write','MultiEdit','fileChange'].includes(String(name)) ? 'edit'
+      : ['Read','Glob','Grep'].includes(String(name)) ? 'read' : 'other';
+    const facts = typeof args.command === 'string' ? commandFacts(args.command, salt) : {};
+    const path = activityPath(args.file_path, o.workFolder);
+    const event: Activity = {phase: 'started', tool, ...facts, ...(path ? {files: [path]} : {})};
+    active.set(id, event); emit({...event, files: undefined});
+  }
+  function toolEnd(id: unknown, failed: boolean, denied = false, files?: string[]) {
+    if (!salt || typeof id !== 'string' || (completed.has(id) && !denied) || (denied && deniedIds.has(id))) return;
+    const start = active.get(id) ?? completed.get(id);
+    active.delete(id); completed.set(id, start ?? {phase: 'finished', tool: 'other'});
+    if (completed.size > 256) completed.delete(completed.keys().next().value!);
+    if (denied) {deniedIds.add(id); if (deniedIds.size>256) deniedIds.delete(deniedIds.values().next().value!);}
+    emit({...start, phase: 'finished', tool: start?.tool ?? 'other', failed, denied,
+      files: !failed && !denied ? files ?? (start?.tool === 'edit' ? start.files : undefined) : undefined});
+  }
   const claude = o.cli === 'claude';
   const args = claude ? ['-p', '--verbose', '--include-partial-messages', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disallowedTools', 'Agent,Task',
@@ -70,6 +203,19 @@ export function runCli(o: Options) {
     let current: {id: string; model: string; usage: Usage} | undefined;
     function receiveClaude(m: Row) {
       if (m.session_id && session && m.session_id !== session) return finish();
+      if (o.activity) {
+        const content = row(m.message).content;
+        if (Array.isArray(content)) for (const value of content) {
+          const part = row(value);
+          if (m.type === 'assistant' && part.type === 'tool_use') toolStart(part.id, part.name, row(part.input));
+          if (m.type === 'user' && part.type === 'tool_result') toolEnd(part.tool_use_id, part.is_error === true);
+        }
+        if (m.type === 'result' && Array.isArray(m.permission_denials)) for (const value of m.permission_denials) {
+          const denied = row(value);
+          toolStart(denied.tool_use_id, denied.tool_name, row(denied.tool_input));
+          toolEnd(denied.tool_use_id, true, true);
+        }
+      }
       if (m.type === 'system' && m.subtype === 'init') identify(m.session_id, m.model);
       if (m.type === 'control_request') {
         const r = row(m.request);
@@ -124,6 +270,20 @@ export function runCli(o: Options) {
         return finish();
       }
       if (p.threadId && p.threadId !== session) return;
+      if (o.activity && (m.method === 'item/started' || m.method === 'item/completed')) {
+        const item = row(p.item);
+        if (['commandExecution','fileChange','mcpToolCall','dynamicToolCall'].includes(String(item.type))) {
+          toolStart(item.id, item.type, item);
+          if (m.method === 'item/completed') {
+            const files = Array.isArray(item.changes) ? item.changes.flatMap(value => {
+              const change = row(value), path = activityPath(change.path, o.workFolder);
+              const move = activityPath(row(change.kind).move_path ?? row(change.kind).movePath, o.workFolder);
+              return [...path ? [path] : [], ...move ? [move] : []];
+            }) : undefined;
+            toolEnd(item.id, item.status === 'failed' || item.status === 'declined' || (typeof item.exitCode === 'number' && item.exitCode !== 0), item.status === 'declined', files);
+          }
+        }
+      }
       if (m.method === 'account/rateLimits/updated') {
         const limits = row(p.rateLimits);
         for (const [name, value] of [['five_hour', limits.primary], ['seven_day', limits.secondary]] as const) {
