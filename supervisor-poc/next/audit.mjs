@@ -213,6 +213,7 @@ export function modelTokenTable({claude, taskSummaries, auditRows, readSummary})
     addUsage(agyAudit, summary?.tokens?.agy ?? {input: row.agyTokens});
   }
 
+  /** @type {[string, {input: number, cached: number, output: number} | null][]} */
   const rows = [
     ['Claude', claude.hasUsage ? {input: claude.tokens.input, cached: claude.tokens.cache, output: claude.tokens.output} : null],
     ['Codex(과제)', codexTask],
@@ -600,7 +601,7 @@ ${reportRel}에 한국어 마크다운으로 작성. 수정은 이 파일만.
 export function aiDecision(flagCount, {ai = false, dailyAi = true, lastAiAt = null, now = new Date()} = {}) {
   if (flagCount > 0) return {run: true, reason: 'flags'};
   if (ai) return {run: true, reason: 'forced'};
-  if (dailyAi && (!lastAiAt || now - new Date(lastAiAt) >= 24 * 3600e3)) return {run: true, reason: 'daily'};
+  if (dailyAi && (!lastAiAt || +now - +new Date(lastAiAt) >= 24 * 3600e3)) return {run: true, reason: 'daily'};
   return {run: false, reason: 'no-flags'};
 }
 export function skipReport(factsText, factsRel, when = new Date()) {
@@ -614,6 +615,7 @@ export function skipReport(factsText, factsRel, when = new Date()) {
 }
 export const lastAiAt = rows => rows.filter(e => e?.report && !e.aiSkipped && e.status === 'REVIEW_PENDING').map(e => e.at).sort().pop() || null;
 
+/** @param {{scriptDir?: string, home?: string, git?: (...args: string[]) => Promise<string>, argv?: string[], clock?: () => Date, execute?: typeof run, sleep?: (ms: number) => Promise<void>}} [options] */
 export async function runAudit({scriptDir: scripts = scriptDir, home = os.homedir(), git: injectedGit, argv = args, clock = () => new Date(), execute = run, sleep = ms => new Promise(r => setTimeout(r, ms))} = {}) {
   const root = path.resolve(scripts, path.basename(scripts) === 'next' ? '../..' : '..');
   const here = path.join(root, 'supervisor-poc'), auditRoot = path.join(here, 'audit');
@@ -631,7 +633,8 @@ export async function runAudit({scriptDir: scripts = scriptDir, home = os.homedi
   const lastAt = state.lastAt ? new Date(state.lastAt) : null;
   const newTasks = lines(path.join(here, 'tasks.jsonl')).filter(l => { try { return !lastAt || new Date(JSON.parse(l).at) > lastAt; } catch { return false; } }).length;
   if (!evaluationDue && !opt('--force') && !opt('--facts-only') && !newTasks) { console.log(`[audit] ${now.toISOString()} 지난 감사 이후 Supervisor 과제 없음(개별 사용) → 건너뜀(토큰 0)`); return; }
-  const since = opt('--since') && opt('--since') !== true ? new Date(opt('--since')) : state.lastAt ? new Date(state.lastAt) : new Date(clock().getTime() - 72 * 3600e3);
+  const sinceOption = opt('--since');
+  const since = sinceOption && typeof sinceOption === 'string' ? new Date(sinceOption) : state.lastAt ? new Date(state.lastAt) : new Date(clock().getTime() - 72 * 3600e3);
   const id = stamp(now);
   const dir = path.join(auditRoot, id); fs.mkdirSync(dir, {recursive: true});
   const {text, dirs} = await collect(since, {root, here, git, home, now});

@@ -58,6 +58,6 @@ export interface OrgIssue {path: string; message: string}
 export function allowed(kind: unknown, agent: unknown): {ok: true} | {ok: false; reason: string};
 export function validateOrg(value: unknown): {ok: boolean; errors: OrgIssue[]; warnings: OrgIssue[]};
 export function relationsOf(org: Org): [string, Relation, string][];
-export function effectiveLimits(org: Org, teamId: string): Record<TeamLimit | 'teamsRunning', EffectiveLimit>;
+export function effectiveLimits(org: Pick<Org, 'tenants'>, teamId: string): Record<TeamLimit | 'teamsRunning', EffectiveLimit>;
 // team 단계에서는 teamIds에 있는 모든 팀의 코디네이터가 승인한다. 작성자는 승인할 수 없다.
 export function requiredApprover(org: Org, change: Change): {level: ApprovalLevel; teamIds: string[]};

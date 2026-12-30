@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "tsx backend/index.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.supervisor.json",
     "test": "tsx --test tests/*.test.ts",
     "test:supervisor": "tsx --test supervisor-poc/next/test/*.test.mjs"
   },

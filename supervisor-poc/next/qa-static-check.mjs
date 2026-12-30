@@ -1,3 +1,4 @@
+/// <reference lib="es2023.array" />
 import {parseSync} from 'rolldown/utils';
 
 export const findBuildCheck = (checks = []) => checks.findLast(c => c.npm?.[0] === 'run' && c.npm[1] === 'build');

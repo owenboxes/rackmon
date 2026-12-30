@@ -47,7 +47,9 @@ if (kind && !delegatesQa) {
 const feedbackFile = kind === 'rework' ? path.join(runDir, 'qa-feedback.md') : input;
 const recordRun = ['new', 'verify', 'rework', 'recheck', 'recover'].includes(dispatchAction)
   ? (await import('./dispatch.mjs')).recordRun : null;
+/** @type {[string, string[]]} */
 const CODEX = [process.execPath, [path.join(os.homedir(), 'AppData/Roaming/npm/node_modules/@openai/codex/bin/codex.js')]];
+/** @type {[string, string[]]} */
 const AGY = [path.join(os.homedir(), 'AppData/Local/agy/bin/agy.exe'), []];
 // Test-only stand-in for both agents (no model calls). Honoured only for a script inside supervisor-poc/t6-*/.
 const fake = process.env.SUPERVISOR_TEST_AGENT && path.resolve(process.env.SUPERVISOR_TEST_AGENT);
@@ -243,6 +245,18 @@ function releaseReservation(code) {
     if (code === 0) process.exitCode = 1;
   }
 }
+/** @type {import('node:child_process').ChildProcess | undefined | null} */
+run.activeChild = undefined;
+/**
+ * @param {[string, string[]]} command
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {string | null} [outFile]
+ * @param {Record<string, string> | null} [env]
+ * @param {number} [timeoutMs]
+ * @param {number} [idleMs]
+ * @param {boolean} [isolated]
+ */
 function run([exe, pre], args, cwd, outFile, env, timeoutMs, idleMs, isolated = false) {
   return new Promise(resolve => {
     const p = spawn(exe, [...pre, ...args], {cwd, env: env ? {...process.env, ...env} : process.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']});
@@ -429,6 +443,7 @@ async function checks(n, record = true) {
     if (!record) emit('check_finished', finished);
     const m = (r.out + r.err).match(/^# pass (\d+)/m);
     const output = (r.out + r.err).trim() + (reason ? '\n' + reason : '');
+    /** @type {{name: string, pass: boolean, code: number, seconds: number, timedOut?: boolean, stalled?: boolean, reason?: string, count: number | null, output: string, full?: string, rel?: string}} */
     const result = {name: c.name, pass, code: r.code, seconds, ...killed, count: c.countTests && m ? Number(m[1]) : null, output: output.slice(-1500)};
     if (!pass) {
       const file = `check-${n}-${i + 1}.log`;
@@ -629,7 +644,7 @@ function parallelExemptions() {
   try {
     // The index contains lifecycle rows; owns and hashes live in task.json and run/summary.json.
     const latest = new Map();
-    for (const row of fs.readFileSync(path.join(here, 'tasks.jsonl'), 'utf8').split('\n').filter(Boolean).map(JSON.parse)) {
+    for (const row of fs.readFileSync(path.join(here, 'tasks.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))) {
       latest.set(JSON.stringify([row.task, row.dir]), row);
     }
     for (const row of latest.values()) {
@@ -744,6 +759,7 @@ async function agyVerify(state) {
   const before = parallelSnapshot();
   if (feedback.length) log.push(`Claude 재작업 피드백 ${feedback.length}건을 AGY 확인에 전달`);
   line('▶', 'AGY QA 스크립트 준비', rework);
+  /** @type {{ok: boolean, status?: string, why?: string, conv?: string, denied?: unknown[], v?: {ready?: boolean, note?: string, verdict?: string, reason?: string, evidence?: string[]}}} */
   let t = await agyTurn(prep, PREP, conv, agyNo());
   let fix = 0;
   for (;;) {

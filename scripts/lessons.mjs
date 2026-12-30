@@ -187,8 +187,10 @@ try {
   };
   check(Object.hasOwn(allowed, cmd), '사용법: lessons.mjs add | index | get | revise | adopt | flag | retire | rollback');
   check(Object.keys(v).every(k => k === 'file' || allowed[cmd].includes(k)), '명령에 맞는 항목을 입력하세요.');
-  check(v.file === undefined || v.file.trim(), '파일 경로를 확인하세요.');
-  const file = v.file ? path.resolve(v.file) : path.join(root, 'lessons/lessons.json');
+  // Only --evidence is repeatable in the parser schema above.
+  const fileOption = /** @type {string | undefined} */ (v.file);
+  check(fileOption === undefined || fileOption.trim(), '파일 경로를 확인하세요.');
+  const file = fileOption ? path.resolve(fileOption) : path.join(root, 'lessons/lessons.json');
   if (cmd === 'index' || cmd === 'get') {
     const rows = [], held = [];
     for (const row of read(file).filter(usable)) {

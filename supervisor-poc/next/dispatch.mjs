@@ -1,3 +1,4 @@
+/// <reference lib="es2023.array" />
 // Claude ↔ Supervisor 연결 (A1). Claude가 과제 명세를 넘기면 검증 → 과제 폴더 생성 → supervisor.mjs 실행 → 짧은 요약을 돌려준다.
 //   node dispatch.mjs check  <spec.json>           명세 검증만
 //   node dispatch.mjs new    <spec.json>           검증 + <spec.name>/task.json 생성 + 실행
@@ -827,13 +828,15 @@ function tidyReport() {
       missing.push(history.at(-1));
     }
   }
-  const groups = [
+  /** @type {[string, (string | {task: number, dir: string})[]][]} */
+  const entries = [
     [`CHOICE_PENDING ${choices.length}개`, choices],
     [`승인 대기 ${approvals.length}개`, approvals],
     ['기록 누락', missing],
     ['승인 팝업 가림 — run/으로 옮기기', extra],
     ['실행 중 잠금', running],
-  ].filter(([, items]) => items.length);
+  ];
+  const groups = entries.filter(([, items]) => items.length);
   const lines = groups.map(([label, items]) => {
     const preview = items.slice(0, 5).map(item => typeof item === 'string' ? item : '#' + item.task);
     const remaining = items.length - preview.length;
@@ -879,6 +882,7 @@ export function brief(dir) {
 function runSupervisor(dir, extra, action) {
   return new Promise(res => {
     const args = action ? [extra[0] ?? '', extra[1] ?? '', action] : extra;
+    /** @type {import('node:child_process').StdioOptions} */
     const stdio = ['ignore', 'inherit', 'inherit'];
     if (extra[0] === '--queue-reserved') stdio.push('ipc');
     const p = spawn(process.execPath, [path.join(here, 'supervisor.mjs'), path.join(dir, 'task.json'), ...args], {cwd: here, shell: false, windowsHide: true, stdio});
