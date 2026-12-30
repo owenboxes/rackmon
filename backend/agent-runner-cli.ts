@@ -4,7 +4,7 @@ import {count, normalizeUsage, row, type Row, type Usage} from '../shared/run-us
 
 export type Cli = 'claude' | 'codex';
 export type Snapshot = {input_tokens: number; cached_input_tokens: number; cache_write_input_tokens: number; output_tokens: number};
-export type Rates = Partial<Record<'five_hour' | 'seven_day', {utilization: number; resetsAt: number}>>;
+export type Rates = Partial<Record<'five_hour' | 'seven_day', {utilization: number; resetsAt?: number}>>;
 export type Measurement = {model: string; id: string; usage?: Usage; total?: Snapshot};
 export const identifier = (id: unknown): id is string => typeof id === 'string' &&
   /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}$/.test(id) && !/^sk-/i.test(id);
@@ -29,6 +29,8 @@ type Options = {
   allow: () => boolean;
   launch: (args: string[]) => ReturnType<Launch>;
   warning: (send: () => void) => void;
+  limit?: (resetAt?: number) => void;
+  loginFailed?: () => void;
 };
 
 const save = '한도의 80%에 도달했습니다. 작업을 저장하고 정리한 뒤 인계 메모를 작성하세요.';
@@ -45,6 +47,7 @@ export function runCli(o: Options) {
   const child = o.launch(args);
   return new Promise<boolean>(resolve => {
     let ended = false, buffer = '', session = o.session ?? (claude ? o.initial : undefined), model = o.model, turn = '', ready = false;
+    let resetAt: number | undefined;
     const finish = (ok = false) => {
       if (ended) return;
       ended = true;
@@ -77,11 +80,18 @@ export function runCli(o: Options) {
         const r = row(m.rate_limit_info), key = r.rateLimitType;
         for (const name of ['five_hour', 'seven_day'] as const) {
           const w = row(row(r.unifiedWindows)[name] ?? (key === name ? r : null));
-          if (typeof w.utilization === 'number' && w.utilization >= 0 && w.utilization <= 1 && count(w.resetsAt)) {
-            o.rate({[name]: {utilization: w.utilization, resetsAt: w.resetsAt}});
+          if (typeof w.utilization === 'number' && w.utilization >= 0 && w.utilization <= 1) {
+            o.rate({[name]: {utilization: w.utilization, resetsAt: count(w.resetsAt) ? w.resetsAt : undefined}});
+            if (w.utilization === 1 && count(w.resetsAt)) resetAt = Math.max(resetAt ?? 0, w.resetsAt*1000);
           }
         }
+        if (r.status === 'rejected' && ['five_hour','seven_day'].includes(String(key)))
+          o.limit?.(count(r.resetsAt) ? r.resetsAt*1000 : resetAt);
       }
+      if ((m.type === 'assistant' && m.error === 'rate_limit') ||
+          (m.type === 'error' && row(m.error).type === 'rate_limit_error')) o.limit?.(resetAt);
+      if ((m.type === 'assistant' && m.error === 'authentication_failed') ||
+          (m.type === 'error' && row(m.error).type === 'authentication_error')) o.loginFailed?.();
       // The assistant envelope repeats the initial output estimate, even after a tool call.
       if (m.type === 'stream_event') {
         const event = row(m.event);
@@ -109,8 +119,21 @@ export function runCli(o: Options) {
     }
     function receiveCodex(m: Row) {
       const p = row(m.params), result = row(m.result);
-      if (m.error && m.id !== 4) return finish();
+      if (m.error && m.id !== 4) {
+        if (row(row(m.error).data).codexErrorInfo === 'usageLimitExceeded') o.limit?.(resetAt);
+        return finish();
+      }
       if (p.threadId && p.threadId !== session) return;
+      if (m.method === 'account/rateLimits/updated') {
+        const limits = row(p.rateLimits);
+        for (const [name, value] of [['five_hour', limits.primary], ['seven_day', limits.secondary]] as const) {
+          const w = row(value);
+          if (typeof w.usedPercent === 'number' && w.usedPercent >= 0 && w.usedPercent <= 100) {
+            o.rate({[name]: {utilization: w.usedPercent/100, resetsAt: count(w.resetsAt) ? w.resetsAt : undefined}});
+            if (w.usedPercent === 100 && count(w.resetsAt)) resetAt = Math.max(resetAt ?? 0, w.resetsAt*1000);
+          }
+        }
+      }
       if (m.id === 1) {
         send({method: 'initialized', params: {}});
         send({id: 2, method: session?'thread/resume': 'thread/start', params: {...(session?{threadId: session}: {}),
@@ -130,6 +153,7 @@ export function runCli(o: Options) {
           count(last.inputTokens) ? last.inputTokens + (count(last.outputTokens)?last.outputTokens: 0) : undefined);
       } else if (m.method === 'turn/completed') {
         const outcome = row(p.turn);
+        if (outcome.id === turn && outcome.status === 'failed' && row(outcome.error).codexErrorInfo === 'usageLimitExceeded') o.limit?.(resetAt);
         finish(!!turn && outcome.id === turn && outcome.status === 'completed');
       } else if (m.method && m.id !== undefined) send({id: m.id, error: {code: -32601, message: '지원하지 않습니다.'}});
     }

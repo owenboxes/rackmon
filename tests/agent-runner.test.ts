@@ -2,20 +2,217 @@ import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync, readdirSync} from 'node:fs';
+import {mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync, readdirSync, copyFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {configuredTask, TeamRunner, type Task} from '../backend/agent-runner.js';
 import {readHistory} from '../backend/agent-runner-history.js';
+import {AccountBlocks} from '../backend/account-switch.js';
 
 const haiku = 'claude-haiku-5-5', luna = 'gpt-6-luna';
+
+test('B6 missing Claude account fails plainly before reserving or creating a sandbox', async t => {
+  const f = fixture(t); delete f.task.accounts;
+  await assert.rejects(f.runner.run(f.task), /Claude.*계정.*accounts/);
+  assert.ok(!f.events.includes('create'));
+  assert.ok(!f.events.includes('reserve'));
+});
+
+test('B1 unregistered names are refused before a turn', async t => {
+  const f = fixture(t); f.fault('missing-account');
+  const result = await f.runner.run(f.task);
+  assert.equal(result.status, 'failed');
+  assert.match(result.reason!, /등록/);
+  assert.ok(!f.events.includes('launch'));
+});
+
+test('B2/B3/E limit switches once after process stop, same session and model, durable records', async t => {
+  const f = fixture(t); f.task.accountSwitch = {claude: true}; f.fault('limit');
+  const result = await f.runner.run(f.task);
+  assert.equal(result.status, 'pass');
+  assert.equal(f.sessions.length, 2);
+  assert.equal(new Set(f.sessions).size, 1);
+  assert.ok(f.events.indexOf('kill-main') < f.events.lastIndexOf('launch'));
+  assert.equal(result.agents[0].account, 'account:two');
+  assert.equal(result.switches?.length, 1);
+  assert.deepEqual([result.switches?.[0].from, result.switches?.[0].to], ['account:one','account:two']);
+  const resumed = await f.restart().run(f.task, true);
+  assert.equal(resumed.agents[0].account, 'account:two');
+  assert.equal(resumed.switches?.length, 1);
+  for (const file of readdirSync(f.dir,{recursive:true,withFileTypes:true})) if(file.isFile())
+    assert.doesNotMatch(readFileSync(join(file.parentPath,file.name),'utf8'),/aw-one|aw-two|private-|@/);
+});
+
+test('B5 unrecognised failures and expired login never switch', async t => {
+  for (const fault of ['login', 'unrecognised']) {
+    const f = fixture(t); f.task.accountSwitch = {claude: true}; f.fault(fault);
+    const result = await f.runner.run(f.task);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.switches?.length ?? 0, 0);
+    assert.equal(f.sessions.length, 1);
+    if (fault === 'login') assert.match(result.reason!, /로그인/);
+  }
+});
+
+test('A5/C/D1 limit waits or stops without ordinary retry or another call on resume', async t => {
+  for (const cli of ['claude', 'codex'] as const) {
+    const f = fixture(t, cli); f.fault('limit');
+    const result = await f.runner.run(f.task);
+    assert.equal(result.status, cli === 'codex' ? 'waiting' : 'stopped');
+    assert.match(result.reason!, /한도/);
+    assert.equal(f.sessions.length, 1);
+    const before = f.events.filter(s => s === 'reserve').length;
+    const again = await f.restart().run(f.task, true);
+    assert.equal(again.status, result.status);
+    assert.equal(f.sessions.length, 1);
+    assert.equal(f.events.filter(s => s === 'reserve').length, before);
+    if (cli === 'codex') assert.match(result.continueWith!, /run\(task, true\)/);
+  }
+});
+
+test('C login-change confirmation clears only Codex and refuses another running Codex team', async t => {
+  const f = fixture(t, 'codex'); f.fault('limit');
+  await f.runner.run(f.task);
+  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.json'));
+  await blocks.block({account: 'account:one', agent: 'claude', reason: 'limit', at: Date.now()});
+  const other = {...f.runner.status(f.task.id), status: 'running'};
+  writeFileSync(join(f.dir, 'other.json'), JSON.stringify(other));
+  assert.match((await f.runner.run(f.task,true)).reason!,/task:other/);
+  await assert.rejects(f.runner.confirmCodexLogin(f.task.id), /task:other/);
+  assert.equal(blocks.read().length, 2);
+  writeFileSync(join(f.dir, 'other.json'), JSON.stringify({...other, status: 'waiting'}));
+  await f.runner.confirmCodexLogin(f.task.id);
+  assert.equal(blocks.read().length, 1);
+  assert.equal(blocks.read()[0].agent, 'claude');
+  const again = await f.runner.run(f.task, true);
+  assert.equal(again.status, 'waiting');
+  assert.equal(f.sessions.length, 2);
+  assert.equal(new Set(f.sessions).size, 1);
+  assert.equal(blocks.read().length, 2);
+  await f.runner.confirmCodexLogin(f.task.id);
+  f.fault('');
+  assert.equal((await f.runner.run(f.task, true)).status, 'pass');
+  assert.equal(new Set(f.sessions).size, 1);
+});
+
+test('C known Codex reset blocks every resume until expiry with no new calls', async t => {
+  const f=fixture(t,'codex');f.fault('limit');await f.runner.run(f.task);
+  const file=join(f.dir,'account-blocks.json'),blocks=new AccountBlocks(file),resetAt=Date.now()+60000;
+  await blocks.block({account:'codex-pc',agent:'codex',at:Date.now(),resetAt,reason:'limit'});
+  const state=await f.restart().run(f.task,true);
+  assert.equal(state.status,'waiting');assert.equal(state.waitUntil,resetAt);assert.equal(f.sessions.length,1);
+  writeFileSync(file,JSON.stringify(blocks.read().map(b=>({...b,resetAt:Date.now()-1}))));
+  f.fault('');assert.equal((await f.restart().run(f.task,true)).status,'pass');
+  assert.equal(f.sessions.length,2);assert.equal(new Set(f.sessions).size,1);
+});
+
+test('D1 waiting after a crashed team stops its old sandbox and releases its reservation', async t => {
+  const f=fixture(t,'codex');await f.runner.run(f.task);
+  const state=f.runner.status(f.task.id);state.status='running';state.agents[0].active=true;
+  writeFileSync(join(f.dir,'x.json'),JSON.stringify(state));
+  await new AccountBlocks(join(f.dir,'account-blocks.json')).block({account:'codex-pc',agent:'codex',at:Date.now(),reason:'limit'});
+  const before=f.events.length;
+  const waiting=await f.restart().run(f.task,true);
+  assert.equal(waiting.status,'waiting');assert.equal(waiting.agents[0].active,false);
+  assert.ok(f.events.slice(before).includes('off'));assert.ok(f.events.slice(before).includes('release'));
+  assert.ok(!f.events.slice(before).includes('reserve'));assert.equal(f.sessions.length,1);
+});
+
+test('B4 shared account rejection moves each Claude agent once', async t => {
+  const f = fixture(t); f.task.accountSwitch = {claude: true}; f.fault('limit');
+  f.task.agents.push({...f.task.agents[0], role: 'role:second'});
+  const result = await f.runner.run(f.task);
+  assert.equal(result.status, 'pass');
+  assert.equal(result.switches?.length, 2);
+  assert.deepEqual(result.agents.map(a => a.account), ['account:two', 'account:two']);
+  assert.equal(new Set(f.sessions).size, 2);
+  assert.equal(f.sessions.length, 4);
+});
+
+test('B2 account-limit handling preserves the requested model through switching and waiting', async t => {
+  for (const wait of [false,true]) {
+    const f=fixture(t);f.task.accountSwitch={claude:true};
+    await f.runner.run(f.task);
+    if(wait) await new AccountBlocks(join(f.dir,'account-blocks.json')).block({account:'account:two',agent:'claude',at:Date.now(),reason:'limit'});
+    f.runner.model(f.task.id,'role:x','claude-sonnet-5-5');f.fault('limit');
+    const result=await f.runner.run(f.task,true);
+    assert.equal(result.status,wait?'waiting':'pass');
+    assert.equal(result.agents[0].model,'claude-sonnet-5-5');
+    assert.equal(new Set(f.sessions).size,1);
+    const records=readFileSync(join(f.dir,'runs.jsonl'),'utf8').trim().split(/\r?\n/).map(s=>JSON.parse(s));
+    assert.ok(records.slice(1).every(r=>r.model==='claude-sonnet-5-5'));
+  }
+});
+
+test('A3/A4/B3/D all blocked waits without memory admission and expiry resumes the same session', async t => {
+  const f = fixture(t); f.task.accountSwitch = {claude: true};
+  await f.runner.run(f.task);
+  const blocks = new AccountBlocks(join(f.dir, 'account-blocks.json')), now = Date.now();
+  for (const account of f.task.accounts!) await blocks.block({account, agent: 'claude', at: now, resetAt: now+60000, reason: 'limit'});
+  const before = f.events.filter(e => e === 'reserve').length;
+  const waiting = await f.restart().run(f.task, true);
+  assert.equal(waiting.status, 'waiting');
+  assert.equal(waiting.waitUntil, now+60000);
+  assert.equal(waiting.waitingAccounts?.length, 2);
+  assert.equal(f.events.filter(e => e === 'reserve').length, before);
+  assert.equal(f.sessions.length, 1);
+  // Simulate time passing in the persisted host-owned record, without sleeping.
+  writeFileSync(join(f.dir, 'account-blocks.json'), JSON.stringify(blocks.read().map(b => ({...b, resetAt: now-1}))));
+  assert.equal((await f.restart().run(f.task, true)).status, 'pass');
+  assert.equal(new Set(f.sessions).size, 1);
+});
+
+test('A2/E team token, USD and time limits never switch or create account blocks', async t => {
+  for (const limits of [{tokens:10},{usd:0.00000001},{taskMs:0},{callMs:10}]) {
+    const f = fixture(t); f.task.accountSwitch = {claude: true}; f.task.limits = limits;
+    if ('callMs' in limits) f.fault('silent');
+    const state = await f.runner.run(f.task);
+    assert.equal(state.status, 'stopped');
+    assert.equal(state.switches?.length ?? 0, 0);
+    assert.equal(new AccountBlocks(join(f.dir, 'account-blocks.json')).read().length, 0);
+  }
+});
+
+test('A5 runtime configuration requires an explicit boolean before charging another account', async t => {
+  const f=fixture(t);
+  await assert.rejects(f.runner.run({...f.task,accountSwitch:{claude:'false'} as any}),/자동 전환/);
+  assert.ok(!f.events.includes('reserve'));
+});
+
+test('E CLI shows safe switches, unknown waits, one warning and explicit login confirmation', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-team-cli-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  mkdirSync(join(dir,'scripts')); mkdirSync(join(dir,'backend'));
+  copyFileSync('scripts/team.mjs',join(dir,'scripts','team.mjs'));
+  writeFileSync(join(dir,'backend','agent-runner.ts'), `
+    const state={status:'waiting',reason:'계정 한도',agents:[],
+      switches:[{at:1,from:'account:one',to:'account:two'}],waitingAccounts:[{account:'account:two'}],continueWith:'run(task, true)'};
+    export const configuredTask=async(_,t)=>({...t,accountSwitch:{claude:true}});
+    export const createRunner=()=>({run:async()=>state,status:()=>state,stop:()=>{},confirmCodexLogin:async()=>console.log('로그인 변경 확인')});
+  `);
+  // Resolve tsx from the repository without adding dependencies to the temporary fixture.
+  const script = readFileSync(join(dir,'scripts','team.mjs'),'utf8').replace("from 'tsx/esm/api'", "from '"+
+    new URL('../node_modules/tsx/dist/esm/api/index.mjs',import.meta.url).href+"'");
+  writeFileSync(join(dir,'scripts','team.mjs'),script);
+  writeFileSync(join(dir,'task.json'),JSON.stringify({id:'task:x'}));
+  const run = (args: string[]) => spawnSync(process.execPath,[join(dir,'scripts','team.mjs'),...args],{encoding:'utf8'});
+  const result=run(['resume',join(dir,'task.json'),'--login-changed']);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal((result.stdout.match(/서비스 약관/g)??[]).length,1);
+  assert.match(result.stdout,/계정 전환.*account:one.*account:two/);
+  assert.match(result.stdout,/계정 대기.*account:two.*시각 모름/);
+  assert.match(result.stdout,/로그인 변경 확인/);
+  assert.match(result.stdout,/run\(task, true\)/);
+  assert.equal(run(['start',join(dir,'task.json'),'--login-changed']).status,1);
+});
 function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
   const dir = mkdtempSync(join(tmpdir(), 'aw-team-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const events: string[] = [], sent: any[] = [], sessions: string[] = [];
   const task: Task = {id: 'task:x', team: 'team:x', tenant: 'tenant:x', base: 'a'.repeat(40),
-    owns: ['a'], check: ['private-check'], agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
+    owns: ['a'], check: ['private-check'], accounts: ['account:one', 'account:two'],
+    agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
   let fault = '', calls = 0, used = 0, tokens = 10, empty = false, history: any[] = [];
   let alert: (s: string) => void, during: () => void = () => {};
   function step(s: string) {
@@ -23,6 +220,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     if (fault === s) throw Error('private-error');
   }
   const deps = {
+    accounts: async () => fault === 'missing-account' ? [] : ['aw-one', 'aw-two', 'aw-alias'],
     admission: {
       async reserve(_: unknown, memory: (s: string) => number) {
         used = memory('box');
@@ -77,7 +275,9 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
                 emit({id: req.id, result: {turn: {id: 't'+n}}});
                 emit({method: 'thread/tokenUsage/updated', params: {threadId: 'thread-1', turnId: 't'+n,
                   tokenUsage: {total: {inputTokens: tokens, cachedInputTokens: 0, outputTokens: 0}, last: {inputTokens: tokens}}}});
-                emit({method: 'turn/completed', params: {threadId: 'thread-1', turn: {id: 't'+n, status: fault === 'result'?'failed': 'completed'}}});
+                emit({method: 'turn/completed', params: {threadId: 'thread-1', turn: {id: 't'+n,
+                  status: ['result','limit'].includes(fault)?'failed': 'completed',
+                  error: fault === 'limit' ? {codexErrorInfo: 'usageLimitExceeded'} : undefined}}});
               }
               if (req.type === 'control_response') return emit({type: 'result', session_id: sid, is_error: false});
               if (req.type !== 'user' || !req.message.content.includes('private-text')) return;
@@ -85,6 +285,11 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
               if (fault === 'silent') return;
               if (fault === 'rogue') return alert('등록되지 않은 CLI');
               emit({type: 'system', subtype: 'init', session_id: sid, model});
+              if (fault === 'login' || fault === 'unrecognised' || (fault === 'limit' && account === 'aw-one')) {
+                emit({type: 'assistant', session_id: sid, error: fault === 'login' ? 'authentication_failed' :
+                  fault === 'limit' ? 'rate_limit' : 'unknown_failure'});
+                return emit({type: 'result', session_id: sid, is_error: true});
+              }
               emit({type: 'rate_limit_event', rate_limit_info: {rateLimitType: 'five_hour', utilization: 0.7, resetsAt: 123, org: 'private-org', unifiedWindows: {seven_day: {utilization: 0.4, resetsAt: 654}}}});
               const streamed = ['delta','gap','interrupted','short'].includes(fault);
               const usage = {input_tokens: tokens, output_tokens: streamed ? 8 : 0,
@@ -128,9 +333,9 @@ test('startup unwinds every failed phase and reports admission wait', async t =>
 
 test('Claude queues changes, retains A B A and account rates across recovery, redacts state', async t => {
   const f = fixture(t);
-  f.task.agents[0].account = 'alias';
+  f.task.agents[0].account = 'account:alias';
   await assert.rejects(f.runner.run(f.task), /계정/);
-  f.task.accounts = ['alias'];
+  f.task.accounts = ['account:alias'];
   f.during(() => f.runner.model('task:x', 'role:x', 'claude-sonnet-5-5'));
   const a = await f.runner.run(f.task);
   assert.equal(a.status, 'pass');
@@ -144,7 +349,7 @@ test('Claude queues changes, retains A B A and account rates across recovery, re
   assert.equal((await f.runner.run(f.task, true)).agents[0].model, haiku);
   assert.equal(new Set(f.sessions).size, 1);
   assert.ok(f.events.indexOf('recover')<f.events.lastIndexOf('launch'));
-  assert.ok(f.events.includes('alias'));
+  assert.ok(f.events.includes('aw-alias'));
   for (const file of readdirSync(f.dir, {recursive: true, withFileTypes: true})) if (file.isFile())
     assert.doesNotMatch(readFileSync(join(file.parentPath, file.name), 'utf8'), /private-|완료/);
 });
@@ -328,13 +533,17 @@ test('organization narrows limits and ownership, and rejects extra unregistered 
   const f = fixture(t);
   const dir = join(f.dir, 'data', 'org');
   mkdirSync(dir, {recursive: true});
-  writeFileSync(join(dir, 'org.json'), JSON.stringify({version: 1, tenants: [{
+  writeFileSync(join(dir, 'org.json'), JSON.stringify({version: 1, accounts:[
+    {id:'account:codex',agent:'codex',label:'C'},{id:'account:two',agent:'claude',label:'B'},{id:'account:one',agent:'claude',label:'A'}], tenants: [{
     id: 'tenant:x', name: 'X', topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, limits: {teamsRunning: 1},
+    accountSwitch:{claude:true,codex:false},
     teams: [{id: 'team:x', name: 'X', owns: ['a'], coordinator: {id: 'role:x', kind: 'team-coordinator', agent: 'claude'},
       members: [], limits: {tokensPerTask: 101, usdPerTask: 2}}]}]}));
   f.task.limits = {tokens: 999, usd: 1};
   const task = await configuredTask(f.dir, f.task);
   assert.equal(task.teamsRunning, 1);
+  assert.deepEqual(task.accounts,['account:two','account:one']);
+  assert.deepEqual(task.accountSwitch,{claude:true,codex:false});
   assert.deepEqual(task.limits, {tokens: 101, usd: 1});
   await assert.rejects(configuredTask(f.dir, {...f.task, owns: ['ab']}));
   f.task.agents.push({...f.task.agents[0], role: 'role:y'});

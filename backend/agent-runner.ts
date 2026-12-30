@@ -1,5 +1,5 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Admission} from './admission.js';
 import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
@@ -14,11 +14,13 @@ import {effectiveLimits} from '../shared/org.mjs';
 import {readOrg} from './org-store.js';
 import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-runner-cli.js';
 import {readHistory, type History} from './agent-runner-history.js';
+import {AccountBlocks, accountName, decideAccount, readingBlock, registeredAccounts, type Block, type Reading} from './account-switch.js';
 
 type Agent = {role: string; cli: Cli; model: string; prompt: string; account?: string; handoff?: string};
 export type Task = {
   id: string; tenant: string; team: string; base: string; owns: string[]; check: string[]; agents: Agent[];
   limits?: Limits; size?: Partial<Size>; teamsRunning?: number | null; accounts?: string[];
+  accountSwitch?: {claude?: boolean; codex?: boolean};
 };
 type Change = {model: string; cli: Cli; context?: number; handoff?: boolean};
 type Session = {key: string; role: string; session?: string; aliases: Record<string, string>; total?: Snapshot};
@@ -29,9 +31,14 @@ type State = {
   windows?: Record<string, number>;
   awaitingCheck?: boolean;
   applied?: boolean;
+  switches?: {at: number; reason: 'limit'; from: string; to: string}[];
+  waitingAccounts?: {account: string; resetAt?: number}[];
+  continueWith?: string;
+  waitUntil?: number;
 };
 type Guard = Awaited<ReturnType<typeof openGuard>>;
 type Deps = {
+  accounts: () => Promise<string[]>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
   box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
   tools: Pick<SandboxTools, 'check'> & {install: (name: string) => Promise<CliHashes>};
@@ -70,7 +77,12 @@ function modelAllowed(cli: Cli, model: string, limits: Limits) {
     throw Error('에이전트와 모델 이름을 확인하세요.');
   if (limits.usd != null && priceUsage(model, zero).usd === null) throw Error('모델 단가를 알 수 없습니다.');
 }
-function validate(t: Task) {
+function validate(t: Task, configured = true) {
+  if (t.accountSwitch !== undefined && (!t.accountSwitch || typeof t.accountSwitch !== 'object' ||
+      Array.isArray(t.accountSwitch) || Object.entries(t.accountSwitch).some(([key, value]) =>
+        !['claude','codex'].includes(key) || typeof value !== 'boolean'))) throw Error('계정 자동 전환 설정은 참 또는 거짓으로 지정하세요.');
+  if (t.accounts !== undefined && (!Array.isArray(t.accounts) || new Set(t.accounts).size !== t.accounts.length))
+    throw Error('계정 목록을 확인하세요.');
   if (!ref(t.id, 'task') || !ref(t.team, 'team') || !ref(t.tenant, 'tenant') || !/^[a-f0-9]{40}$/.test(t.base) ||
       !Array.isArray(t.agents) || !t.agents.length || t.agents.length > 5 ||
       new Set(t.agents.map(a => a.role)).size !== t.agents.length) throw Error('과제와 에이전트 구성을 확인하세요.');
@@ -78,8 +90,11 @@ function validate(t: Task) {
       !t.check.every(arg => typeof arg === 'string')) throw Error('담당 파일과 검사 방법을 확인하세요.');
   for (const a of t.agents) {
     if (!ref(a.role, 'role') || typeof a.prompt !== 'string' || !a.prompt.trim()) throw Error('에이전트 지시문을 확인하세요.');
-    if (a.account !== undefined && (!identifier(a.account) || !/^[a-z0-9-]+$/.test(a.account) ||
-        !Array.isArray(t.accounts) || !t.accounts.includes(a.account))) throw Error('등록된 계정 이름을 확인하세요.');
+    if (configured && a.cli === 'claude' && !t.accounts?.length)
+      throw Error('Claude 계정이 없습니다. 조직 설정의 accounts에 계정을 추가하고 sbx에 등록하세요.');
+    if (configured && t.accounts) for (const id of t.accounts) accountName(id);
+    if (configured && a.account !== undefined && (a.cli !== 'claude' || !t.accounts?.includes(a.account)))
+      throw Error('등록된 계정 번호를 확인하세요.');
     modelAllowed(a.cli, a.model, t.limits ?? {});
   }
 }
@@ -164,6 +179,34 @@ export class TeamRunner {
     if (this.status(id).status === 'running') save(this.path(id)+'.stop', true);
   }
 
+  private runningCodex(except: string) {
+    const others: string[] = [];
+    for (const entry of readdirSync(this.dir)) {
+      if (!entry.endsWith('.json') || entry === 'account-blocks.json' || entry === except.slice(5)+'.json') continue;
+      if (!ref('task:'+entry.slice(0,-5), 'task')) continue;
+      let state: State;
+      try {state = read(join(this.dir, entry));}
+      catch {throw Error('다른 팀의 실행 상태를 확인하지 못했습니다.');}
+      if (state.agents.some(a => a.cli === 'codex' && (state.status === 'running' || a.active))) others.push('task:'+entry.slice(0,-5));
+    }
+    return others;
+  }
+
+  async confirmCodexLogin(id: string) {
+    const file = this.path(id), state = this.status(id);
+    // The task lock prevents confirmation from racing this team's resume.
+    const ledger = new LimitLedger(file+'.ledger', state.limits, Date.now());
+    try {
+      await new AccountBlocks(join(this.dir, 'account-blocks.json')).clearCodex(() => {
+        const current = this.status(id);
+        if (current.status !== 'waiting' || !current.agents.some(a => a.cli === 'codex'))
+          throw Error('한도로 대기 중인 Codex 팀에서만 로그인 변경을 확인하세요.');
+        const others = this.runningCodex(id);
+        if (others.length) throw Error('같은 Codex 로그인을 쓰는 팀의 차례가 끝날 때까지 기다리세요: '+others.join(', '));
+      });
+    } finally {ledger.close();}
+  }
+
   async run(task: Task, resume = false): Promise<State> {
     validate(task);
     const file = this.path(task.id), {admission, box, tools} = this.deps;
@@ -172,6 +215,7 @@ export class TeamRunner {
     const taskMs = task.limits?.taskMs ?? 3600000, callMs = task.limits?.callMs ?? 600000;
     const limits = {tokens, usd, taskMs, callMs};
     const ledger = new LimitLedger(file+'.ledger', limits, Date.now());
+    const blocks = new AccountBlocks(join(this.dir, 'account-blocks.json'));
     const records: RunRecord[] = [];
     let guard: Guard | undefined, name = '', created = false, timer: NodeJS.Timeout | undefined, memory: NodeJS.Timeout | undefined;
     let stopped: Promise<void> | undefined, launchedAny = false;
@@ -193,14 +237,72 @@ export class TeamRunner {
       state.status = 'running';
       delete state.reason;
       delete state.hash;
+      delete state.waitingAccounts;
+      delete state.continueWith;
+      delete state.waitUntil;
       const persist = () => save(file, state);
+      const wait = async () => {
+        state.continueWith = 'run(task, true)';
+        if (!guard && state.name) {
+          try {
+            await box.stop(state.name);
+            ledger.stopCodex(state.agents.filter(a => a.cli === 'codex' && a.active).map(a => a.role));
+            for (const a of state.agents) a.active = false;
+            await admission.release(state.name);
+            state.usage = ledger.check(Date.now());
+          } catch {
+            state.status = 'failed';
+            state.reason = '이전 샌드박스의 정지와 예약 해제를 확인하지 못했습니다. 상태를 확인하세요.';
+          }
+        }
+        persist();
+        if (guard) {
+          controller.abort();
+          stopped ??= guard.stop();
+        }
+        return false;
+      };
+      const accountDecision = async (a: Member) => {
+        if (a.cli === 'codex') {
+          const block = blocks.read().find(b => b.agent === 'codex' && b.account === 'codex-pc' &&
+            (b.resetAt === undefined || b.resetAt > Date.now()));
+          if (!block) return true;
+          const others = this.runningCodex(task.id);
+          state.status = 'waiting';
+          state.reason = 'Codex 계정 한도에 도달했습니다. 저장하고 정지했습니다. 초기화를 기다리거나 모든 Codex 팀의 차례가 끝난 뒤 사용자가 로그인을 바꾸세요.'+
+            (block.resetAt === undefined ? ' 초기화 시각을 모릅니다.' : '')+
+            (others.length ? ' 같은 로그인을 쓰는 실행 중 과제: '+others.join(', ') : '');
+          state.waitingAccounts = [{account: 'codex-pc', resetAt: block.resetAt}];
+          state.waitUntil = block.resetAt;
+          return wait();
+        }
+        const accounts = task.accounts!.map(id => ({id, agent: 'claude' as const}));
+        a.account ??= task.agents[state.agents.indexOf(a)].account ?? accounts[0].id;
+        const decision = decideAccount({accounts, current: a.account, enabled: task.accountSwitch?.claude,
+          blocks: blocks.read(), readings: {}}, Date.now);
+        if (decision.kind === 'switch') {
+          (state.switches ??= []).push({at: Date.now(), reason: 'limit', from: a.account, to: decision.account});
+          a.account = decision.account; persist(); return true;
+        }
+        if (decision.kind === 'wait' || (decision.kind === 'stay' && decision.blocked)) {
+          state.status = decision.kind === 'wait' ? 'waiting' : 'stopped';
+          state.reason = decision.kind === 'stay' ? decision.reason : undefined;
+          if (decision.kind === 'wait') state.reason = '모든 Claude 계정이 한도에 도달했습니다. 초기화까지 기다린 뒤 재개하세요.';
+          state.waitingAccounts = blocks.read().filter(b => b.agent === 'claude' && accounts.some(a => a.id === b.account) &&
+            (b.resetAt === undefined || b.resetAt > Date.now())).map(({account, resetAt}) => ({account, resetAt}));
+          state.waitUntil = decision.kind === 'wait' ? decision.until : state.waitingAccounts[0]?.resetAt;
+          if (state.waitUntil === undefined) state.reason += ' 초기화 시각을 모릅니다.';
+          return wait();
+        }
+        return true;
+      };
       const check = () => {
         state.usage = ledger.check(Date.now());
         if (state.usage.warn) for (const warn of warnings.values()) warn();
         if (state.usage.stop || [...deadlines.values()].some(end => Date.now()>=end))
           halt(state.usage.stop === 'unknown-price' ? '단가를 확인할 수 없습니다.' : '한도에 도달했습니다. 한도를 올릴까요?');
         if (existsSync(file+'.stop')) halt('정지 요청을 받았습니다.');
-        return !controller.signal.aborted;
+        return !controller.signal.aborted && state.status === 'running';
       };
       function halt(reason: string) {
         if (controller.signal.aborted) return;
@@ -216,8 +318,11 @@ export class TeamRunner {
         if (next.cli === a.cli && next.context !== undefined && next.context < a.context) throw Error('문맥이 커졌습니다. 요약 후 계속할지 결정하세요.');
         if (next.cli !== a.cli && (!next.handoff || !task.agents[i].handoff?.trim())) throw Error('인계 메모와 허용이 필요합니다.');
         if (next.cli === 'codex' && task.agents[i].account) throw Error('Codex 계정은 여기서 바꿀 수 없습니다.');
+        if (next.cli === 'claude' && !task.accounts?.length)
+          throw Error('Claude 계정이 없습니다. 조직 설정의 accounts에 계정을 추가하고 sbx에 등록하세요.');
         return {path, next};
       });
+      if (!state.awaitingCheck) for (const a of state.agents) if (!await accountDecision(a)) return state;
       rmSync(file+'.stop', {force: true});
       const files = this.deps.files(task);
       const reservation = await admission.reserve({tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
@@ -266,6 +371,11 @@ export class TeamRunner {
           memory = setInterval(sample, 1000);
           timer = setInterval(() => {try {check();} catch {halt('한도를 확인하지 못했습니다.');}}, 50);
           const attempt = async (a: Member, i: number, model: string) => {
+            if (!await accountDecision(a)) return false;
+            if (a.cli === 'claude' && !(await this.deps.accounts()).includes(accountName(a.account!))) {
+              a.notice = 'Claude 계정이 sbx에 등록되어 있지 않습니다. 계정 등록을 확인하세요.';
+              return false;
+            }
             const spec = task.agents[i], agent = folder(i), startedAt = new Date().toISOString();
             const guardNow = guard!;
             let pending: Call | undefined;
@@ -284,14 +394,18 @@ export class TeamRunner {
             const calls = new Map<string, {usage: Usage;model: string}>();
             let launched = false, actual = model, ok = false;
             a.active = true;
-            a.account = spec.account;
             delete a.rates;
             persist();
             try {
+              let refused = false;
+              const pendingBlocks: Promise<void>[] = [];
+              const recordBlock = (block: Block) => pendingBlocks.push(blocks.block(block).catch(() => {
+                halt('계정 한도 기록을 저장하지 못했습니다. 파일을 확인한 뒤 재개하세요.');
+              }));
               ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: controller.signal,
                 prompt: (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt,
                 launch: args => {
-                  const child = guardNow.start(agent, a.cli, args, spec.account);
+                  const child = guardNow.start(agent, a.cli, args, a.cli === 'claude' ? accountName(a.account!) : undefined);
                   launched = launchedAny = true;
                   const {path, next} = changes[i];
                   if (existsSync(path) && hash(read(path)) === hash(next)) rmSync(path);
@@ -303,7 +417,22 @@ export class TeamRunner {
                   persist();
                   if (usd!=null && priceUsage(m, zero).usd === null) halt('모델 단가를 알 수 없습니다.');
                 },
-                rate: r => {a.rates = {...a.rates, ...r};persist();},
+                rate: r => {
+                  a.rates = {...a.rates, ...r};
+                  const reading: Reading = {at: Date.now()};
+                  for (const key of ['five_hour','seven_day'] as const) if (a.rates[key]) reading[key] = {
+                    percent: a.rates[key]!.utilization*100,
+                    resetAt: a.rates[key]!.resetsAt === undefined ? undefined : a.rates[key]!.resetsAt!*1000};
+                  const block = readingBlock({id: a.cli === 'codex' ? 'codex-pc' : a.account!, agent: a.cli}, reading, Date.now);
+                  if (block) recordBlock(block);
+                  persist();
+                },
+                limit: resetAt => {
+                  refused = true;
+                  recordBlock({account: a.cli === 'codex' ? 'codex-pc' : a.account!, agent: a.cli,
+                    at: Date.now(), resetAt, reason: 'limit'});
+                },
+                loginFailed: () => {a.notice = 'Claude 로그인이 만료되었거나 거부되었습니다. 사용자가 계정 등록을 확인하세요.';},
                 window: (m, size) => {(state.windows ??= {})[hash(m)] = size;},
                 warning: send => warnings.set(a.role, send),
                 allow: reserve,
@@ -358,6 +487,8 @@ export class TeamRunner {
                   check(); persist();
                 },
               });
+              await Promise.all(pendingBlocks);
+              if (refused) {a.notice = '계정 한도에 도달했습니다.'; a.model = model; ok = false;}
             } finally {
               warnings.delete(a.role);
               deadlines.delete(a.role);
@@ -389,11 +520,22 @@ export class TeamRunner {
             if (!check()) return false;
             if (a.cli !== next.cli) {
               state.past.push({...a});
-              Object.assign(a, {cli: next.cli, model: next.model, key: randomUUID(), session: undefined, total: undefined, context: 0, aliases: {}});
+              Object.assign(a, {cli: next.cli, model: next.model, key: randomUUID(), session: undefined, total: undefined,
+                context: 0, aliases: {}, account: undefined});
             }
             const previousModel = a.model, retry = !!a.session;
             delete a.notice;
-            if (await attempt(a, i, next.model)) {a.model = next.model; return true;}
+            for (;;) {
+              const account = a.account;
+              if (await attempt(a, i, next.model)) {a.model = next.model; return true;}
+              if (a.notice === '계정 한도에 도달했습니다.') {
+                if (!check() || !await accountDecision(a)) return false;
+                if (a.account !== account) {delete a.notice; continue;}
+                return false;
+              }
+              break;
+            }
+            if (a.notice) return false;
             if (retry && !controller.signal.aborted && await attempt(a, i, previousModel)) {
               if (next.model !== previousModel) a.notice = '새 모델로 이어가지 못해 이전 모델로 계속했습니다.';
               return true;
@@ -407,9 +549,9 @@ export class TeamRunner {
           return results;
         };
         const results = state.awaitingCheck ? [] : await runAgents();
-        if (check()) {
+        if (check() && state.status === 'running') {
           if (results.some(r => r.status === 'rejected' || !r.value)) {
-            state.status = 'failed'; state.reason = '차례를 마치지 못했습니다. 같은 세션으로 다시 시도할까요?';
+            state.status = 'failed'; state.reason = state.agents.find(a => a.notice)?.notice ?? '차례를 마치지 못했습니다. 같은 세션으로 다시 시도할까요?';
           } else {
             delete state.awaitingCheck;
             failure = '변경분을 가져오지 못했습니다. 담당 파일과 변경 내용을 확인하세요.';
@@ -484,7 +626,7 @@ export function createRunner(repo: string) {
     release: (name: string) => admission.release(name),
   };
   return new TeamRunner(join(data, 'teams'), {
-    admission, box,
+    admission, box, accounts: registeredAccounts,
     tools: {
       async install(name) {await prepare(); return tools.install(name);},
       async check() {await prepare(); return tools.check();},
@@ -508,7 +650,7 @@ export function createRunner(repo: string) {
 }
 
 export async function configuredTask(repo: string, task: Task) {
-  validate(task);
+  validate(task, false);
   const {org} = await readOrg(join(repo, 'data', 'org', 'org.json'));
   if (!org) return task;
   const team = org.tenants.find(t => t.id === task.tenant)?.teams.find(t => t.id === task.team);
@@ -519,6 +661,8 @@ export async function configuredTask(repo: string, task: Task) {
   const rules = effectiveLimits(org, team.id);
   if (task.agents.length-1>(rules.agents.value ?? 4)) throw Error('팀의 에이전트 수 한도를 넘습니다.');
   const cap = (value: number | null | undefined, max: number | null) => max === null?value: Math.min(value ?? max, max);
-  return {...task, teamsRunning: rules.teamsRunning.value, limits: {...task.limits,
+  const tenant = org.tenants.find(t => t.id === task.tenant)!;
+  return {...task, accounts: (org.accounts ?? []).filter(a => a.agent === 'claude').map(a => a.id), accountSwitch: tenant.accountSwitch,
+    teamsRunning: rules.teamsRunning.value, limits: {...task.limits,
     tokens: cap(task.limits?.tokens, rules.tokensPerTask.value), usd: cap(task.limits?.usd, rules.usdPerTask.value)}};
 }
