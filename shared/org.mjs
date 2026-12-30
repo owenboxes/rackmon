@@ -1,7 +1,7 @@
 import {AGENTS} from './model-settings.mjs';
 
 export const RELATIONS = Object.freeze(['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
-  'performedBy', 'basedOn', 'learnedFrom', 'supersedes']);
+  'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn']);
 
 export function relationsOf(org) {
   const triples = [];
@@ -29,14 +29,16 @@ export function allowed(kind, agent) {
 }
 
 const teamLimits = ['agents', 'tokensPerTask', 'usdPerTask', 'rework'];
-const humanActions = ['deploy', 'irreversibleDelete', 'externalSend', 'changePermissions',
-  'changeLimits', 'releaseLimits', 'installHook', 'newRule', 'deleteTests'];
-const protectedKeys = [...humanActions, 'high', 'unowned'];
+const humanActions = ['irreversibleDelete', 'externalSend', 'changePermissions',
+  'changeLimits', 'releaseLimits', 'direction'];
+const topActions = ['newRule', 'deleteTests', 'deploy'];
 const levels = ['peer', 'team', 'top', 'human'];
-const floors = {ownLow: 'peer', ownMid: 'peer', crossTeam: 'team', tenantWide: 'top'};
-const balanced = {ownLow: 'peer', ownMid: 'team', crossTeam: 'team', tenantWide: 'top'};
+const topKeys = ['high', 'unowned', ...topActions];
+const every = level => Object.fromEntries(topKeys.map(key => [key, level]));
+const floors = {ownLow: 'peer', ownMid: 'peer', crossTeam: 'team', tenantWide: 'top', installHook: 'team', ...every('top')};
+const balanced = {ownLow: 'peer', ownMid: 'team', crossTeam: 'team', tenantWide: 'top', installHook: 'team', ...every('top')};
 const presets = {
-  strict: {ownLow: 'team', ownMid: 'top', crossTeam: 'top', tenantWide: 'human'},
+  strict: {ownLow: 'team', ownMid: 'top', crossTeam: 'top', tenantWide: 'human', installHook: 'human', ...every('human')},
   balanced, autonomous: balanced,
 };
 
@@ -99,13 +101,13 @@ export function validateOrg(value) {
     }
   }
   function approvals(obj, path) {
-    if (obj === undefined || !object(obj, path, [...Object.keys(balanced), ...protectedKeys])) return;
+    if (obj === undefined || !object(obj, path, [...Object.keys(balanced), ...humanActions])) return;
     for (const [key, level] of Object.entries(obj)) {
-      if (protectedKeys.includes(key) && level !== 'human') error(path + '.' + key, '사용자 승인보다 낮출 수 없습니다.');
+      if (humanActions.includes(key) && level !== 'human') error(path + '.' + key, '사용자 승인보다 낮출 수 없습니다.');
         else if (Object.hasOwn(floors, key)) {
           if (!levels.includes(level)) error(path + '.' + key, '알 수 없는 승인 단계입니다.');
           else if (levels.indexOf(level) < levels.indexOf(floors[key])) {
-            error(path + '.' + key, key === 'crossTeam'
+            error(path + '.' + key, key === 'installHook' ? '팀 코디네이터 승인보다 낮출 수 없습니다.' : key === 'crossTeam'
               ? '관련 팀 코디네이터 모두의 승인이 필요합니다.' : '최상위 승인보다 낮출 수 없습니다.');
           }
         }
@@ -194,26 +196,37 @@ export function requiredApprover(org, change) {
   const {authorTeam, action, risk, reversible, paths} = change;
   const {tenant, team} = teamOf(org, authorTeam);
   const human = {level: 'human', teamIds: []};
-  if (!team || reversible !== true || !['low', 'mid'].includes(risk) || !['edit', 'tenantWide'].includes(action)
+  if (!team || reversible !== true || !['low', 'mid', 'high'].includes(risk)
+      || !['edit', 'tenantWide', 'installHook', ...topActions].includes(action)
       || !Array.isArray(paths) || (!paths.length && action === 'edit')) return human;
   const affected = new Set([team]);
+  let unowned = false;
   for (const path of paths) {
     const key = pathKey(path);
-    const owner = key && tenant.teams.find(t => t.owns.some(root => {
+    if (!key) return human;
+    const owner = tenant.teams.find(t => t.owns.some(root => {
       const prefix = pathKey(root);
       return prefix && key.startsWith(prefix);
     }));
-    if (!owner) return human;
-    affected.add(owner);
+    if (owner) affected.add(owner);
+    else unowned = true;
   }
-  const key = action === 'tenantWide' ? 'tenantWide' : affected.size > 1 ? 'crossTeam'
+  const scope = action === 'tenantWide' ? 'tenantWide' : affected.size > 1 ? 'crossTeam'
     : risk === 'low' ? 'ownLow' : 'ownMid';
   const defaults = presets[tenant.preset ?? 'balanced'];
-  let rank = levels.indexOf(floors[key]);
-  for (const participant of key === 'tenantWide' ? tenant.teams : affected) {
-    const level = participant.approvals?.[key] ?? defaults?.[key];
-    if (!levels.includes(level)) return human;
-    rank = Math.max(rank, levels.indexOf(level));
+  const keys = [scope];
+  if (risk === 'high') keys.push('high');
+  if (unowned) keys.push('unowned');
+  if (topActions.includes(action) || action === 'installHook') keys.push(action);
+  // A hook runs on its own later, so beyond the author's own files it goes to the top.
+  let rank = action === 'installHook' && (affected.size > 1 || unowned) ? levels.indexOf('top') : 0;
+  for (const key of keys) {
+    rank = Math.max(rank, levels.indexOf(floors[key]));
+    for (const participant of scope === 'tenantWide' ? tenant.teams : affected) {
+      const level = participant.approvals?.[key] ?? defaults?.[key];
+      if (!levels.includes(level)) return human;
+      rank = Math.max(rank, levels.indexOf(level));
+    }
   }
   const level = levels[rank];
   return {level, teamIds: level === 'team' ? [...affected].map(t => t.id) : []};

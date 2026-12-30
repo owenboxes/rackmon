@@ -1,16 +1,19 @@
 import type {Agent} from './model-settings.mjs';
 
 export const RELATIONS: readonly ['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
-  'performedBy', 'basedOn', 'learnedFrom', 'supersedes'];
+  'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn'];
 export type Relation = (typeof RELATIONS)[number];
 export type RoleKind = 'top' | 'team-coordinator' | 'worker' | 'advisor';
 export type Preset = 'strict' | 'balanced' | 'autonomous';
 export type ApprovalLevel = 'peer' | 'team' | 'top' | 'human';
-export type HumanAction = 'deploy' | 'irreversibleDelete' | 'externalSend' | 'changePermissions'
-  | 'changeLimits' | 'releaseLimits' | 'installHook' | 'newRule' | 'deleteTests';
+export type HumanAction = 'irreversibleDelete' | 'externalSend' | 'changePermissions'
+  | 'changeLimits' | 'releaseLimits' | 'direction';
+export type TopAction = 'newRule' | 'deleteTests' | 'deploy';
 export type Approvals = Partial<Record<'ownLow' | 'ownMid', ApprovalLevel>
   & {crossTeam: 'team' | 'top' | 'human'; tenantWide: 'top' | 'human'}
-  & Record<HumanAction | 'high' | 'unowned', 'human'>>;
+  & Record<'high' | 'unowned' | TopAction, 'top' | 'human'>
+  & {installHook: 'team' | 'top' | 'human'}
+  & Record<HumanAction, 'human'>>;
 /** agents counts subordinate agents only, excluding the team coordinator. */
 export type TeamLimit = 'agents' | 'tokensPerTask' | 'usdPerTask' | 'rework';
 
@@ -46,7 +49,7 @@ export interface Org {
 
 export interface Change {
   authorTeam: string;
-  action: 'edit' | 'tenantWide' | HumanAction;
+  action: 'edit' | 'tenantWide' | 'installHook' | TopAction | HumanAction;
   risk: 'low' | 'mid' | 'high';
   reversible: boolean;
   paths: string[];

@@ -20,7 +20,7 @@ test('example and relation triples', () => {
   const org = example();
   assert.deepEqual(validateOrg(org), {ok: true, errors: [], warnings: []});
   assert.deepEqual(RELATIONS, ['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
-    'performedBy', 'basedOn', 'learnedFrom', 'supersedes']);
+    'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn']);
   assert.deepEqual(relationsOf(org), [
     ['tenant:demo', 'topCoordinator', 'role:demo-top'],
     ['tenant:demo', 'hasTeam', 'team:web'],
@@ -43,8 +43,9 @@ test('allowed covers all agents and roles', () => {
   assert.equal(allowed('worker', 'other').ok, false);
 });
 
-const human = ['deploy', 'irreversibleDelete', 'externalSend', 'changePermissions',
-  'changeLimits', 'releaseLimits', 'installHook', 'newRule', 'deleteTests'] as const;
+const human = ['irreversibleDelete', 'externalSend', 'changePermissions',
+  'changeLimits', 'releaseLimits', 'direction'] as const;
+const topKeys = ['high', 'unowned', 'newRule', 'deleteTests', 'deploy'] as const;
 const t = 'tenants.0', a = t + '.teams.0', m = a + '.members.0';
 const faults: [string, unknown][] = [
   ['version', 2], ['accounts', null], ['accounts.0', 3], ['accounts.1.id', 'account:codex-1'],
@@ -69,7 +70,9 @@ const faults: [string, unknown][] = [
   [a+'.limits.tokensPerTask', '1'], [a+'.limits.rework', -1], [a+'.limits.usdPerTask', Infinity],
   [a+'.limits.usdPerTask', 0], [a+'.limits', false], [a+'.approvals', null],
   [a+'.approvals.ownLow', 'other'], [a+'.approvals.unknown', 'human'],
-  ...[...human, 'high', 'unowned'].map((key): [string, unknown] => [a+'.approvals.'+key, 'top']),
+  ...human.map((key): [string, unknown] => [a+'.approvals.'+key, 'top']),
+  ...topKeys.map((key): [string, unknown] => [a+'.approvals.'+key, 'team']),
+  [a+'.approvals.installHook', 'peer'],
   ...['', 'accounts.0.', t+'.', a+'.', m+'.', a+'.limits.', a+'.approvals.', t+'.accountSwitch.']
     .map((prefix): [string, unknown] => [prefix+'__proto__', true]),
 ];
@@ -159,7 +162,11 @@ test('all 15 approval cells and all affected coordinators', () => {
     org.tenants[0].preset = preset;
     const results = cases.map(c => requiredApprover(org, {...change, ...c}));
     assert.deepEqual(results.map(r => r.level), preset === 'strict'
-      ? ['team','top','top','human','human'] : ['peer','team','team','top','human']);
+      ? ['team','top','top','human','human'] : ['peer','team','team','top','top']);
+    const special: Partial<Change>[] = [{risk: 'high'}, {paths: ['other/file']}, {action: 'newRule'},
+      {action: 'deleteTests'}, {action: 'deploy'}];
+    for (const c of special) assert.equal(requiredApprover(org, {...change, ...c}).level, preset === 'strict' ? 'human' : 'top');
+    for (const action of human) assert.equal(requiredApprover(org, {...change, action}).level, 'human');
     if (preset !== 'strict') assert.deepEqual(results[2].teamIds, ['team:web','team:api']);
   }
 });
@@ -173,10 +180,12 @@ test('scope comes from ownership and overrides respect human floors', () => {
   assert.equal(level({}), 'top');
   assert.equal(level({risk: 'mid'}), 'peer');
   assert.equal(level({paths: ['src/web-api/file']}), 'human');
+  assert.equal(level({risk: 'high', paths: ['src/web/a', 'src/web-api/b']}), 'human');
   for (const action of human) assert.equal(level({action}), 'human');
-  for (const paths of [['src/web2'], ['src/web/../a'], [], ['src/web/a', 'unknown']]) {
+  for (const paths of [['src/web/../a'], [], ['/abs'], ['src/web/a', 'C:/x'], [1 as unknown as string]]) {
     assert.equal(level({paths}), 'human');
   }
+  for (const paths of [['src/web2'], ['src/web/a', 'unknown']]) assert.equal(level({paths}), 'top');
   assert.equal(level({authorTeam: 'team:missing'}), 'human');
   assert.equal(level({action: 'unknown' as Change['action']}), 'human');
   assert.equal(level({risk: 'unknown' as Change['risk']}), 'human');
@@ -185,7 +194,7 @@ test('scope comes from ownership and overrides respect human floors', () => {
   assert.equal(level({}), 'peer');
   assert.equal(level({...cross, risk: 'mid'}), 'team');
   assert.equal(level({action: 'tenantWide', paths: []}), 'top');
-  assert.equal(level({action: 'tenantWide', paths: ['unknown']}), 'human');
+  assert.equal(level({action: 'tenantWide', paths: ['unknown']}), 'top');
   assert.equal(level({...cross, reversible: false}), 'human');
 });
 
@@ -240,4 +249,37 @@ test('reject Windows path segments ending in dots or spaces', () => {
       assert.equal(requiredApprover(org, {...change, paths: [path]}).level, 'human');
     }
   }
+});
+
+test('a team file that already says human for the newly adjustable keys stays valid and stricter', () => {
+  const org = fixture();
+  const keys = Object.fromEntries(topKeys.map(key => [key, 'human' as const]));
+  org.tenants[0].teams[0].approvals = keys;
+  assert.equal(validateOrg(org).ok, true);
+  const cases: Partial<Change>[] = [{risk: 'high'}, {paths: ['other']}, {action: 'newRule'},
+    {action: 'deleteTests'}, {action: 'deploy'}];
+  for (const c of cases) assert.equal(requiredApprover(org, {...change, ...c}).level, 'human');
+  org.tenants[0].preset = 'strict';
+  org.tenants[0].teams[0].approvals = {high: 'top'};
+  assert.equal(validateOrg(org).ok, true);
+  assert.equal(requiredApprover(org, {...change, risk: 'high'}).level, 'top');
+});
+
+test('installHook needs the own coordinator, the top beyond own files, and the user when strict', () => {
+  const org = fixture();
+  const hook: Change = {...change, action: 'installHook'};
+  assert.deepEqual(requiredApprover(org, hook), {level: 'team', teamIds: ['team:web']});
+  for (const paths of [['src/web/a', 'src/web-api/b'], ['src/web-api/b'], ['other']]) {
+    assert.equal(requiredApprover(org, {...hook, paths}).level, 'top');
+  }
+  assert.equal(requiredApprover(org, {...hook, risk: 'high'}).level, 'top');
+  assert.equal(requiredApprover(org, {...hook, reversible: false}).level, 'human');
+  for (const level of ['top', 'human'] as const) {
+    org.tenants[0].teams[0].approvals = {installHook: level};
+    assert.equal(validateOrg(org).ok, true);
+    assert.equal(requiredApprover(org, hook).level, level);
+  }
+  delete org.tenants[0].teams[0].approvals;
+  org.tenants[0].preset = 'strict';
+  assert.equal(requiredApprover(org, hook).level, 'human');
 });
