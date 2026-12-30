@@ -201,10 +201,18 @@ export class Sandbox {
   }
 
   exec(name: string, args: string[]) {
+    return this.execute(name, args, []);
+  }
+
+  execRoot(name: string, args: string[]) {
+    return this.execute(name, args, ['-u', 'root']);
+  }
+
+  private execute(name: string, args: string[], user: string[]) {
     this.owned(name);
     const entry = this.ready.get(name);
     if (!entry || !args.length) throw new Error('샌드박스를 먼저 시작하세요.');
-    return this.launch(this.file, ['exec', '-i', name, entry, '--', ...args]);
+    return this.launch(this.file, ['exec', '-i', ...user, name, entry, '--', ...args]);
   }
 
   async clearCache(name: string) {

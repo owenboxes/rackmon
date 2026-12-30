@@ -74,6 +74,20 @@ function setup(t: test.TestContext) {
   return {box: new Sandbox(dir, 'fake', launch), dir, launch, name, other, calls, state};
 }
 
+test('admin exec requires ownership and the current protected boot entry', async t => {
+  const {box, name, other, calls} = setup(t);
+  await box.create(name);
+  assert.throws(() => box.execRoot(other, ['id']));
+  assert.throws(() => box.execRoot(name, ['id']));
+  await box.start(name);
+  const entry = calls.at(-1)!.at(-1);
+  assert.throws(() => box.execRoot(name, []));
+  box.execRoot(name, ['id']);
+  assert.deepEqual(calls.at(-1), ['exec', '-i', '-u', 'root', name, entry, '--', 'id']);
+  await box.stop(name);
+  assert.throws(() => box.execRoot(name, ['id']));
+});
+
 test('management timeout kills only the launched child', async t => {
   const {dir, launch, state} = setup(t);
   state.failure = 'hang';
