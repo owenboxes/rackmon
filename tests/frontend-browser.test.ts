@@ -259,7 +259,7 @@ test('the Work list: new project, pin, rename, works, reload and back, at 780px'
   await dialog.getByLabel('폴더', {exact: true}).fill('C:/fake/portfolio');
   await dialog.getByRole('button', {name: '만들기'}).click();
   await page.waitForURL(/#project\//);
-  await sees(page, '이 화면은 준비 중입니다.');
+  await page.locator('[data-screen=project] h1', {hasText: '포트폴리오'}).waitFor();
 
   await page.getByRole('button', {name: '포트폴리오 메뉴'}).click();
   await page.getByRole('button', {name: '고정', exact: true}).click();
