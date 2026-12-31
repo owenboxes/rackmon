@@ -1,0 +1,223 @@
+import {spawn,execFile,execFileSync,type ChildProcess} from 'node:child_process';
+import {promisify} from 'node:util';
+import {readFile,readdir} from 'node:fs/promises';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs';
+import {isAbsolute,join,relative,resolve} from 'node:path';
+import {StringDecoder} from 'node:string_decoder';
+import type {Task} from './agent-runner.js';
+import {identifier} from './agent-runner-cli.js';
+import {childEnvironment,discoverProviders,redactTerminal,type Provider} from './runtime.js';
+import {createAsk,type Ask} from './top-agent.js';
+import {toArgs,validateModelId,type Effort} from '../shared/model-settings.mjs';
+import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
+
+export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity';model:string;effort?:Effort;prompt:string};
+export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
+type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string};
+export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
+  owner?:{pid:number;start:string};
+  changed?:boolean;
+  agents:Member[];cursor:number;phase:'assign'|'members'|'review'|'rework'|'done';retryRole?:string;
+  usage:{tokens:number|null;usd:number|null;knownUsd:number};};
+type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
+  providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;};
+type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
+  orders:Map<string,string[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;};
+const clean=(text:string)=>redactTerminal(text).replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/g,'***').slice(0,32768);
+const safeRef=(id:string)=>identifier(id.replace(/^(task|role):/,''));
+const ref=(kind:string,id:string)=>id.startsWith(kind+':')?id:kind+':'+id;
+const ps=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+const execute=promisify(execFile);
+type ProcessIdentity={pid:number;parent:number;start:string};
+// One asynchronous query reads identities and parentage together, with no command lines.
+async function processes():Promise<Map<number,ProcessIdentity>>{
+  if(process.platform==='win32'){
+    const script='$starts=@{}; Get-Process | ForEach-Object {try {$starts[$_.Id]=$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {}}; @(Get-CimInstance Win32_Process | ForEach-Object {if($starts.ContainsKey([int]$_.ProcessId)){[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;start=$starts[[int]$_.ProcessId]}}}) | ConvertTo-Json -Compress';
+    const {stdout}=await execute(ps,['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:4*2**20});
+    const parsed:unknown=JSON.parse(stdout||'[]'),rows=(Array.isArray(parsed)?parsed:[parsed]) as ProcessIdentity[];
+    return new Map(rows.filter(p=>Number.isSafeInteger(p.pid)&&Number.isSafeInteger(p.parent)&&typeof p.start==='string'&&/^\d+$/.test(p.start)).map(p=>[p.pid,p]));
+  }
+  const rows=await Promise.all((await readdir('/proc')).filter(pid=>/^\d+$/.test(pid)).map(async pid=>{try{const fields=(await readFile(`/proc/${pid}/stat`,'utf8')).split(') ').at(-1)!.split(' ');return {pid:Number(pid),parent:Number(fields[1]),start:fields[19]};}catch{return;}}));
+  return new Map(rows.filter((p):p is ProcessIdentity=>!!p).map(p=>[p.pid,p]));
+}
+async function endTrees(members:Member[],before?:Map<number,ProcessIdentity>){
+  const targets=members.filter(m=>m.pid&&m.start);if(!targets.length)return;
+  before??=await processes();const ended:ProcessIdentity[]=[];
+  for(const member of targets){
+    const root=before.get(member.pid!);if(!root||root.start!==member.start)continue;
+    const family=new Set([root.pid]);let found=true;while(found){found=false;for(const p of before.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
+    ended.push(...[...family].map(pid=>before.get(pid)!));
+    if(process.platform==='win32')await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:10000}).catch(async()=>{if((await processes()).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
+    else{try{process.kill(-root.pid,'SIGKILL');}catch{try{process.kill(root.pid,'SIGKILL');}catch{}}}
+  }
+  if(!ended.length)return;
+  const after=await processes();if(ended.some(p=>after.get(p.pid)?.start===p.start))throw Error('하위 프로세스 종료를 확인하지 못했습니다.');
+}
+function unlessStopped<T>(j:Job,value:Promise<T>|T):Promise<T>{
+  if(j.stopped)return Promise.reject(Error('사용자가 정지했습니다.'));
+  return new Promise((resolve,reject)=>{const abort=()=>reject(Error('사용자가 정지했습니다.'));j.abort.signal.addEventListener('abort',abort,{once:true});Promise.resolve(value).then(resolve,reject).finally(()=>j.abort.signal.removeEventListener('abort',abort));});
+}
+
+export function createHostRunner(deps:Deps){
+  const dir=join(deps.data,'host-runs'),jobs=new Map<string,Job>(),folders=new Map<string,string>();
+  const pending=new Map<string,{orders:Map<string,string[]>;coordinatorOrders:string[];context:string[]}>();
+  const file=(id:string)=>{if(!safeRef(id))throw Error('과제 번호를 확인하세요.');return join(dir,id.replace(':','_')+'.json');};
+  const save=(id:string,state:HostState)=>{mkdirSync(dir,{recursive:true,mode:0o700});const dest=file(id),temp=dest+'.tmp';writeFileSync(temp,JSON.stringify(state),{mode:0o600,flush:true});renameSync(temp,dest);};
+  const load=(id:string):HostState=>JSON.parse(readFileSync(file(id),'utf8'));
+  const status=(id:string):HostState=>{const live=jobs.get(id);const s=live?.state??load(id);return structuredClone(!live&&s.status==='running'?{...s,status:'stopped',reason:'앱이 종료되어 멈췄습니다. 재개하세요.'}:s);};
+  function own(child:ChildProcess,member:Member,j:Job,id:string){
+    j.child=child;member.pid=child.pid;child.once('error',()=>{});
+    j.ownership=(async()=>{try{const snapshot=await processes();member.start=member.pid?snapshot.get(member.pid)?.start:undefined;if(!member.start)throw Error();save(id,j.state);if(j.stopped)await endTrees([member],snapshot);}catch{child.kill('SIGKILL');throw Error('프로세스 소유권을 확인하지 못해 시작을 중단했습니다.');}})();
+    return j.ownership;
+  }
+  function git(folder:string,args:string[]){return execFileSync('git',['--no-replace-objects','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',...args],{cwd:folder,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],maxBuffer:16*2**20,env:{...childEnvironment(),GIT_OPTIONAL_LOCKS:'0'}});}
+  function diff(folder:string){
+    try{
+      const files=[...new Set([...git(folder,['diff','--name-only','-z','HEAD']).split('\0'),...git(folder,['ls-files','--others','--exclude-standard','-z']).split('\0')].filter(Boolean))];
+      return {files:files.map(clean),diff:clean(git(folder,['diff','--no-ext-diff','--no-textconv','HEAD']))};
+    }catch{return {files:[],diff:'',unavailable:true};}
+  }
+  function fingerprint(folder:string,owns:string[]){const changes=diff(folder);const hash=createHash('sha256');
+    if(!changes.unavailable)return hash.update(changes.diff).update(changes.files.map(path=>{try{return createHash('sha256').update(readFileSync(join(folder,path))).digest('hex');}catch{return path;}}).join('\n')).digest('hex');
+    const scan=(path:string)=>{if(!existsSync(path)){hash.update('missing');return;}const stat=lstatSync(path);if(stat.isSymbolicLink())return;hash.update(relative(folder,path));if(stat.isDirectory()){for(const name of readdirSync(path).sort())if(!['.git','node_modules'].includes(name))scan(join(path,name));}else if(stat.isFile())hash.update(readFileSync(path));};
+    for(const own of owns){const path=resolve(folder,own),rel=relative(folder,path);if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+(process.platform==='win32'?'\\':'/')))throw Error('담당 경로를 확인하세요.');scan(path);}return hash.digest('hex');}
+  async function session(task:HostTask,agent:HostAgent,prompt:string,j:Job,folder:string){
+    const member=j.state.agents.find(a=>a.role===agent.role)!;
+    const startedAt=new Date().toISOString();let usage:Usage=emptyUsage(),usd:number|undefined,answer='',ok=false,reason='AI 세션이 정상적으로 끝나지 않았습니다.',limited=false;
+    const modelArgs=toArgs(agent.cli,{modelArg:agent.model,effortArg:agent.effort??null});
+    const queued=j.orders.get(agent.role)??[];j.orders.delete(agent.role);let cleanup:Promise<void>|undefined;
+    const text=[prompt,...queued.map(t=>'\n[사용자 직접 지시]\n'+t)].join('\n');
+    if(j.stopped)return {ok:false,answer:''};
+    if(agent.cli==='antigravity'){
+      // top-agent owns strict text-only mode and validates that tools were unavailable.
+      j.askAbort=new AbortController();
+      const ask=deps.ask??createAsk({signal:j.askAbort.signal,executable:async cli=>(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(cli==='claude'?'claude-code':'antigravity'))?.file??null,spawn:(file,args,options)=>{
+        // Its legacy print adapter puts the prompt last. Text print also accepts stdin.
+        if(j.stopped)throw Error('사용자가 정지했습니다.');
+        const stdinPrompt=args.at(-1)!;const child=(deps.spawn??spawn)(file,args.slice(0,-1),options);
+        const ownership=own(child,member,j,task.id);
+        const input=child.stdin!;const end=input.end.bind(input);input.end=(()=>{void ownership.then(()=>{if(!j.stopped)end(stdinPrompt);},()=>{child.kill('SIGKILL');});return input;}) as typeof input.end;return child;
+      }});
+      if(j.stopped)return {ok:false,answer:''};
+      const result=await ask({role:agent.role,cli:'antigravity',model:agent.model},text,{type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false});
+      ok=result.ok;if(result.ok){answer=String(row(result.value).answer??'');usage={...usage,...row(result.usage)} as Usage;}else reason=result.reason;
+      j.child=undefined;delete member.pid;delete member.start;
+    }else{
+      const provider=(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(agent.cli==='claude'?'claude-code':'codex'));
+      if(!provider?.file)throw Error('설치된 AI CLI를 찾을 수 없습니다.');
+      const claude=agent.cli==='claude',initial=member.session??randomUUID();
+      // Same exec/resume shape as desk-turn; resume does not accept --cwd.
+      const args=claude?[...provider.args,'-p','--verbose','--input-format','stream-json','--output-format','stream-json',...modelArgs,member.session?'--resume':'--session-id',initial]
+        :['exec',...(member.session?['resume']:[]),'--json',...provider.args,...modelArgs,...(member.session?[member.session]:[]),'-'];
+      if(j.stopped)return {ok:false,answer:''};
+      const child=(deps.spawn??spawn)(provider.file,args,{cwd:folder,env:childEnvironment(),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
+      const ownership=own(child,member,j,task.id);
+      ok=await new Promise<boolean>(resolve=>{
+        let buffer='',valid=false,completed=false,failed=false,finalFailed=false,stderr='';const decoder=new StringDecoder('utf8');
+        type Hint={reason:string;limited:boolean};let hint:Hint|undefined,stderrHint:Hint|undefined;
+        const classify=(value:unknown):Hint|undefined=>{const t=JSON.stringify(value);
+          if(/rate_limit|usage.?limit|quota.?exceeded|usageLimitExceeded|limit_reached/i.test(t))return {limited:true,reason:'AI 사용 한도에 도달했습니다. 나중에 재개하세요.'};
+          if(/authentication|unauthorized|not.?logged.?in|login.?required|invalid.?api.?key/i.test(t))return {limited:false,reason:'AI 로그인 상태를 확인한 뒤 재개하세요.'};
+        };
+        function receive(value:unknown){const e=row(value);
+          if(e.type==='error'||e.type==='turn.failed'||e.error||(e.type==='result'&&e.is_error===true))hint=classify(e)??hint;
+          if(e.type==='rate_limit_event'&&row(e.rate_limit_info).status==='rejected')hint={limited:true,reason:'AI 사용 한도에 도달했습니다. 나중에 재개하세요.'};
+          const id=claude?e.session_id:e.thread_id;
+          if((claude&&e.type==='system'&&e.subtype==='init')||(!claude&&e.type==='thread.started')){
+            if(!identifier(id)||(member.session&&id!==member.session)||(claude&&id!==initial)){failed=true;return;}
+            member.session=id;valid=true;save(task.id,j.state);
+          }
+          if(claude&&e.type==='assistant')for(const part of Array.isArray(row(e.message).content)?row(e.message).content as unknown[]:[]){const p=row(part);if(p.type==='text'&&typeof p.text==='string')answer=(answer+p.text).slice(-32768);}
+          if(!claude&&e.type==='item.completed'&&row(e.item).type==='agent_message')answer=(answer+String(row(e.item).text??'')).slice(-32768);
+          if((claude&&e.type==='result')||(!claude&&e.type==='turn.completed')){
+            completed=true;finalFailed=claude&&(e.is_error!==false||e.subtype!=='success'||e.session_id!==member.session);
+            usage=normalizeUsage(agent.cli,[claude?{id:'result',usage:e.usage}:{...row(e.usage),cache_write_input_tokens:0}]);
+            if(typeof e.total_cost_usd==='number'&&e.total_cost_usd>=0)usd=e.total_cost_usd;
+          }
+          if(e.type==='turn.failed'){completed=true;finalFailed=true;}
+        }
+        function read(text:string){buffer+=text;if(buffer.length>2**20){failed=true;buffer='';cleanup??=ownership.then(()=>endTrees([member]));void cleanup.catch(()=>{reason='프로세스 종료를 확인하지 못했습니다.';});return;}let end:number;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())try{receive(JSON.parse(line));}catch{failed=true;}}}
+        child.stdout!.on('data',(b:Buffer)=>read(decoder.write(b)));
+        child.stderr!.on('data',(b:Buffer)=>{stderr=(stderr+b.toString()).slice(-4096);stderrHint=classify(stderr)??stderrHint;});
+        child.once('error',()=>resolve(false));
+        child.once('close',code=>{read(decoder.end()+'\n');const pass=code===0&&valid&&completed&&!finalFailed&&!failed&&!j.stopped;
+          if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;}}stderr='';resolve(pass);});
+        child.stdin!.on('error',()=>{failed=true;});
+        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;child.kill('SIGKILL');});
+      });
+      await ownership;
+      await cleanup;
+      j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);
+    }
+    const cost=usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
+    const record:RunRecord={...usage,...cost,id:'run:'+randomUUID(),task:ref('task',task.id),tenant:ref('tenant',task.tenant),team:ref('team',task.team),performedBy:ref('role',agent.role),agent:agent.cli,model:agent.model,effort:agent.effort??null,
+      step:task.coordinator?.role===agent.role?'review':'implementation',startedAt,seconds:(Date.now()-Date.parse(startedAt))/1000,toolCalls:null,result:j.stopped?'stopped':ok?'pass':'fail',
+      firstPass:null,rework:task.rework??0,tag:null,quality:'partial',lessons:task.lessons??null};
+    await appendRun(join(deps.data,'runs.jsonl'),record);
+    const tokens=totalTokens(usage);j.state.usage.tokens=j.state.usage.tokens===null||tokens===null?null:j.state.usage.tokens+tokens;
+    j.state.usage.usd=j.state.usage.usd===null||cost.usd===null?null:j.state.usage.usd+cost.usd;j.state.usage.knownUsd+=cost.usd??0;
+    if(!ok&&!j.stopped){j.state.status=limited?'waiting':'failed';j.state.reason=reason;}
+    save(task.id,j.state);return {ok,answer:clean(answer)};
+  }
+  function run(task:HostTask,resume=false):Promise<HostState>{
+    file(task.id);if(jobs.has(task.id))return jobs.get(task.id)!.done;
+    if(!task.agents.length||task.coordinator?.cli==='antigravity'||new Set([...task.agents,...task.coordinator?[task.coordinator]:[]].map(a=>a.role)).size!==task.agents.length+(task.coordinator?1:0)||
+      [...task.agents,...task.coordinator?[task.coordinator]:[]].some(a=>!safeRef(a.role)||!validateModelId(a.cli,a.model).ok))throw Error('에이전트 구성을 확인하세요.');
+    const previous=resume&&existsSync(file(task.id))?load(task.id):undefined;
+    if(!resume&&existsSync(file(task.id)))throw Error('저장된 과제는 재개로 실행하세요.');
+    const all=[...task.agents,...task.coordinator?[task.coordinator]:[]];
+    if(previous&&(previous.agents.length!==all.length||previous.agents.some((m,i)=>m.role!==all[i].role||m.cli!==all[i].cli||m.model!==all[i].model)))throw Error('저장된 세션의 에이전트 구성이 다릅니다.');
+    const state:HostState=previous??{host:true,status:'running',agents:all.map(({role,cli,model})=>({role,cli,model})),cursor:0,phase:task.coordinator?'assign':'members',usage:{tokens:0,usd:0,knownUsd:0}};
+    const memory=pending.get(task.id)??{context:[],orders:new Map<string,string[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
+    const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
+    j.done=(async()=>{let writable=true;
+      try{
+        await unlessStopped(j,recovery);
+        const snapshot=await processes();
+        if(j.stopped)return state;
+        if(previous?.status==='running'&&previous.owner&&snapshot.get(previous.owner.pid)?.start===previous.owner.start&&previous.agents.some(m=>m.pid&&m.start&&snapshot.get(m.pid)?.start===m.start)){writable=false;throw Error('이 과제는 다른 실행기에서 아직 작업 중입니다.');}
+        await endTrees(state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;}
+        if(j.stopped)return state;
+        state.status='running';const ownerStart=snapshot.get(process.pid)?.start;if(ownerStart)state.owner={pid:process.pid,start:ownerStart};delete state.reason;state.sessionContinued=!!previous&&state.agents.some(a=>!!a.session);
+        if(state.phase==='done'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
+        const folder=await unlessStopped(j,typeof deps.folder==='function'?deps.folder(task):task.folder??deps.folder);if(j.stopped)return state;folders.set(task.id,folder);save(task.id,state);
+        const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
+        if(j.stopped)return state;
+        const prelude=`프로젝트 지침:\n${instructions}\n담당 경로: ${JSON.stringify(task.owns)}\n담당 경로만 수정하세요. git commit과 push는 하지 마세요.\n`;
+        const invoke=async(agent:HostAgent,prompt:string)=>{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;};
+        if(state.phase==='assign'&&task.coordinator){const a=await invoke(task.coordinator,'팀원별 짧은 작업 지시를 작성하세요.\n'+JSON.stringify(task.agents.map(({role,prompt})=>({role,prompt}))));if(!a.ok)return state;j.context.push(a.answer);state.phase='members';save(task.id,state);}
+        while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);}
+        // A print CLI closes stdin while working. Give queued orders a real next turn.
+        for(const agent of task.agents)while(j.orders.get(agent.role)?.length&&!j.stopped){const a=await invoke(agent,'추가 사용자 지시를 처리하세요.');if(!a.ok)return state;j.context.push(a.answer);}
+        if(j.stopped)return state;
+        if(state.phase==='members'){state.phase=task.coordinator?'review':'done';save(task.id,state);}
+        if(state.phase==='review'&&task.coordinator){const a=await invoke(task.coordinator,'결과를 확인하세요. 수정이 필요하면 첫 줄에 REWORK 역할번호를 쓰고 한 명에게만 수정 지시를 주세요. 그 외에는 PASS라고 답하세요.');if(!a.ok)return state;
+          const role=/^REWORK ([a-zA-Z0-9_:-]+)\b/.exec(a.answer)?.[1];
+          if(role){if(!task.agents.some(m=>m.role===role))throw Error('수정 담당자를 확인할 수 없습니다.');state.retryRole=role;state.phase='rework';j.context.push(a.answer);}else if(!/^PASS\b/.test(a.answer))throw Error('코디네이터의 확인 결과가 분명하지 않습니다.');else state.phase='done';save(task.id,state);}
+        if(state.phase==='rework'){const a=await invoke(task.agents.find(a=>a.role===state.retryRole)!,'코디네이터의 수정 지시를 반영하세요.');if(!a.ok)return state;
+          j.context.push(a.answer);const reviewed=await invoke(task.coordinator!,'수정 결과를 확인하고 통과하면 PASS라고 답하세요.');if(!reviewed.ok)return state;if(!/^PASS\b/.test(reviewed.answer))throw Error('수정 후 확인을 통과하지 못했습니다.');state.phase='done';}
+        if(task.requiresChanges!==false&&task.owns.length&&!state.changed)throw Error('수정해야 할 파일에 변경이 없어 완료하지 못했습니다.');
+        state.status='pass';return state;
+      }catch(error){if(!writable)throw error;if(!j.stopped){state.status='failed';state.reason=error instanceof Error&&/^[가-힣 ][가-힣 .]*$/.test(error.message)?error.message:'호스트 작업을 완료하지 못했습니다. CLI와 작업 폴더를 확인하세요.';}return state;}
+      finally{let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason='사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);}
+    })();return j.done.then(()=>status(task.id));
+  }
+  async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}
+    j.stopped=true;j.stop??=(async()=>{await j.ownership;await endTrees(j.state.agents);j.askAbort?.abort();})();j.abort.abort();await j.stop;await j.done;
+  }
+  async function order(id:string,role:string,text:string){
+    const j=jobs.get(id);if(!j||j.stopped||!j.state.agents.some(a=>a.role===role)||!text.trim())return {delivered:false};
+    // exec and a closed stream-json stdin cannot acknowledge input mid-turn. Queue it honestly.
+    const orders=j.orders.get(role)??[];orders.push(text);j.orders.set(role,orders);if(j.coordinator&&role!==j.coordinator)j.coordinatorOrders.push(text);return {delivered:false};
+  }
+  let recovery:Promise<void>=Promise.resolve();
+  function recover(){recovery=recovery.then(async()=>{
+    if(!existsSync(dir))return;const states:HostState[]=[];
+    for(const entry of await readdir(dir)){if(!/^[a-zA-Z0-9_-]+\.json$/.test(entry))continue;try{const s:HostState=JSON.parse(await readFile(join(dir,entry),'utf8'));if(s.host&&s.status==='running'&&Array.isArray(s.agents)&&s.agents.some(m=>Number.isSafeInteger(m.pid)&&typeof m.start==='string'))states.push(s);}catch{}}
+    if(!states.length)return;const snapshot=await processes();
+    await endTrees(states.filter(s=>!s.owner||snapshot.get(s.owner.pid)?.start!==s.owner.start).flatMap(s=>s.agents),snapshot);
+  }).catch(()=>{/* Recovery cannot make startup fail; run/stop recheck ownership before acting. */});}
+  recover();
+  return {run,status,stop,order,recover,async changes(id:string){const folder=folders.get(id)??(typeof deps.folder==='string'?deps.folder:undefined);if(!folder)throw Error('작업 폴더를 연결한 뒤 변경을 확인하세요.');return diff(folder);}};
+}
