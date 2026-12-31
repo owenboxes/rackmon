@@ -2,6 +2,7 @@ import { resolve,join,dirname } from 'node:path';
 import {homedir} from 'node:os';
 import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
 import {createProjectApi} from './project-api.js';
+import {createTeamApi,type TeamApi} from './team-api.js';
 import { WorldStore } from './store.js';
 import { RuntimeManager, type RuntimeOptions } from './runtime.js';
 import { createWorldServer, type Options } from './server.js';
@@ -13,6 +14,9 @@ export interface StartOptions {
   onboarding?:RuntimeOptions['onboarding'];
   devMiddleware?:Options['devMiddleware'];
   errorLog?:(kind:string,detail:unknown)=>void;
+}
+export async function countActivity(terminals:readonly {state:string}[],projects:{activityCount?:()=>number},fallback:()=>Promise<number>){
+  return terminals.filter(t=>t.state==='running').length+(projects.activityCount?projects.activityCount():await fallback());
 }
 export async function startWorld(options:StartOptions){
   if(!Number.isInteger(options.port)||options.port<0||options.port>65535)throw Error('Invalid local port');
@@ -29,7 +33,11 @@ export async function startWorld(options:StartOptions){
   const runtime=new RuntimeManager({defaultCwd:empty,providers:options.providers,layoutFile:options.layoutStore==='project'?join(appData,'workplace.json'):options.layoutFile??join(appData,'workplace.json'),layoutStore:'app-data',hookScript:options.hookScript,agySettingsFile:options.agySettingsFile,onboarding:options.onboarding,errorLog});
   await runtime.initialize();
   if(options.projectRoot&&!runtime.projectList().some(p=>resolve(p.rootCwd)===resolve(options.projectRoot!)))await runtime.addProject({name:'프로젝트',rootCwd:resolve(options.projectRoot)});
-  const projects=createProjectApi(runtime,appData);
+  const liveTeams=new Set<TeamApi>();
+  const projects=createProjectApi(runtime,appData,options=>{
+    const api=createTeamApi(options),close=api.close.bind(api);liveTeams.add(api);
+    api.close=()=>{liveTeams.delete(api);return close();};return api;
+  });
   const teams=options.projectRoot?projects.forProject(runtime.projectList().find(p=>resolve(p.rootCwd)===resolve(options.projectRoot!))!):undefined;
   const server=createWorldServer({store,runtime,teams,projects,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
   await server.supervisorReady();
@@ -38,5 +46,10 @@ export async function startWorld(options:StartOptions){
   catch(error){runtime.close();throw error;}
   const address=server.address() as {port:number};const url=`http://127.0.0.1:${address.port}`;
   try{await server.userApproval.writeEndpoint(address.port);}catch(error){runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));throw error;}
-  return{store,runtime,server,url,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;}})();}};
+  // Count from live owners, never persisted statuses (a crashed run is not active).
+  const activityCount=async()=>{
+    const source=projects as typeof projects&{activityCount?:()=>number};
+    return countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
+  };
+  return{store,runtime,server,url,activityCount,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;}})();}};
 }

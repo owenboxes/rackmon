@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -10,10 +10,22 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {_electron} from 'playwright-core';
 import {readyMessage} from '../policy.js';
 const runtime=resolve('build/runtime'),exe=resolve('release/win-unpacked/Agent World.exe');
-const environment=(dir:string):Record<string,string>=>({...Object.fromEntries(Object.entries(process.env).filter((row):row is [string,string]=>typeof row[1]==='string'&&row[0]!=='ELECTRON_RUN_AS_NODE')),LOCALAPPDATA:dir,APPDATA:dir});
+const environment=(dir:string):Record<string,string>=>{
+ execFileSync('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+join(dir,'sbx.exe'),resolve('tests/fake-sbx.cs')],{stdio:'pipe'});
+ return {...Object.fromEntries(Object.entries(process.env).filter((row):row is [string,string]=>typeof row[1]==='string'&&row[0]!=='ELECTRON_RUN_AS_NODE'&&row[0].toLowerCase()!=='path')),PATH:dir+';'+process.env.PATH,LOCALAPPDATA:dir,APPDATA:dir};
+};
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
 async function gone(pid:number){for(let i=0;i<100&&alive(pid);i++)await delay(50);assert.equal(alive(pid),false,'owned process must exit');}
 function nextLine(child:ChildProcess,match:(line:string)=>boolean){return new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>{reject(Error('readiness timeout'));},15000);const lines=createInterface({input:child.stdout!});lines.on('line',line=>{if(match(line)){clearTimeout(timer);lines.close();accept(line);}});child.once('exit',()=>{clearTimeout(timer);reject(Error('exited before readiness'));});});}
+test('stand-in shared daemon outside job survives quit and app crash',{skip:process.platform!=='win32',timeout:20000},async()=>{
+ const daemon=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ try{for(const mode of ['quit','crash']){
+  const parent=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+  const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),process.execPath,'-e',"console.log(process.pid);process.stdin.on('data',()=>process.exit());setInterval(()=>{},1000)"],{stdio:'pipe'});guard.stderr.resume();
+  try{const pid=Number(await nextLine(guard,line=>/^\d+$/.test(line)));const exit=once(guard,'exit');if(mode==='quit')guard.stdin.end('quit\n');else parent.kill();await exit;await gone(pid);assert.equal(alive(daemon.pid!),true);}
+  finally{guard.kill();parent.kill();}
+ }}finally{const exit=once(daemon,'exit');daemon.kill();await exit;}
+});
 test('Windows job contains descendants on quit, backend crash and parent crash',{skip:process.platform!=='win32',timeout:40000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-job-'));
  try{
@@ -30,6 +42,18 @@ test('real backend readiness and clean shutdown without exposing bootstrap token
  const dir=await mkdtemp(join(tmpdir(),'aw-backend-'));
  const guard=spawn(join(runtime,'job-guard.exe'),[String(process.pid),join(runtime,'node.exe'),join(runtime,'desktop/backend.mjs'),dir,runtime],{cwd:dir,stdio:'pipe'});guard.stderr.resume();
  try{const url=readyMessage(await nextLine(guard,line=>readyMessage(line)!==null))!;assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/bootstrap',{headers:{Origin:'https://example.com'}})).status,403);const exit=once(guard,'exit');guard.stdin.end('quit\n');await exit;await assert.rejects(fetch(url));}finally{guard.kill();await rm(dir,{recursive:true,force:true});}
+});
+test('unpacked host service starts despite fake prewarm and owned-sandbox cleanup failures',{skip:process.platform!=='win32',timeout:30000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-sbx-offline-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ try{
+  const env=environment(dir),name='aw-'+'e'.repeat(32),boxes=join(dir,'agent-world','sandboxes');await mkdir(boxes,{recursive:true});await writeFile(join(boxes,name),name);await writeFile(join(dir,'sbx-unavailable'),'1');
+  electron=await _electron.launch({executablePath:exe,env});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);assert.equal((await fetch(page.url())).status,200);
+  await electron.evaluate(({Tray})=>{const state=globalThis as typeof globalThis&{trayLabels:string[]};const original=Tray.prototype.setContextMenu;Tray.prototype.setContextMenu=function(menu){state.trayLabels=menu?.items.map(item=>item.label)??[];return original.call(this,menu);};});
+  await page.waitForTimeout(1500);
+  assert.equal(await electron.evaluate(()=>(globalThis as typeof globalThis&{trayLabels:string[]}).trayLabels.some(label=>label.includes('샌드박스 정리를 마치지 못했어요'))),true);
+  assert.equal(await readFile(join(boxes,name),'utf8'),name);
+  await electron.evaluate(({dialog,app})=>{dialog.showMessageBox=async()=>{throw Error('idle host must not ask');};app.quit();}).catch(()=>{});
+ }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
 test('unpacked Electron readiness, isolation, blocked navigation, second instance, backend crash',{skip:process.platform!=='win32',timeout:60000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-window-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
@@ -52,21 +76,35 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   console.log(JSON.stringify({measurement:'Electron unpacked',readyMs:ms,metrics,treeWorkingSetBytes:rows.filter(r=>owned.has(r.ProcessId)).reduce((s,r)=>s+Number(r.WorkingSetSize),0)}));
   const guard=rows.find(r=>r.ParentProcessId===pid&&r.Name==='job-guard.exe');assert.ok(guard);
   const backend=rows.find(r=>r.ParentProcessId===guard.ProcessId&&r.Name==='node.exe');assert.ok(backend);
+  await electron.evaluate(({BrowserWindow,Notification})=>{const state=globalThis as typeof globalThis&{failureNotices:number};state.failureNotices=0;Notification.prototype.show=function(){state.failureNotices++;};BrowserWindow.getAllWindows()[0].close();});
   process.kill(backend.ProcessId);
   await page.getByRole('heading',{name:'실행 오류',exact:true}).waitFor();assert.match(await page.textContent('body')??'',/local service/);
+  assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);
+  assert.equal(await electron.evaluate(()=>(globalThis as typeof globalThis&{failureNotices:number}).failureNotices),1);
   await gone(guard.ProcessId);
   await electron.evaluate(({app})=>app.exit());await gone(pid);
  }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
-test('window close asks, gracefully stops actual backend, and preserves user data',{skip:process.platform!=='win32',timeout:40000},async()=>{
+test('window close hides, idle tray quit needs no question and preserves data',{skip:process.platform!=='win32',timeout:40000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-close-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  try{
   electron=await _electron.launch({executablePath:exe,env:environment(dir)});
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);const url=page.url(),pid=await electron.evaluate(()=>process.pid);
   const marker=join(dir,'agent-world','keep.txt');await writeFile(marker,'keep');
-  await electron.evaluate(({dialog,BrowserWindow})=>{dialog.showMessageBox=async()=>({response:0,checkboxChecked:false});BrowserWindow.getAllWindows()[0].close();});
-  await delay(100);assert.equal(page.isClosed(),false);
-  await electron.evaluate(({dialog,BrowserWindow})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});BrowserWindow.getAllWindows()[0].close();}).catch(()=>{});
+  await electron.evaluate(({dialog,BrowserWindow,Tray})=>{const state=globalThis as typeof globalThis&{closeNotices:number};state.closeNotices=0;Tray.prototype.displayBalloon=function(){state.closeNotices++;};dialog.showMessageBox=async()=>{throw Error('idle quit must not ask');};BrowserWindow.getAllWindows()[0].close();});
+  await delay(100);assert.equal(page.isClosed(),false);assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);assert.equal((await fetch(url)).status,200);
+  const second=spawn(exe,[],{env:environment(dir),stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
+  await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
+  assert.equal(await electron.evaluate(()=>(globalThis as typeof globalThis&{closeNotices:number}).closeNotices),1);
+  await electron.evaluate(({app})=>app.quit()).catch(()=>{});
   await gone(pid);await assert.rejects(fetch(url));assert.equal(await readFile(marker,'utf8'),'keep');
+ }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('explicit hidden start serves locally until reopened',{skip:process.platform!=='win32',timeout:30000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-hidden-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ try{electron=await _electron.launch({executablePath:exe,args:['--hidden'],env:environment(dir)});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);
+  assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);assert.equal((await fetch(page.url())).status,200);
+  const second=spawn(exe,[],{env:environment(dir),stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
+  await electron.evaluate(({app})=>app.quit()).catch(()=>{});
  }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });

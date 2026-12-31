@@ -16,6 +16,7 @@ class Guard {
  [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr t);
  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr p,uint code);
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+ [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h,out uint code);
  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
  [DllImport("kernel32.dll")] static extern uint WaitForMultipleObjects(uint n,IntPtr[] h,bool all,uint ms);
  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
@@ -32,7 +33,9 @@ class Guard {
    if(!CreateProcess(args[1],cmd,IntPtr.Zero,IntPtr.Zero,true,0x08000004,IntPtr.Zero,null,ref s,out info))return 5;
    if(!AssignProcessToJobObject(job,info.process)){TerminateProcess(info.process,6);return 6;}
    if(ResumeThread(info.thread)==0xffffffff){TerminateProcess(info.process,7);return 7;}
-   WaitForMultipleObjects(2,new[]{parent,info.process},false,0xffffffff);return 0;
+   uint ended=WaitForMultipleObjects(2,new[]{parent,info.process},false,0xffffffff);
+   uint code;if(ended==1&&GetExitCodeProcess(info.process,out code))return (int)code;
+   return ended==0?0:8;
   }finally{CloseHandle(job);CloseHandle(parent);if(info.thread!=IntPtr.Zero)CloseHandle(info.thread);if(info.process!=IntPtr.Zero)CloseHandle(info.process);}
  }
 }

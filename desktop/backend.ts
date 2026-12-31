@@ -1,18 +1,31 @@
 import {startWorld} from '../backend/lifecycle.js';
 import {join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
+import {createHash} from 'node:crypto';
+import {cleanupSandboxes,guardSandboxLaunch,sbx} from './sandboxes.js';
+import {Sandbox} from '../backend/sandbox.js';
+import {reportActivity,tryCleanup} from './service-status.js';
 // stdout is an allowlisted lifecycle protocol. Backend output is never forwarded.
 const send=(row:unknown)=>process.stdout.write(JSON.stringify(row)+'\n');
 const data=resolve(process.argv[2]),assets=resolve(process.argv[3]);
+let sandboxReady=process.argv[4]==='sandbox-ready',inputClosed=false,command:(line:string)=>void=()=>{};
+guardSandboxLaunch(Sandbox.prototype,()=>sandboxReady);
+const input=createInterface({input:process.stdin});
+input.on('line',line=>{if(line==='sandbox-ready')sandboxReady=true;else if(line==='sandbox-pending')sandboxReady=false;else command(line);});
+input.on('close',()=>{inputClosed=true;});
 try{
  const world=await startWorld({port:0,appData:data,staticRoot:join(assets,'dist'),hookScript:join(assets,'hooks','claude-approval.cjs'),approvalDataRoot:join(data,'approvals'),approvalEndpointRoot:join(data,'endpoint'),dashboardActionsFile:join(data,'dashboard-actions.jsonl'),supervisorRequestsFile:join(data,'supervisor-requests.json')});
  let closing=false;
- const close=async()=>{if(closing)return;closing=true;try{await world.close();}finally{process.exit(0);}};
- const status=()=>send({type:'status',busy:world.runtime.snapshot().terminals.some(t=>t.state==='running')});
+ const roots=()=>[data,...world.runtime.projectList().map(p=>join(data,'projects',createHash('sha256').update(p.id).digest('hex')))];
+ const cleanup=()=>tryCleanup(()=>cleanupSandboxes(roots(),args=>{if(!sandboxReady)return Promise.reject(Error('샌드박스 준비 중'));return sbx(args);}),send);
+ await cleanup();
+ const close=async()=>{if(closing)return;closing=true;clearInterval(poll);try{try{await world.close();}finally{await cleanup();}process.exit(0);}catch{process.exit(1);}};
+ let reading=false;
+ const status=async()=>{if(reading||closing)return;reading=true;try{await reportActivity(()=>world.activityCount(),send);}finally{reading=false;}};
+ const poll=setInterval(()=>void status(),1000);poll.unref();
  world.runtime.events.on('change',status);
- const input=createInterface({input:process.stdin});
- input.on('line',line=>{if(line==='quit')void close();if(line==='status')status();});
+ command=line=>{if(line==='quit')void close();if(line==='status')void status();};
  input.on('close',()=>void close());
  process.on('SIGTERM',()=>void close());process.on('SIGINT',()=>void close());
- send({type:'ready',url:world.url});status();
-}catch{send({type:'failed'});process.exitCode=1;}
+ if(inputClosed)await close();else{send({type:'ready',url:world.url});void status();}
+}catch{send({type:'failed'});process.exit(1);}
