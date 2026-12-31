@@ -103,8 +103,18 @@ export type UsageSource = {fivehour: UsageWindow | null; weekly: UsageWindow | n
 type Tokens = {input: number; output: number; cacheRead: number};
 export type TokenItem = Tokens & ({source: 'header-chat' | 'app-pty-codex' | 'app-pty-claude'; model: string; cacheCreation: number}
   | {source: 'supervisor-codex' | 'supervisor-agy'; model: null; cacheCreation: null; tasks: number});
-/** A source without a reading is absent, except codex. */
-export type UsageLimitsView = {codex: UsageSource; claude?: UsageSource; 'agy-gemini'?: UsageSource; 'agy-3p'?: UsageSource;
+/** A window of one login: a reading that still counts, one that no longer does (its reset passed), or never read.
+ * usedPercent is what was used; validUntil is when the number stops counting. */
+export type AccountWindow = {usedPercent: number; resetsAt: string | null; validUntil: string; readAt: string} | {readAt: string} | null;
+/** name: which part of the AI the limit is for, when it has more than one; rest: everything not named. */
+export type AccountLimit = {name?: string; rest?: true; fivehour: AccountWindow; weekly: AccountWindow};
+/** One login. number 1 is this PC's, higher ones are registered container accounts. Never an id, name or email.
+ * blockedUntil is absent when not blocked, null when the reset time is unknown. */
+export type AccountView = {number: number; label: string; limits: AccountLimit[]; inUse: boolean; blockedUntil?: string | null};
+/** One AI and its logins. The screens show whatever is in the list; an AI without a readable limit has no windows. */
+export type AiUsage = {id: string; name: string; accounts: AccountView[]};
+/** A source without a reading is absent, except codex. ais is absent when the server has no data folder. */
+export type UsageLimitsView = {codex: UsageSource; claude?: UsageSource; 'agy-gemini'?: UsageSource; 'agy-3p'?: UsageSource; ais?: AiUsage[];
   tokens: {since: string; items: TokenItem[]; unavailable: {source: 'app-pty-codex' | 'app-pty-claude' | 'app-pty-agy' | 'supervisor'}[]}};
 /** WebSocket /api/workplace/auth/terminal (same protocols as events), opened after a login answers action 'terminal'. */
 export type AuthTerminalMessage = {type: 'output'; data: string} | {type: 'exit'} | {type: 'error'; message: string};

@@ -49,6 +49,8 @@ const sees = (page: Page, text: string | RegExp) => page.getByText(text).first()
 const count = async (page: Page, text: string) => page.locator('.chat .msg', {hasText: text}).count();
 const say = async (page: Page, text: string) => {
   await page.locator('textarea').fill(text);
+  // Enter does nothing until the screen can send (the first snapshot has come), so wait for that as a person would.
+  await page.locator('.composer button.pri:enabled').waitFor();
   await page.locator('textarea').press('Enter');
 };
 const fits = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.aw, .main, .side')].every(e => e.scrollWidth <= e.clientWidth + 1));
@@ -171,7 +173,8 @@ test('AI text stays text; code, tools, rotation and questions show and are answe
         message.snapshot.approvals = [{id: 'a1', terminalId: desk.terminalId, responseToken: 'r', tool: 'AskUserQuestion', createdAt: 0,
           content: '{}', questions: [{question: '어느 쪽으로 할까요?', options: [{label: '이메일', description: '간단합니다'}, {label: 'Google'}]}]}];
       }
-      socket.send(JSON.stringify(message));
+      // Late on purpose: under load the first snapshot arrives after the screen is already drawn. Same delay for all, so the order holds.
+      setTimeout(() => socket.send(JSON.stringify(message)), 1500);
     });
   });
   await start();
@@ -228,7 +231,7 @@ test('usage limits and the Antigravity sign-in terminal', {skip}, async t => {
   });
   await start();
   await page.getByRole('button', {name: '보기'}).first().click();
-  await sees(page, /18% 사용/);
+  await sees(page, /5시간 82% 남음/);
   await shot(page, '08-settings-limits-ko-dark');
   const agy = page.locator('[data-ai=antigravity]');
   await agy.getByRole('button', {name: '로그인'}).click();
@@ -307,7 +310,7 @@ test('English at 780px: chat, Work and settings fit', {skip}, async t => {
   await shot(page, '14-work-en-dark-780');
   await page.getByRole('button', {name: 'Settings'}).click();
   await page.getByRole('button', {name: 'View'}).first().click();
-  await sees(page, /18% used/);
+  await sees(page, /5-hour 82% left/);
   assert.ok(await fits(page));
   await shot(page, '15-settings-en-dark-780');
 });
@@ -318,7 +321,8 @@ test('the keyboard reaches the frame and the chat input', {skip}, async t => {
   await sees(page, 'What can I help with?');
   await page.locator('.side .item').first().waitFor();
   const seen: string[] = [];
-  for (let i = 0; i < 12; i++) {
+  // The three usage rows above Settings are three more stops.
+  for (let i = 0; i < 15; i++) {
     await page.keyboard.press('Tab');
     seen.push(await page.evaluate(() => {
       const e = document.activeElement as HTMLElement;

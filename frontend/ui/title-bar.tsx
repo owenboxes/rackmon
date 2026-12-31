@@ -4,6 +4,7 @@ import {useHistoryEnds} from '../core/history.js';
 import {PRODUCT} from '../core/product.js';
 import {common} from '../i18n/common.js';
 import {shellWords} from '../i18n/shell.js';
+import {UsageDock} from '../usage/usage-dock.js';
 import {Icon} from './icons.js';
 
 export function TitleBar({listOpen, toggle}: {listOpen: boolean; toggle(): void}) {
@@ -21,5 +22,6 @@ export function TitleBar({listOpen, toggle}: {listOpen: boolean; toggle(): void}
         <button type="button" onClick={() => navigate({view: 'project', project: route.project})}>{projects.items?.find(p => p.id === route.project)?.name}</button>
         <span aria-hidden="true">/</span><b>{route.view === 'build' ? t.team : t.work}</b></>}
     </> : <b>{route.view === 'chat' ? shared.chat : route.view === 'settings' ? shared.settings : shared.work}</b>}</nav>
+    {!listOpen && <UsageDock place="bar" />}
   </header>;
 }

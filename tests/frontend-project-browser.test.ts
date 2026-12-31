@@ -161,7 +161,8 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await aside.locator('[data-setting=approval]').getByText(/컨테이너 팀에서는 외부 전송과 되돌릴 수 없는 삭제/).waitFor();
   await aside.locator('[data-setting=approval] select').selectOption('autonomous');
   await aside.locator('[data-setting=approval]').getByRole('button', {name: '저장'}).click();
-  await aside.locator('[data-setting=approval]').getByText('자율').waitFor();
+  // The saved summary only: while the editor is still open its option has the same word.
+  await aside.locator('[data-setting=approval] .prj-rowhead').getByText('자율').waitFor();
 
   // Right column: folder failure keeps typed path
   await aside.locator('[data-setting=folder] button').click();

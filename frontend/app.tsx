@@ -23,6 +23,7 @@ import {TeamPage} from './team/team-page.js';
 import {Icon} from './ui/icons.js';
 import {Search} from './ui/search.js';
 import {TitleBar} from './ui/title-bar.js';
+import {UsageDock} from './usage/usage-dock.js';
 import {WorkHome} from './ui/work-home.js';
 import {WorkList} from './work-list.js';
 
@@ -239,8 +240,10 @@ export function Root() {
           <button type="button" aria-current={section(route) === 'work' ? 'page' : undefined}
             onClick={() => go(section(route) === 'work' ? {view: 'work'} : lastProject.current, false, phone)}>{words.work}</button>
         </div>
-        {list === 'chat' ? <ChatList /> : <WorkList />}
+        <div className="aw-list">{list === 'chat' ? <ChatList /> : <WorkList />}</div>
         <UpdateNotice open={() => navigate({view: 'settings'})} />
+        {/* Mounted only where it can be seen: the title bar has its own while the list is shut. */}
+        {(phone ? drawerOpen : listOpen) && <UsageDock place="list" />}
         <button type="button" className={'end' + (route.view === 'settings' ? ' cur' : '')} aria-current={route.view === 'settings' ? 'page' : undefined}
           onClick={() => navigate({view: 'settings'})}><Icon name="settings" /><span>{words.settings}</span></button>
       </nav>

@@ -8,7 +8,7 @@ import {extname, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
-  type AgentStatus, type AgentView, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
+  type AccountView, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
   type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
 import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
   validateModelId, validatePolicy, type Agent, type ModelPolicy} from '../../shared/model-settings.mjs';
@@ -238,13 +238,28 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     if (operation !== 'status') logins[provider] = operation === 'login' ? 'authenticated' : 'loggedOut';
     return {ok: true, provider, status: logins[provider]};
   }
+  // The accounts list, shaped like backend/account-usage.ts.
+  function aiUsage(now: number): AiUsage[] {
+    const held = scenario === 'limit-paused';
+    const window = (usedPercent: number, hours: number) => {
+      const until = new Date(started + hours * 3600_000).toISOString();
+      return scenario === 'empty' ? null : {usedPercent, resetsAt: until, validUntil: until, readAt: new Date(now).toISOString()};
+    };
+    const account = (number: number, limits: AccountView['limits'], more: Partial<AccountView> = {}): AccountView =>
+      ({number, label: number === 1 ? '이 PC' : '계정 ' + number, limits, inUse: false, ...more});
+    const limit = (used: number, hours = 2) => ({fivehour: window(used, hours), weekly: window(30, 72)});
+    return [{id: 'claude-code', name: 'Claude', accounts: [account(1, [limit(held ? 100 : 18, held ? 1 : 2)],
+      held ? {blockedUntil: new Date(started + 3600_000).toISOString()} : {})]},
+      {id: 'codex', name: 'Codex', accounts: [account(1, [limit(42)])]},
+      {id: 'antigravity', name: 'Antigravity', accounts: [account(1, [{name: 'Gemini', ...limit(6)}, {rest: true, ...limit(3)}])]}];
+  }
   function usageLimits(): ApiResponse<'GET /api/workplace/usage-limits'> {
     const now = Date.now(), tokens = {since, items: [], unavailable: [{source: 'app-pty-agy' as const}, {source: 'supervisor' as const}]};
-    if (scenario === 'empty') return {codex: {fivehour: null, weekly: null, status: 'unavailable'}, tokens};
+    if (scenario === 'empty') return {codex: {fivehour: null, weekly: null, status: 'unavailable'}, ais: aiUsage(now), tokens};
     const window = (usedPercent: number, hours: number) =>
       ({usedPercent, resetsAt: new Date(started + hours * 3600_000).toISOString(), readAt: new Date(now).toISOString()});
     const source = (fivehour: number, hours = 2): UsageSource => ({fivehour: window(fivehour, hours), weekly: window(30, 72), status: 'ok'});
-    return {codex: source(42), claude: scenario === 'limit-paused' ? source(100, 1) : source(18), tokens: {...tokens,
+    return {codex: source(42), claude: scenario === 'limit-paused' ? source(100, 1) : source(18), ais: aiUsage(now), tokens: {...tokens,
       items: [{source: 'header-chat', model: DEFAULT_MODELS.claude, input: 1200, output: 340, cacheRead: 5000, cacheCreation: 800}]}};
   }
 

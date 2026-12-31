@@ -3,6 +3,7 @@ import type {IncomingMessage,ServerResponse,Server} from 'node:http';
 import {WebSocketServer,WebSocket} from 'ws';
 import {ConversationTargetError,type RuntimeManager} from './runtime.js';
 import type {SupervisorTokenItem} from './supervisor-feed.js';
+import type {AiUsage} from '../shared/app-api.js';
 import type {ModelSettingsView} from '../shared/workplace.js';
 import {tokenEquals} from './token-compare.js';
 import {isOnboardingProvider} from './onboarding.js';
@@ -118,7 +119,7 @@ async function readPtyTokens(runtime:RuntimeManager){
   }catch{return false;}
 }
 
-export async function runtimeRequest(req:IncomingMessage,res:ServerResponse,path:string,runtime:RuntimeManager,token:string,supervisorTokens?:(since:string)=>Promise<SupervisorTokenItem[]|null>):Promise<boolean>{
+export async function runtimeRequest(req:IncomingMessage,res:ServerResponse,path:string,runtime:RuntimeManager,token:string,supervisorTokens?:(since:string)=>Promise<SupervisorTokenItem[]|null>,readAiUsage?:()=>Promise<AiUsage[]>):Promise<boolean>{
   if(!path.startsWith('/api/workplace'))return false;
   const respond=(status:number,value:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
   const isOnboarding=path==='/api/workplace/onboarding'||path==='/api/workplace/auth/status'||path==='/api/workplace/auth/login'||path==='/api/workplace/auth/logout';
@@ -155,7 +156,9 @@ export async function runtimeRequest(req:IncomingMessage,res:ServerResponse,path
         if(!ptyRead||runtime.ptyClaudeTokensUnavailable())unavailable.push({source:'app-pty-claude'});
         unavailable.push({source:'app-pty-agy'});
         if(supervisorItems===null)unavailable.push({source:'supervisor'});
-        respond(200,{...limits,tokens:{since,items:[...items,...(supervisorItems??[])],unavailable}});
+        let ais:AiUsage[]|undefined;
+        try{ais=await readAiUsage?.();}catch{/* Keep the other usage data available. */}
+        respond(200,{...limits,...(ais?{ais}:{}),tokens:{since,items:[...items,...(supervisorItems??[])],unavailable}});
         return true;
       }
       if(isModelSettings&&req.method==='GET'){respond(200,await modelSettingsView(runtime.modelSettings));return true;}
