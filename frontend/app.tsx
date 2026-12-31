@@ -1,5 +1,5 @@
 // The frame: the left list, settings at the bottom, and the screen the address names.
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useId, useRef, useState, type MouseEvent} from 'react';
 import type {AppEvent} from '../shared/app-api.js';
 import type {RuntimeSnapshot} from '../shared/workplace.js';
 import {Chat} from './chat/chat.js';
@@ -12,6 +12,7 @@ import {watchEvents, watchWorkplace} from './core/live.js';
 import {applyLook, startLang, startTheme, writePref} from './core/prefs.js';
 import {parseRoute, routeHash, type Route} from './core/route.js';
 import {common} from './i18n/common.js';
+import {dict} from './i18n/dict.js';
 import {ProjectPage} from './project/project-page.js';
 import {RunPage} from './run/run-page.js';
 import {Settings} from './settings/settings.js';
@@ -20,20 +21,53 @@ import {WorkList} from './work-list.js';
 
 const api = createClient();
 const section = (route: Route) => route.view === 'chat' ? 'chat' : route.view === 'settings' ? null : 'work';
+const PHONE_MEDIA = '(max-width: 779px), (max-height: 500px)';
+const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+const phoneWords = dict({
+  menu: '메뉴', openMenu: '목록 열기', closeMenu: '목록 닫기',
+  backToGraph: '그래프로 돌아가기', agentPanel: '선택한 세션',
+}, {
+  menu: 'Menu', openMenu: 'Open menu', closeMenu: 'Close menu',
+  backToGraph: 'Back to graph', agentPanel: 'Selected session',
+});
+
+function usePhone() {
+  const [phone, setPhone] = useState(() => typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const query = matchMedia(PHONE_MEDIA);
+    const update = () => setPhone(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return phone;
+}
 
 export function Root() {
   const [lang, setLang] = useState(startLang), [theme, setTheme] = useState(startTheme);
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null), [connected, setConnected] = useState(true);
   const [thread, setThread] = useState(() => ({turn: 0, conversation: route.view === 'chat' ? route.conversation : undefined}));
+  const phone = usePhone();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false), [hasPanelContent, setHasPanelContent] = useState(false);
+  const drawerId = useId();
+  const menuBtnRef = useRef<HTMLButtonElement>(null), drawerCloseRef = useRef<HTMLButtonElement>(null), drawerRef = useRef<HTMLElement>(null);
+  const drawerWasOpen = useRef(false);
+  const mainRef = useRef<HTMLElement>(null), sheetBackRef = useRef<HTMLButtonElement>(null);
+  const sheetTriggerRef = useRef<HTMLElement | null>(null), sheetWasOpen = useRef(false);
   const listeners = useRef(new Set<(event: AppEvent | null) => void>());
   const lastList = useRef<'chat' | 'work'>(section(route) ?? 'chat'), lastProject = useRef<Route>({view: 'work'});
 
-  const navigate = useCallback((next: Route, replace = false) => {
+  const go = useCallback((next: Route, replace = false, keepDrawer = false) => {
     const hash = routeHash(next);
     if (replace) history.replaceState(null, '', hash); else if (location.hash !== hash) history.pushState(null, '', hash);
     setRoute(next);
+    if (!replace && !keepDrawer) setDrawerOpen(false);
   }, []);
+  const navigate = useCallback((next: Route, replace = false) => go(next, replace, false), [go]);
   const subscribe = useCallback((listener: (event: AppEvent | null) => void) => {
     listeners.current.add(listener);
     return () => {listeners.current.delete(listener);};
@@ -48,6 +82,99 @@ export function Root() {
   useEffect(() => watchWorkplace(api, setSnapshot, setConnected), []);
   useEffect(() => applyLook(lang, theme), [lang, theme]);
 
+  // Reset phone overlays when leaving phone layout or switching works.
+  const runKey = route.view === 'run' ? `${route.project}:${route.goal}` : '';
+  useEffect(() => {
+    if (!phone) setDrawerOpen(false);
+    setSheetOpen(false);
+    setHasPanelContent(false);
+  }, [phone, runKey]);
+
+  // Drawer focus: enters on open, returns to menu button on close.
+  useEffect(() => {
+    if (!phone) {drawerWasOpen.current = false; return;}
+    if (drawerOpen) {
+      drawerWasOpen.current = true;
+      drawerCloseRef.current?.focus();
+    } else if (drawerWasOpen.current) {
+      drawerWasOpen.current = false;
+      menuBtnRef.current?.focus();
+    }
+  }, [drawerOpen, phone]);
+
+  // Drawer keyboard handling: Escape closes (unless a modal/menu handled it), Tab stays inside.
+  useEffect(() => {
+    if (!phone || !drawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+        event.preventDefault();
+        setDrawerOpen(false);
+      } else if (event.key === 'Tab' && drawerRef.current && !document.querySelector('dialog[open]')) {
+        const focusables = [...drawerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0]!, last = focusables[focusables.length - 1]!;
+        if (event.shiftKey && (document.activeElement === first || !drawerRef.current.contains(document.activeElement))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    addEventListener('keydown', onKeyDown);
+    return () => removeEventListener('keydown', onKeyDown);
+  }, [phone, drawerOpen]);
+
+  // Watch the work-graph detail panel so the phone overlay tracks picked agents without editing RunPage.
+  useEffect(() => {
+    if (!phone || route.view !== 'run' || !mainRef.current) return;
+    const main = mainRef.current;
+    const sync = () => {
+      const has = !!main.querySelector('.rn-panel h2');
+      setHasPanelContent(has);
+      if (!has) setSheetOpen(false);
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(main, {childList: true, subtree: true});
+    return () => observer.disconnect();
+  }, [phone, route.view, runKey]);
+
+  const sheetActive = phone && route.view === 'run' && sheetOpen && hasPanelContent;
+  useEffect(() => {
+    if (!phone) {sheetWasOpen.current = false; return;}
+    if (sheetActive) {
+      sheetWasOpen.current = true;
+      sheetBackRef.current?.focus();
+    } else if (sheetWasOpen.current) {
+      sheetWasOpen.current = false;
+      if (sheetTriggerRef.current?.isConnected) sheetTriggerRef.current.focus();
+    }
+  }, [sheetActive, phone]);
+
+  useEffect(() => {
+    if (!sheetActive) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        setSheetOpen(false);
+      }
+    };
+    addEventListener('keydown', onKeyDown);
+    return () => removeEventListener('keydown', onKeyDown);
+  }, [sheetActive]);
+
+  function handleMainClick(event: MouseEvent<HTMLElement>) {
+    if (!phone || route.view !== 'run') return;
+    const trigger = (event.target as HTMLElement | null)?.closest<HTMLElement>('.rn-node, .rn-waiting button');
+    if (trigger) {
+      sheetTriggerRef.current = trigger;
+      setSheetOpen(true);
+    }
+  }
+
   // Another saved chat in the address opens a fresh chat view.
   if (route.view === 'chat' && route.conversation !== thread.conversation) setThread({turn: thread.turn + 1, conversation: route.conversation});
   const list = section(route) ?? lastList.current;
@@ -61,26 +188,46 @@ export function Root() {
     newChat: () => {setThread(old => ({turn: old.turn + 1, conversation: undefined})); navigate({view: 'chat'});},
     adoptChat: conversation => {
       setThread(old => ({...old, conversation}));
-      if (route.view === 'chat') navigate({view: 'chat', conversation}, true);
+      if (route.view === 'chat') go({view: 'chat', conversation}, true, true);
     }};
-  const words = common[lang];
+  const words = common[lang], pw = phoneWords[lang];
+  const barTitle = route.view === 'chat' ? words.chat : route.view === 'settings' ? words.settings : words.work;
   return <AppContext.Provider value={app}>
-    <div className="aw">
-      <nav className="side">
+    <div className="aw" data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
+      {phone && <header className="aw-bar">
+        <button type="button" ref={menuBtnRef} className="aw-menu" aria-expanded={drawerOpen} aria-controls={drawerId}
+          aria-label={pw.openMenu} onClick={() => setDrawerOpen(true)}>
+          <span aria-hidden="true">☰</span><span>{pw.menu}</span>
+        </button>
+        <span className="aw-bar-title">{barTitle}</span>
+      </header>}
+      {phone && drawerOpen && <div className="aw-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
+      <nav id={drawerId} ref={drawerRef} className={'side' + (phone ? ' aw-drawer' : '') + (drawerOpen ? ' open' : '')}
+        hidden={phone && !drawerOpen} aria-label={phone ? pw.menu : undefined}>
+        {phone && <div className="aw-drawer-head">
+          <b>Agent World</b>
+          <button type="button" ref={drawerCloseRef} className="aw-drawer-close" aria-label={pw.closeMenu}
+            onClick={() => setDrawerOpen(false)}>✕</button>
+        </div>}
         <div className="tabs">
           <button type="button" aria-current={section(route) === 'chat' ? 'page' : undefined}
-            onClick={() => navigate({view: 'chat', conversation: thread.conversation})}>{words.chat}</button>
+            onClick={() => go({view: 'chat', conversation: thread.conversation}, false, phone)}>{words.chat}</button>
           <button type="button" aria-current={section(route) === 'work' ? 'page' : undefined}
-            onClick={() => navigate(lastProject.current)}>{words.work}</button>
+            onClick={() => go(lastProject.current, false, phone)}>{words.work}</button>
         </div>
         {list === 'chat' ? <ChatList /> : <WorkList />}
         <button type="button" className={'end' + (route.view === 'settings' ? ' cur' : '')} aria-current={route.view === 'settings' ? 'page' : undefined}
           onClick={() => navigate({view: 'settings'})}>{words.settings}</button>
       </nav>
-      <main className="main">
+      {sheetActive && <div className="aw-sheet-bar" role="region" aria-label={pw.agentPanel}>
+        <button type="button" ref={sheetBackRef} className="aw-sheet-back" onClick={() => setSheetOpen(false)}>
+          <span aria-hidden="true">←</span><span>{pw.backToGraph}</span>
+        </button>
+      </div>}
+      <main ref={mainRef} className="main" onClick={handleMainClick}>
         {!connected && <div role="status" className="note sm">{words.reconnecting}</div>}
         {/* Chat stays mounted so what was typed and the open run are kept while other screens show. */}
-        <div hidden={route.view !== 'chat'}><Chat key={thread.turn} conversation={thread.conversation} /></div>
+        <div className="aw-chat-wrap" hidden={route.view !== 'chat'}><Chat key={thread.turn} conversation={thread.conversation} /></div>
         {route.view === 'settings' && <Settings />}
         {route.view === 'work' && <WorkHome />}
         {route.view === 'project' && <ProjectPage key={route.project} projectId={route.project} />}

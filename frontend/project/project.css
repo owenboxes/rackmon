@@ -44,3 +44,19 @@
 @media(max-width:1000px){
   .prj-cols{grid-template-columns:minmax(0,1fr);gap:26px}
 }
+@media(max-width:779px),(max-height:500px){
+  .prj-cols{grid-template-columns:minmax(0,1fr);gap:22px;margin-top:14px}
+  .prj-cols>div{display:flex;flex-direction:column}
+  .prj-cols>div>section.sect{order:-1;margin-top:0;margin-bottom:14px}
+  .prj-comp{padding:10px}
+  .prj-comp-folder{max-width:100%}
+  .prj-rowb{min-height:48px;padding:10px 4px;gap:8px}
+  .prj-ask-head{align-items:center}
+  .prj-ask-head button{padding:8px 6px;margin-left:auto}
+  .ask .bar .sp{display:none}
+  .ask .bar button{flex:1 1 120px;text-align:center}
+  .prj-tcard button,.prj-save{width:100%;text-align:center}
+  .prj-suggest{white-space:normal;text-align:left}
+  .prj-diff{font-size:13px;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .prj-rowhead{flex-wrap:wrap;gap:2px 6px}
+}
