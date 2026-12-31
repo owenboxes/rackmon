@@ -1,21 +1,27 @@
 // Language, appearance, accounts and their usage limits. Nothing about Work.
-import {useState} from 'react';
-import type {UsageSource, UsageWindow} from '../../shared/app-api.js';
+import {useEffect, useState} from 'react';
+import type {AccountLimit, AccountWindow} from '../../shared/app-api.js';
 import type {ProviderId} from '../../shared/workplace.js';
 import {AI_NAMES} from '../core/auth.js';
 import {ApiFailure} from '../core/client.js';
-import {useApp, useLoad, useWords} from '../core/context.js';
+import {useApp, useWords} from '../core/context.js';
 import type {Theme} from '../core/prefs.js';
 import type {Lang} from '../i18n/dict.js';
-import {Button, Confirm, EditRow, Failed, Select, Status, Time} from '../ui/index.js';
+import {Button, Confirm, EditRow, Failed, Select, Status} from '../ui/index.js';
 import {common} from '../i18n/common.js';
+import {useUsage} from '../usage/data.js';
+import {clockText, left, readTime} from '../usage/logic.js';
+import {useAccount, useEntries} from '../usage/usage-dock.js';
+import {words as usageWords} from '../usage/words.js';
 import {SignIn} from './sign-in.js';
 import {words} from './words.js';
 import {UpdateSettings} from './updates.js';
 
 export function Settings() {
   const {api, lang, setLang, theme, setTheme, snapshot, auth} = useApp(), t = useWords(words), shared = useWords(common);
-  const limits = useLoad('limits', () => api.call('GET /api/workplace/usage-limits'));
+  // The same reading and the same words as the usage icons, so both always say the same numbers.
+  const usage = useUsage(api), entries = useEntries(usage), describe = useAccount(usage.now), u = useWords(usageWords);
+  useEffect(() => {void usage.reload();}, []);
   const [leaving, setLeaving] = useState<ProviderId | null>(null), [guide, setGuide] = useState(false);
   async function signOut(provider: ProviderId) {
     const answer = await api.call('POST /api/workplace/auth/logout', {request: {provider}});
@@ -23,8 +29,6 @@ export function Settings() {
     if (answer.action === 'guide') setGuide(true);
     else auth.set(provider, answer.status);
   }
-  const sources: [string, UsageSource | undefined][] = [['Claude', limits.data?.claude], ['Codex', limits.data?.codex],
-    [t.agyGemini, limits.data?.['agy-gemini']], [t.agyOther, limits.data?.['agy-3p']]];
 
   return <section className="st-page" data-screen="settings">
     <div className="st-head">
@@ -61,15 +65,24 @@ export function Settings() {
     </div>
 
     <div className="st-group">
-      <div className="bar"><h2 className="grow">{t.limits}</h2><Button kind="sec" onClick={() => void limits.reload()}>{t.refresh}</Button></div>
-      {limits.error !== undefined && <Failed error={limits.error} retry={() => void limits.reload()} />}
-      {limits.loading && <div className="mute sm">{shared.loading}</div>}
-      {limits.data && <div className="st-card st-limits">
-        {sources.map(([name, source]) => source && <EditRow key={name} label={name} action={shared.view}
-          summary={`${t.fivehour} ${brief(source.fivehour, t)} · ${t.weekly} ${brief(source.weekly, t)}`}>
-          <Window label={t.fivehour} value={source.fivehour} />
-          <Window label={t.weekly} value={source.weekly} />
-        </EditRow>)}
+      <div className="bar"><h2 className="grow">{t.limits}</h2><Button kind="sec" onClick={() => void usage.reload()}>{t.refresh}</Button></div>
+      {usage.error !== undefined && <Failed error={usage.error} retry={() => void usage.reload()} />}
+      {!usage.read && usage.error === undefined && <div className="mute sm">{shared.loading}</div>}
+      {usage.read && <div className="st-card st-limits">
+        {entries.flatMap(ai => (ai.accounts.length ? ai.accounts : [undefined]).flatMap(account => {
+          const d = describe(ai, account), key = `${ai.id}:${account?.number ?? 1}`;
+          const name = ai.accounts.length > 1 ? `${ai.name} · ${d.account}` : ai.name;
+          if (d.off || !account?.limits.length) return [<div key={key} className="st-row" data-limit={key}>
+            <span className="grow">{name}</span><span className="mute sm">{d.off ? u.signedOut : u.unknownUsage}</span></div>];
+          return account.limits.map(limit => {
+            const at = readTime(limit), label = [name, d.group(limit)].filter(Boolean).join(' · ');
+            return <div key={key + d.group(limit)} data-limit={key}><EditRow label={label} action={shared.view}
+              summary={[d.amounts(limit), d.blocked, at !== null && usage.now - at >= 600_000 ? d.ago(at) : ''].filter(Boolean).join(' · ')}>
+              <Windows limit={limit} now={usage.now} />
+              <div className="mute sm">{at === null ? u.never : d.ago(at)}</div>
+            </EditRow></div>;
+          });
+        }))}
       </div>}
     </div>
     <UpdateSettings />
@@ -77,17 +90,17 @@ export function Settings() {
       run={() => signOut(leaving)} onClose={() => setLeaving(null)} />}
   </section>;
 }
-type Words = (typeof words)['ko'];
-const brief = (value: UsageWindow | null, t: Words) =>
-  !value ? t.noReading : 'usedPercent' in value ? `${Math.round(value.usedPercent)}%` : value.stale ? t.stale : t.noReading;
-
-function Window({label, value}: {label: string; value: UsageWindow | null}) {
-  const t = useWords(words);
-  if (!value || !('usedPercent' in value)) return <div className="mute sm">{label}: {brief(value, t)}</div>;
-  const percent = Math.min(100, Math.max(0, Math.round(value.usedPercent)));
-  return <div className="sm">
-    <div>{label}: {t.used(percent)} <span className="mute">· {t.resets} <Time at={value.resetsAt} /></span></div>
-    <div className="prog" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-      <i style={{width: `${percent}%`}} /></div>
-  </div>;
+function Windows({limit, now}: {limit: AccountLimit; now: number}) {
+  const {lang} = useApp(), u = useWords(usageWords);
+  const window = (name: string, value: AccountWindow) => {
+    const percent = left(value, now);
+    if (percent === null) return <div className="mute sm">{u.unknownWindow(name)}</div>;
+    const resets = value && 'usedPercent' in value ? value.resetsAt : null;
+    return <div className="sm">
+      <div>{u.percent(name, percent)}{resets && <span className="mute"> · {u.reset(name, clockText(resets, now, lang))}</span>}</div>
+      <div className="prog" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+        <i style={{width: `${percent}%`}} /></div>
+    </div>;
+  };
+  return <>{window(u.fivehour, limit.fivehour)}{window(u.weekly, limit.weekly)}</>;
 }

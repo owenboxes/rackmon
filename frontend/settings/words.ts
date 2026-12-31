@@ -11,8 +11,6 @@ export const words = dict({
   busy: '이 AI의 다른 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.', notSignedIn: '로그인이 확인되지 않았습니다.',
   terminal: (name: string) => `${name} 로그인`, input: '입력', enter: 'Enter', up: '위로', down: '아래로',
   ended: '로그인 창이 끝났습니다.',
-  fivehour: '5시간', weekly: '주간', used: (percent: number) => `${percent}% 사용`, resets: '초기화', stale: '오래된 값',
-  noReading: '기록 없음', agyGemini: 'Antigravity (Gemini)', agyOther: 'Antigravity (그 밖의 모델)',
 }, {
   title: 'Settings', intro: 'App-wide options only. Teams, limits and approval live in each project.',
   language: 'Language', appearance: 'Appearance', system: 'Follow system', dark: 'Dark', light: 'Light',
@@ -24,6 +22,4 @@ export const words = dict({
   busy: 'This AI is doing something else. Try again after it finishes.', notSignedIn: 'Sign-in was not confirmed.',
   terminal: name => `Sign in to ${name}`, input: 'Input', enter: 'Enter', up: 'Up', down: 'Down',
   ended: 'The sign-in window has ended.',
-  fivehour: '5 hours', weekly: 'Weekly', used: percent => `${percent}% used`, resets: 'resets', stale: 'old reading',
-  noReading: 'no reading', agyGemini: 'Antigravity (Gemini)', agyOther: 'Antigravity (other models)',
 });

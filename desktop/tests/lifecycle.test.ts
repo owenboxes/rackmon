@@ -46,12 +46,12 @@ test('Windows job contains descendants on quit, backend crash and parent crash',
    const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),join(runtime,'node.exe'),script,runtime],{cwd:dir,stdio:'pipe',env:isolatedEnv(dir)});guard.stderr.resume();
    try{const row=JSON.parse(await nextLine(guard,line=>line.startsWith('{')));assert.ok(alive(row.pid)&&alive(row.child)&&alive(row.pty));const exit=once(guard,'exit');if(mode==='quit')guard.stdin.end('quit\n');else if(mode==='backend')process.kill(row.pid);else parent.kill();await exit;await gone(row.pid);await gone(row.child);await gone(row.pty);}finally{guard.kill();parent.kill();}
   }
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
 test('real backend readiness and clean shutdown without exposing bootstrap token',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-backend-'));
  const guard=spawn(join(runtime,'job-guard.exe'),[String(process.pid),join(runtime,'node.exe'),join(runtime,'desktop/backend.mjs'),dir,runtime],{cwd:dir,stdio:'pipe',env:isolatedEnv(dir)});guard.stderr.resume();
- try{const url=readyMessage(await nextLine(guard,line=>readyMessage(line)!==null))!;assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/bootstrap',{headers:{Origin:'https://example.com'}})).status,403);const exit=once(guard,'exit');guard.stdin.end('quit\n');await exit;await assert.rejects(fetch(url));}finally{guard.kill();await rm(dir,{recursive:true,force:true});}
+ try{const url=readyMessage(await nextLine(guard,line=>readyMessage(line)!==null))!;assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/bootstrap',{headers:{Origin:'https://example.com'}})).status,403);const exit=once(guard,'exit');guard.stdin.end('quit\n');await exit;await assert.rejects(fetch(url));}finally{guard.kill();await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
 test('unpacked host service starts despite fake prewarm and owned-sandbox cleanup failures',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-sbx-offline-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;

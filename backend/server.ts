@@ -2,6 +2,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { resolve, sep, extname, join, dirname, basename } from 'node:path';
+import { existsSync } from 'node:fs';
 import type { WorldStore } from './store.js';
 import type {RuntimeManager} from './runtime.js';
 import {runtimeRequest,attachRuntimeSockets,autoApproveRequest} from './workplace-api.js';
@@ -20,6 +21,8 @@ import { tokenEquals } from './token-compare.js';
 import { readSessionHistory } from './session-history.js';
 import { claudeTokenRoot, codexTokenRoot } from './pty-token-records.js';
 import { writeUsageSnapshot } from './usage-snapshot.js';
+import { aiUsage, keepPcReadings, usageStore } from './account-usage.js';
+import { projectData } from './project-api.js';
 import type { SessionHistoryAgent } from '../shared/session-history.js';
 import type { Desk } from '../shared/workplace.js';
 import type { SupervisorProjectSummary } from '../shared/supervisor.js';
@@ -254,6 +257,20 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
     const frame='event: app\ndata: '+JSON.stringify(event)+'\n\n';
     for(const client of eventClients.keys()){if(!client.destroyed&&client.writableLength<1024*1024)client.write(frame);else client.destroy();}
   });
+  // The app data folder is where the runtime keeps its own settings; team runners keep account readings there too.
+  const appData=runtime?.modelSettings&&dirname(runtime.modelSettings.file);
+  const usage=appData?usageStore(appData):undefined;
+  const readAiUsage=runtime&&appData&&usage?async()=>{
+    await keepPcReadings(runtime,usage);
+    return aiUsage(runtime,usage,runtime.projectList().map(project=>{
+      // The start folder may keep its settings in its own data folder, as createProjectApi's forProject does.
+      const own=projectData(appData,project.id),old=join(project.rootCwd,'data');
+      return projectRoot&&resolve(project.rootCwd)===resolve(projectRoot)&&!existsSync(join(own,'org','org.json'))&&existsSync(join(old,'org','org.json'))?old:own;
+    }));
+  }:undefined;
+  // The snapshot hides an AGY reading after 10 minutes, so keep it on app changes too, not only when a screen asks.
+  const keepUsage=()=>{if(runtime&&usage)void keepPcReadings(runtime,usage).catch(()=>{});};
+  runtime?.events.on('change',keepUsage);
   const server=createServer(async (req, res) => {
     const json = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); };
     res.setHeader('Cache-Control', 'no-store');
@@ -464,7 +481,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
         if(!feed)return null;
         const items=await feed.tokenTotals(since);
         return feed===slot?.resource?.feed?items:null;
-      }))return;
+      },readAiUsage))return;
       if (req.method === 'GET' && path === '/api/bootstrap') {await evaluating;return json(200, { token,workplace:!!runtime });}
       if (req.method === 'GET' && path === '/api/snapshot') return json(200, store.snapshot());
       if (req.method === 'GET' && path === '/api/events') {
@@ -523,7 +540,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   }
   const close=server.close;
   const shutdown=()=>{
-    closed=true;runtime?.events.off('change',onRuntimeChange);void teams?.close();void projects?.close();
+    closed=true;runtime?.events.off('change',onRuntimeChange);runtime?.events.off('change',keepUsage);void teams?.close();void projects?.close();
     for(const resource of resources.values()){resource.actions.close();stopSupervisorPoll(resource);}
     stopUsageSnapshot();eventClients.clear();
   };

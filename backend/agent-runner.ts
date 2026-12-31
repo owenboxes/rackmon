@@ -16,6 +16,7 @@ import {effectiveLimits} from '../shared/org.mjs';
 import {readOrg} from './org-store.js';
 import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-runner-cli.js';
 import {readHistory, type History} from './agent-runner-history.js';
+import {usageStore, type UsageStore} from './account-usage.js';
 import {AccountBlocks, accountName, blockEnd, decideAccount, readingBlock, registeredAccounts, type Block, type Reading} from './account-switch.js';
 
 // effort belongs to the configured model: an agent moved to the other company runs with that CLI's own default.
@@ -66,6 +67,7 @@ export type Judge = (info: {task: Task; role: string; facts: AuditEntry; signal:
   Promise<{decision: 'continue'|'change'|'stop'; instruction?: string; by?: string; fallback?: string}>;
 type Deps = {
   accounts: () => Promise<string[]>;
+  usage?: Pick<UsageStore, 'keep' | 'begin'>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
   box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
   tools: Pick<SandboxTools, 'check'> & {install: (name: string) => Promise<CliHashes>};
@@ -563,6 +565,8 @@ export class TeamRunner {
             a.active = true;
             delete a.rates;
             persist();
+            // Codex containers use this PC's login.
+            const login = a.cli === 'codex' ? 'codex' : a.account!, done = this.deps.usage?.begin(login);
             try {
               let refused = false;
               const pendingBlocks: Promise<void>[] = [];
@@ -597,6 +601,10 @@ export class TeamRunner {
                 rate: r => {
                   a.rates = {...a.rates, ...r};
                   const reading: Reading = {at: Date.now()};
+                  // Only the windows of this event: an older one would get a new read time.
+                  const kept = (w: Rates['five_hour']) => w && {percent: Math.round(w.utilization*10000)/100,
+                    resetAt: w.resetsAt === undefined ? undefined : w.resetsAt*1000, at: reading.at};
+                  this.deps.usage?.keep(login, {fivehour: kept(r.five_hour), weekly: kept(r.seven_day)});
                   for (const key of ['five_hour','seven_day'] as const) if (a.rates[key]) reading[key] = {
                     percent: a.rates[key]!.utilization*100,
                     resetAt: a.rates[key]!.resetsAt === undefined ? undefined : a.rates[key]!.resetsAt!*1000};
@@ -671,6 +679,7 @@ export class TeamRunner {
               await Promise.all(pendingBlocks);
               if (refused) {a.notice = '계정 한도에 도달했습니다.'; a.model = model; ok = false;}
             } finally {
+              done?.();
               warnings.delete(a.role);
               messages.delete(a.role);
               children.delete(a.role);
@@ -968,7 +977,7 @@ export function createRunner(repo: string, {audit, judge, data:givenData, admiss
     release: (name: string) => admission.release(name),
   };
   return new TeamRunner(join(data, 'teams'), {
-    admission, box, accounts: registeredAccounts, audit, judge, changed,
+    admission, box, accounts: registeredAccounts, usage: usageStore(admissionData), audit, judge, changed,
     prepareJudge: name => new Promise<void>((resolve, reject) => {
       const child = box.execRoot(name, ['/usr/bin/python3', '-IS', '-c',
         "import os,pwd; from pathlib import Path; p=Path('/tmp/aw/auditjudge'); p.mkdir(mode=0o700,exist_ok=True); u=pwd.getpwnam('agent'); os.chown(p,u.pw_uid,u.pw_gid)"]);

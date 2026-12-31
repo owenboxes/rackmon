@@ -1131,3 +1131,18 @@ test('a final check that had to wait records its verdict once, not unknown', asy
     assert.deepEqual(rows().map(r => [r.result, r.firstPass]), [[red ? 'fail' : 'pass', !red]]);
   }
 });
+
+test('a working account keeps each window it reports, and counts as in use only meanwhile', async t => {
+  const f = fixture(t), seen: unknown[] = [];
+  let working = 0;
+  (f.runner as unknown as {deps: {usage: unknown}}).deps.usage = {
+    keep: (id: string, windows: {fivehour?: {percent: number; resetAt?: number}; weekly?: {percent: number; resetAt?: number}}) =>
+      seen.push([id, working, windows.fivehour?.percent, windows.fivehour?.resetAt, windows.weekly?.percent, windows.weekly?.resetAt]),
+    begin: (id: string) => {seen.push(['begin', id]); working++; return () => {working--;};},
+  };
+  assert.equal((await f.runner.run(f.task)).status, 'pass');
+  // The CLI reports one window at a time.
+  assert.deepEqual(seen, [['begin', 'account:one'], ['account:one', 1, 70, 123000, undefined, undefined],
+    ['account:one', 1, undefined, undefined, 40, 654000]]);
+  assert.equal(working, 0);
+});
