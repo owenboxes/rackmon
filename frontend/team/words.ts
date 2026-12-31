@@ -1,7 +1,9 @@
 import {dict} from '../i18n/dict.js';
 
 export const words = dict({
-  title: '팀 구성하기', intro: '프리셋을 고른 뒤 그래프에서 바로 고치세요.', presets: '프리셋', graph: '팀 그래프',
+  title: '팀 구성하기', intro: '프리셋을 고른 뒤 팀 구성을 바로 고치세요.', presets: '프리셋', graph: '팀 그래프',
+  view: '보기', rack: '렉', graphView: '그래프', plugTeam: '팀 꽂기', taskLimits: '과제 한도', totalLimits: '전체 한도',
+  concurrentTeams: '동시 팀', tokens: '토큰', cost: '비용', noLimit: '제한 없음',
   solo: '혼자', soloText: '에이전트 하나가 끝까지', base: '기본 팀', baseText: '코디네이터, 구현, 검토',
   web: '화면 + 서버', webText: '두 팀이 동시에 진행', write: '조사와 글쓰기', writeText: '컨테이너 없이 PC에서 실행',
   own: '직접 구성', ownText: '빈 팀에서 시작',
@@ -35,7 +37,9 @@ export const words = dict({
   badName: '이름은 줄바꿈 같은 제어 문자 없이 80자까지 쓸 수 있습니다.',
   noWorker: '코디네이터가 없는 팀에는 Claude 또는 Codex 작업자가 1명 이상 필요합니다.', coordinatorAgent: 'Antigravity는 코디네이터가 될 수 없습니다.',
 }, {
-  title: 'Set up team', intro: 'Pick a preset, then edit it right on the graph.', presets: 'Presets', graph: 'Team graph',
+  title: 'Set up team', intro: 'Pick a preset, then edit the team setup in place.', presets: 'Presets', graph: 'Team graph',
+  view: 'View', rack: 'Rack', graphView: 'Graph', plugTeam: 'Add team', taskLimits: 'Task limits', totalLimits: 'Overall limits',
+  concurrentTeams: 'Concurrent teams', tokens: 'Tokens', cost: 'Cost', noLimit: 'No limit',
   solo: 'Solo', soloText: 'One agent does it all', base: 'Standard team', baseText: 'Coordinator, builder, reviewer',
   web: 'Screen + server', webText: 'Two teams in parallel', write: 'Research & writing', writeText: 'No container, runs on this PC',
   own: 'Custom', ownText: 'Start from an empty team',

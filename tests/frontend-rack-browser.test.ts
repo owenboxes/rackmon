@@ -115,3 +115,66 @@ test('one to eight teams, six agents, long names, no tasks and all failure state
     await fits(next.page);
   }
 });
+
+test('English rack pages contain no Korean app text and distinguish released limits from absent data', {skip}, async t => {
+  const {page, go} = await open(t, 'working');
+  await page.addInitScript(() => localStorage.setItem('agent-world.lang', 'en'));
+  await page.route('**/api/projects/*/org', async route => {
+    const response = await route.fetch(), data = await response.json();
+    data.org.tenants[0].limits.teamsRunning = null;
+    data.limits = { 'team:web': {usdPerTask: {state: 'released', value: null}, tokensPerTask: {state: 'set', value: 7000}}};
+    await route.fulfill({response, json: data});
+  });
+  await page.route('**/api/projects/*/goals/*', async route => {
+    const response = await route.fetch(), data = await response.json();
+    data.text = 'Example goal'; data.reason = null; data.summary = null;
+    for (const task of data.tasks) {task.title = task.id; task.reason = null; task.agents.forEach((a: {doing: string | null}) => a.doing = null);}
+    await route.fulfill({response, json: data});
+  });
+  for (const screen of ['team', 'run']) {
+    await go(screen === 'team' ? build : run('run'));
+    await page.locator('[data-layout=rack] .tm-box').first().waitFor();
+    const attributes = await page.locator('[data-screen] [aria-label],[data-screen] [title],[data-screen] [placeholder]').evaluateAll(list =>
+      list.flatMap(e => ['aria-label', 'title', 'placeholder'].map(key => e.getAttribute(key) ?? '')).join('\n'));
+    const text = ((await page.locator('[data-screen]').innerText()) + '\n' + attributes).replaceAll('쇼핑몰', 'Example project');
+    assert.equal(/[가-힣]/u.test(text), false, text);
+    assert.equal(text.includes('알 수 없음'), false);
+    if (screen === 'team') assert.ok(text.includes('No limit') && text.includes('7000'));
+    else {
+      assert.equal(await page.locator('.rn-top-cost').innerText(), 'Cost: $0.40');
+      assert.equal(await page.locator('.rn-top-waits').count(), 0);
+      assert.equal((await page.locator('.tm-limits').allTextContents()).join(''), 'Task limitsTokens 7000');
+    }
+  }
+});
+
+test('rack slots are compact and other tasks open the same panel, with graph details retained', {skip}, async t => {
+  const {page, go} = await open(t, 'working');
+  await page.setViewportSize({width: 1280, height: 850});
+  await go(run('run'));
+  const running = page.getByRole('group', {name: 'api 작업', exact: true});
+  await running.waitFor();
+  assert.ok((await running.locator('.rn-node').first().boundingBox())!.height <= 80);
+  assert.equal(await running.getByText('gpt-6.1-sol', {exact: true}).isVisible(), false);
+  const brief = page.getByRole('group', {name: 'style 작업', exact: true});
+  assert.equal(await brief.locator('.rn-node').count(), 0);
+  await brief.getByRole('button', {name: /style 작업/}).click();
+  await page.locator('.rn-panel').waitFor();
+  assert.ok((await page.locator('.rn-panel').innerText()).includes('style 작업'));
+  await page.locator('.rn-panel').getByLabel('세션', {exact: true}).selectOption('role:web-1');
+  assert.equal(await page.locator('.rn-panel').getByLabel('세션', {exact: true}).inputValue(), 'role:web-1');
+  await page.getByRole('button', {name: '그래프', exact: true}).click();
+  assert.equal(await brief.locator('.rn-node').first().isVisible(), true);
+  await page.getByRole('button', {name: '렉', exact: true}).click();
+  await page.setViewportSize({width: 390, height: 844});
+  await go(build);
+  await page.locator('.tm-box .tm-members').first().waitFor();
+  const small = await page.locator('[data-screen=team] .tm-members').locator('button,select,input:not([role=switch]),.sw').evaluateAll(list =>
+    list.filter(e => e.getBoundingClientRect().height < 44).map(e => e.getAttribute('aria-label') ?? e.textContent));
+  assert.deepEqual(small, []);
+  const head = page.locator('.tm-members .tm-head').first();
+  assert.equal(await head.locator('.tm-ai').count(), 1);
+  await head.scrollIntoViewIfNeeded();
+  await shot(page, 'team-phone-member-detail');
+  assert.equal(await page.locator('.tm-col').last().evaluate(e => getComputedStyle(e, ':after').display), 'none');
+});

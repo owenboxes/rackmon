@@ -1,7 +1,10 @@
 .rn-head{display:grid;gap:4px}
 .rn-team-tasks{display:grid;gap:10px;min-width:0}
-.rn-top-waits{display:none}
-[data-layout=rack] .rn-top-waits{display:block}
+.rn-top-cost{display:none}
+[data-layout=rack] .rn-top-cost{display:block}
+.rn-task-full,.rn-finished{display:grid;gap:8px;min-width:0}
+.rn-finished[data-shown=false]{display:none}
+.rn-task-brief{display:none}
 .rn-rack-decision,.rn-dependencies{display:none}
 [data-layout=rack] .rn-rack-decision,[data-layout=rack] .rn-dependencies{display:block}
 [data-layout=rack] .rn-node:before{display:none}
@@ -94,3 +97,24 @@
 @media(max-height:500px){
   .aw[data-sheet=open] .rn-panel:has(h2){top:calc(46px + env(safe-area-inset-top))}
 }
+
+/* Rack slots carry two lines; session details stay in the existing panel. */
+[data-screen=run][data-layout=rack] .rn-task .rn-node{display:grid;grid-template-columns:22px minmax(0,1fr);grid-template-rows:auto auto;gap:3px 9px;align-content:center;padding:8px 10px;min-height:60px}
+[data-screen=run][data-layout=rack] .rn-node>.tm-ai{grid-column:1;grid-row:1/3;align-self:center}
+[data-screen=run][data-layout=rack] .rn-node>.tm-head{grid-column:2;grid-row:1;align-items:start;flex-wrap:wrap}
+[data-screen=run][data-layout=rack] .rn-node>.rn-slot-state{grid-column:2;grid-row:2;font-size:12px}
+[data-screen=run][data-layout=rack] .rn-node>.rn-slot-model,[data-screen=run][data-layout=rack] .rn-node>.rn-slot-activity{display:none}
+[data-screen=run][data-layout=rack] .rn-task-brief{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;padding:8px 4px;text-align:left;min-height:36px}
+[data-screen=run][data-layout=rack] .rn-task-brief>.rn-clamp{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-screen=run][data-layout=rack] .rn-task-brief>.st{flex:none;white-space:nowrap}
+[data-screen=run][data-layout=rack] .rn-task[data-compact=true]>.rn-task-full{display:none}
+[data-screen=run][data-layout=rack] .rn-finished{display:grid}
+[data-screen=run][data-layout=rack] .rn-done{display:none}
+[data-screen=run][data-layout=rack] .rn-task{border:0;padding:0;margin:0}
+[data-screen=run][data-layout=rack] .rn-team-tasks{gap:6px}
+[data-screen=run][data-layout=rack] .tm-topnode{grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;min-height:74px}
+[data-screen=run][data-layout=rack] .tm-topnode>b{grid-column:1;grid-row:1}
+[data-screen=run][data-layout=rack] .tm-topnode>.mute:not(.rn-top-cost){grid-column:1;grid-row:2}
+[data-screen=run][data-layout=rack] .tm-topnode>.st{grid-column:1;grid-row:3}
+[data-screen=run][data-layout=rack] .tm-topnode>.rn-top-cost{grid-column:2;grid-row:1/4;align-self:center}
+@media(max-width:779px){[data-screen=run][data-layout=rack] .rn-task-brief{min-height:44px}}

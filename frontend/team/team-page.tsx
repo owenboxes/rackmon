@@ -138,11 +138,11 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
         <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'])}
           onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
         <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
-        </div><div className="tm-limits"><b>전체 한도</b><span>동시 팀 {editor.org?.tenants[0]?.limits?.teamsRunning ?? '알 수 없음'}</span></div>
+        </div><div className="tm-limits">{limit !== undefined && <><b>{t.totalLimits}</b><span>{t.concurrentTeams} {limit === null ? t.noLimit : limit}</span></>}</div>
         {missing.includes(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox limits={viewLimits(team.id ? limits?.[team.id] : undefined)} team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+        <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} />} team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
             options={options(member.agent, AGENTS)} models={models} missing={missing.includes(member.agent)} />} />}))} />
@@ -152,7 +152,7 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
     </div>
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
-      <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? '팀 꽂기' : t.addTeam}</Button>
+      <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>
       <span className="mute sm grow">{together > 0 && t.memory(together, memoryGB(together))}</span>
       <Button onClick={leave}>{shared.cancel}</Button>
       <Button kind="pri" disabled={saving || issues.length > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
@@ -223,8 +223,8 @@ function AgentCard({team, member, onChange, errors, options, models, missing}: {
   const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
   return <div className="tm-node" role="group" aria-label={label}>
-    <span className="tm-ai" aria-hidden="true">{member.agent === 'codex' ? 'X' : member.agent === 'antigravity' ? 'A' : 'C'}</span>
     <div className="tm-head">
+      <span className="tm-ai" aria-hidden="true">{member.agent === 'codex' ? 'X' : member.agent === 'antigravity' ? 'A' : 'C'}</span>
       <input className="tm-grow tm-name" aria-label={t.nameOf(unnamed)} placeholder={unnamed} maxLength={80} value={member.name}
         onChange={event => patch({name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeAgent(label)}
@@ -266,7 +266,12 @@ function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {labe
   </>;
 }
 
-function viewLimits(limits: OrgView['limits'][string] | undefined) {
-  return <><b>과제 한도</b><span>비용 {limits?.usdPerTask.value == null ? '알 수 없음' : '$' + limits.usdPerTask.value}</span>
-    <span>토큰 {limits?.tokensPerTask.value ?? '알 수 없음'}</span></>;
+function LimitValues({limits}: {limits: OrgView['limits'][string] | undefined}) {
+  const t = useWords(words);
+  const rows = ([['usdPerTask', t.cost], ['tokensPerTask', t.tokens]] as const).flatMap(([key, label]) => {
+    const limit = limits?.[key];
+    return !limit || limit.state === 'undecided' ? [] : [<span key={key}>{label} {limit.state === 'released' ? t.noLimit :
+      (key === 'usdPerTask' ? '$' : '') + limit.value}</span>];
+  });
+  return rows.length ? <><b>{t.taskLimits}</b>{rows}</> : null;
 }

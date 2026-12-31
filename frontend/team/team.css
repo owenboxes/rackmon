@@ -28,6 +28,7 @@
 [data-layout=rack] .tm-members{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:start}
 [data-layout=rack] .tm-node{min-width:0;border:1px solid var(--line);border-radius:7px}
 .tm-ai{display:none}
+[data-screen=team][data-layout=rack] .tm-head>.tm-ai{flex:none}
 [data-layout=rack] .tm-ai{border-radius:50%;width:22px;height:22px;display:grid;place-items:center;background:var(--onbg);color:var(--on);font-size:11px;font-weight:600}
 .tm-top-info,.tm-top-choice{display:grid;gap:7px;min-width:0}
 .aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px}
@@ -95,4 +96,14 @@
   [data-screen=team] .tm-node select{font-size:16px;padding:9px 10px}
   .tm-foot button{flex:1 1 120px;text-align:center}
   .tm-add{width:100%;text-align:center}
+}
+
+[data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:5px;padding:8px;align-content:start}
+[data-screen=team][data-layout=rack] .tm-members>.tm-node>.tm-head{gap:6px}
+[data-screen=team][data-layout=rack] .tm-node .tm-more{padding:4px 6px}
+[data-screen=team][data-layout=rack] .tm-box{gap:10px;padding:10px}
+.aw [data-layout=rack] .tm-col:before,.aw [data-layout=rack] .tm-col:after{display:none}
+@media(max-width:779px){
+  [data-screen=team][data-layout=rack] :is(button,input:not([role=switch]),select,.sw){min-height:44px}
+  [data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:6px}
 }

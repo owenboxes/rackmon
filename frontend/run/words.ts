@@ -2,6 +2,7 @@ import type {QueueInfo} from '../../shared/app-api.js';
 import {dict} from '../i18n/dict.js';
 
 export const words = dict({
+  waitingFor: '기다리는 작업', resultCheck: '결과 확인', taskLimits: '과제 한도', tokens: '토큰', cost: '비용', session: '세션',
   work: '작업', graph: '작업 그래프', top: '최상위 코디네이터', coordinator: '코디네이터', container: '컨테이너', host: '이 PC에서 실행',
   setUp: '팀 구성하기', stop: '멈춤', resume: '이어가기', usage: '사용량', unknownProject: '프로젝트',
   finished: (n: number) => `끝난 과제 ${n}개`, finishedApplied: (n: number) => `반영됨 ${n}`, finishedUnchecked: (n: number) => `검사 안 함 ${n}`,
@@ -27,6 +28,7 @@ export const words = dict({
   uncheckedNext: '검사하지 않았으므로 성공으로 세지 않습니다. 결과를 직접 확인하고, 프로젝트에 검사 명령을 정하세요.',
   stoppedNext: '이어가기를 누르면 계속합니다.',
 }, {
+  waitingFor: 'Waiting for', resultCheck: 'Review result', taskLimits: 'Task limits', tokens: 'Tokens', cost: 'Cost', session: 'Session',
   work: 'Work', graph: 'Work graph', top: 'Top coordinator', coordinator: 'Coordinator', container: 'Container', host: 'Runs on this PC',
   setUp: 'Set up team', stop: 'Stop', resume: 'Continue', usage: 'Usage', unknownProject: 'Project',
   finished: n => `${n} finished task(s)`, finishedApplied: n => `${n} applied`, finishedUnchecked: n => `${n} not checked`,
