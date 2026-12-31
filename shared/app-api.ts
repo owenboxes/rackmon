@@ -2,7 +2,8 @@
 // Browser-safe: only type imports, because org.mjs and model-settings.mjs reach node modules.
 import type {Agent, PolicyChange} from './model-settings.mjs';
 import type {EffectiveLimit, Org, OrgIssue, Role, Team, TeamLimit, Tenant} from './org.mjs';
-import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, RuntimeSnapshot} from './workplace.js';
+import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, ProviderId, RuntimeSnapshot} from './workplace.js';
+import type {AuthResult, OnboardingRead, OnboardingResult, OnboardingState} from './onboarding.js';
 import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic} from './conversations.js';
 
 // ---- Organisation. F3 replaces these three types with container/optional coordinator in shared/org.*.
@@ -47,7 +48,8 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const goalSucceeded = (status: GoalStatus) => status === 'done';
 export const taskSucceeded = (status: TaskStatus) => status === 'applied';
 
-export const QUEUE_CODES = ['same-files', 'shared-file', 'order', 'memory', 'team-limit', 'account-limit'] as const;
+/** cap: the limit on tasks running together is reached. */
+export const QUEUE_CODES = ['same-files', 'shared-file', 'order', 'memory', 'cap', 'team-limit', 'account-limit'] as const;
 export type QueueInfo = {code: (typeof QUEUE_CODES)[number]; message: string; goal: string | null; task: string | null; files: string[]};
 /** A finished result kept aside because the user is editing the same files (3.3). */
 export type LandingHold = {code: 'unsaved-files'; files: string[]};
@@ -55,10 +57,17 @@ export type LandingHold = {code: 'unsaved-files'; files: string[]};
 export type ApprovalView = {status: string; level: string | null; by: string; reason: string};
 export type AuditView = {severity: string; reason: string; decision: string | null; agent: string | null; at: string | null;
   nudged: boolean; delivered: boolean | null; running: boolean | null; decidedBy: string | null; fallback: string | null; paused?: true};
+export const AGENT_STATUSES = ['idle', 'working', 'waiting', 'done', 'stopped', 'failed'] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+/** doing is one short line about what the session does now. The server redacts it and puts no command text in it. */
+export type AgentView = {role: string; cli: Agent; model: string; status: AgentStatus; doing: string | null};
+/** A direct order kept with the task it went to. at is an ISO time; reason says why it was not delivered.
+ * An order to the top coordinator, or to a role with no task in the goal, is answered but not kept. */
+export type OrderView = Order & {at: string; delivered: boolean; reason: string | null};
 export type TaskView = {
   id: string; team: string; title: string; risk: 'low' | 'mid' | 'high'; status: TaskStatus; after: string[];
   reason: string | null; startedAt: string | null; endedAt: string | null;
-  agents: {role: string; cli: Agent; model: string}[];
+  agents: AgentView[]; orders: OrderView[];
   hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
 } & ({container: true; approval: ApprovalView | null} | {container: false; approval: null});
 export type GoalView = {
@@ -84,6 +93,20 @@ export type RoiStats = {samples: number; success: {samples: number; rate: number
 export type Roi = RoiStats & {costLabel: string; breakEvenMinutes: number | null;
   difficulty: Record<'low' | 'medium' | 'high', RoiStats>; partial: boolean;
   coordinator: {calls: number; usd: number; unknown: number}; skipped: number};
+
+// ---- Settings screen: today's workplace routes. Onboarding and auth types are in shared/onboarding.ts;
+// these routes answer a refusal as {ok: false, error}, not as ApiError.
+export type UsageWindow = {usedPercent: number; resetsAt: string; readAt: string} | {readAt: string; stale?: true};
+export type UsageSource = {fivehour: UsageWindow | null; weekly: UsageWindow | null; status: 'ok' | 'partial' | 'unavailable'};
+type Tokens = {input: number; output: number; cacheRead: number};
+export type TokenItem = Tokens & ({source: 'header-chat' | 'app-pty-codex' | 'app-pty-claude'; model: string; cacheCreation: number}
+  | {source: 'supervisor-codex' | 'supervisor-agy'; model: null; cacheCreation: null; tasks: number});
+/** A source without a reading is absent, except codex. */
+export type UsageLimitsView = {codex: UsageSource; claude?: UsageSource; 'agy-gemini'?: UsageSource; 'agy-3p'?: UsageSource;
+  tokens: {since: string; items: TokenItem[]; unavailable: {source: 'app-pty-codex' | 'app-pty-claude' | 'app-pty-agy' | 'supervisor'}[]}};
+/** WebSocket /api/workplace/auth/terminal (same protocols as events), opened after a login answers action 'terminal'. */
+export type AuthTerminalMessage = {type: 'output'; data: string} | {type: 'exit'} | {type: 'error'; message: string};
+export type AuthTerminalInput = {type: 'input'; data: string} | {type: 'resize'; cols: number; rows: number};
 
 // ---- Errors. Upper case like the conversation API, whose codes are included.
 export const ERROR_CODES = [
@@ -144,6 +167,12 @@ export interface ApiMap {
   'POST /api/workplace/conversations/:conversation/delete': Route<{expectedState: string}, ConversationDelete>;
   'GET /api/workplace/model-settings': Route<null, ModelSettingsView>;
   'POST /api/workplace/model-settings': Route<PolicyChange, ModelSettingsView>;
+  'GET /api/workplace/onboarding': Route<null, OnboardingRead>;
+  'POST /api/workplace/onboarding': Route<OnboardingState, OnboardingResult>;
+  'POST /api/workplace/auth/status': Route<{provider: ProviderId}, AuthResult>;
+  'POST /api/workplace/auth/login': Route<{provider: ProviderId}, AuthResult>;
+  'POST /api/workplace/auth/logout': Route<{provider: ProviderId}, AuthResult>;
+  'GET /api/workplace/usage-limits': Route<null, UsageLimitsView>;
 }
 export type ApiRoute = keyof ApiMap;
 export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
@@ -164,6 +193,8 @@ const routes: Record<ApiRoute, true> = {
   'GET /api/workplace/conversations/:conversation/history': true, 'POST /api/workplace/conversations/:conversation/name': true,
   'POST /api/workplace/conversations/:conversation/delete': true,
   'GET /api/workplace/model-settings': true, 'POST /api/workplace/model-settings': true,
+  'GET /api/workplace/onboarding': true, 'POST /api/workplace/onboarding': true, 'POST /api/workplace/auth/status': true,
+  'POST /api/workplace/auth/login': true, 'POST /api/workplace/auth/logout': true, 'GET /api/workplace/usage-limits': true,
 };
 export const API_ROUTES = Object.keys(routes) as ApiRoute[];
 

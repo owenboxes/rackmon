@@ -8,8 +8,8 @@ import {extname, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
-  type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode, type GoalStatus, type GoalView,
-  type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
+  type AgentStatus, type AgentView, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
+  type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
 import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
   validateModelId, validatePolicy, type Agent, type ModelPolicy} from '../../shared/model-settings.mjs';
 import {effectiveLimits, validateOrg, type Org, type OrgIssue} from '../../shared/org.mjs';
@@ -17,6 +17,7 @@ import {defaultDesks, normalizeProjectRoot, type ChatItem, type Desk, type Manag
   type ProviderId, type ProviderInfo, type RuntimeSnapshot} from '../../shared/workplace.js';
 import {conversationLinked, type ConversationItem} from '../../shared/conversations.js';
 import {tokenEquals} from '../../backend/token-compare.js';
+import type {AuthStatus, OnboardingState} from '../../shared/onboarding.js';
 
 export const SCENARIOS = ['empty', 'working', 'needs-user', 'failed', 'limit-paused', 'large'] as const;
 export type Scenario = (typeof SCENARIOS)[number];
@@ -64,6 +65,17 @@ const organisation = (teams: AppTeam[]): AppOrg => ({version: 1, tenants: [{id: 
   topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, limits: {teamsRunning: 4}, teams}]});
 const twoTeams = () => organisation([team('web', true, ['codex'], 'claude'), team('docs', false, ['claude'])]);
 
+// One agent of a running task works at a time (3.1): the first member, after a coordinator.
+function acting(status: TaskStatus, agents: Pick<AgentView, 'role' | 'cli' | 'model'>[]): AgentView[] {
+  const rest: Record<TaskStatus, AgentStatus> = {pending: 'idle', queued: 'idle', blocked: 'idle', running: 'idle', waiting: 'waiting',
+    paused: 'waiting', 'needs-user': 'waiting', checked: 'done', landing: 'done', unchecked: 'done', applied: 'done',
+    stopped: 'stopped', failed: 'failed'};
+  return agents.map(({role, cli, model}, i) => {
+    const works = status === 'running' && i === Math.min(1, agents.length - 1);
+    return {role, cli, model, status: works ? 'working' : rest[status], doing: works ? '파일을 고치고 있습니다.' : null};
+  });
+}
+
 const at = '2026-01-05T09:00:00.000Z';
 const hashOf = (value: string) => createHash('sha256').update(value).digest('hex');
 function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
@@ -72,7 +84,8 @@ function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, e
   const approved = ['applied', 'landing'].includes(status) && container;
   return {id: 'task:' + name, team: found.id, title: name + ' 작업', risk: 'mid', status, after: [], reason: null,
     startedAt: started ? at : null, endedAt: ['applied', 'failed', 'unchecked'].includes(status) ? at : null,
-    agents: [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: DEFAULT_MODELS[r.agent]})),
+    agents: acting(status, [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: DEFAULT_MODELS[r.agent]}))),
+    orders: [],
     hash: ['checked', 'needs-user', 'landing', 'applied', 'unchecked'].includes(status) ? hashOf(name) : null,
     audits: [], sessionContinued: null, queued: null, ...extra,
     ...(container ? {container: true as const, approval: (extra as {approval?: TaskView['approval']}).approval
@@ -86,12 +99,13 @@ function goal(name: string, status: GoalStatus, tasks: TaskView[], extra: Partia
 const waits = (code: QueueInfo['code'], message: string, other: string, taskName: string, files: string[]): QueueInfo =>
   ({code, message, goal: 'goal:g-' + other, task: 'task:' + taskName, files});
 
-function goalsOf(scenario: Exclude<Scenario, 'empty'>, org: AppOrg): GoalView[] {
+function goalsOf(scenario: Exclude<Scenario, 'empty'>, org: AppOrg, started: number): GoalView[] {
   const t = (name: string, teamName: string, status: TaskStatus, extra?: Partial<TaskView>) => task(org, name, teamName, status, extra);
   if (scenario === 'working') {
     const queued = waits('same-files', '먼저 맡긴 작업이 같은 파일을 고치고 있습니다.', 'run', 'api', ['web/api.ts']);
+    const orders = [{role: 'role:web-1', text: '이름을 짧게 지어 주세요.', at, delivered: true, reason: null}];
     return [
-      goal('run', 'running', [t('api', 'web', 'running'), t('style', 'web', 'checked'),
+      goal('run', 'running', [t('api', 'web', 'running', {orders}), t('style', 'web', 'checked'),
         t('audit', 'web', 'paused', {reason: '감사가 잠시 멈췄습니다.', audits: [{severity: 'pause', reason: '같은 명령을 되풀이했습니다.',
           decision: null, agent: 'role:web-1', at, nudged: true, delivered: true, running: true, decidedBy: null, fallback: null, paused: true}]}),
         t('guide', 'docs', 'pending', {after: ['task:api']})]),
@@ -116,10 +130,10 @@ function goalsOf(scenario: Exclude<Scenario, 'empty'>, org: AppOrg): GoalView[] 
   if (scenario === 'limit-paused') {
     // The two real outcomes of a limit: waiting for an account reset, and stopped at a usage limit.
     const reason = '모든 Claude 계정이 한도에 도달했습니다. 초기화까지 기다린 뒤 재개하세요.', stop = '한도에 도달했습니다. 한도를 올릴까요?';
-    return [goal('wait', 'waiting', [t('cart', 'web', 'waiting', {reason})], {reason, limit: {resetsAt: Date.now() + 3600_000}}),
+    return [goal('wait', 'waiting', [t('cart', 'web', 'waiting', {reason})], {reason, limit: {resetsAt: started + 3600_000}}),
       goal('limit', 'stopped', [t('mail', 'web', 'stopped', {reason: stop})], {reason: stop, limit: {resetsAt: null}})];
   }
-  const busy = waits('team-limit', '동시에 일하는 팀 수가 찼습니다.', 'a', 'a1', []);
+  const busy = waits('cap', '동시에 하는 과제 수가 찼습니다.', 'a', 'a1', []);
   return [
     goal('a', 'running', [t('a1', 'app', 'running'), t('a2', 'server', 'running'), t('a3', 'data', 'pending', {after: ['task:a2']})]),
     goal('b', 'running', [t('b1', 'data', 'running'), t('b2', 'docs', 'applied')]),
@@ -129,12 +143,12 @@ function goalsOf(scenario: Exclude<Scenario, 'empty'>, org: AppOrg): GoalView[] 
     goal('f', 'unchecked', [t('f1', 'docs', 'unchecked')]),
   ];
 }
-function projects(scenario: Scenario): Map<string, ProjectState> {
+function projects(scenario: Scenario, started: number): Map<string, ProjectState> {
   if (scenario === 'empty') return new Map();
   const org = scenario !== 'large' ? twoTeams() : organisation([
     team('app', true, ['claude', 'claude', 'codex'], 'claude'), team('server', true, ['codex', 'codex', 'claude'], 'codex'),
     team('data', true, ['claude', 'codex', 'codex'], 'claude'), team('docs', false, ['claude', 'claude', 'codex', 'codex'])]);
-  const goals = goalsOf(scenario, org), changes = new Map<string, TaskChanges>();
+  const goals = goalsOf(scenario, org, started), changes = new Map<string, TaskChanges>();
   for (const g of goals) for (const item of g.tasks) {
     if (!item.hash) continue;
     const file = `${item.team.slice(5)}/${item.id.slice(5)}.ts`, big = scenario === 'large' && item.id === 'task:e1';
@@ -154,8 +168,9 @@ type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => 
 export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300}:
   {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
-  const token = randomBytes(32).toString('hex'), state = projects(scenario);
+  const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
+  const terminalSockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
   const emit = (event: AppEvent) => {for (const res of streams) res.write(`event: ${APP_EVENT}\ndata: ${JSON.stringify(event)}\n\n`);};
 
   // ---- Projects
@@ -174,7 +189,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   // ---- Goals
   const goalOf = (p: ProjectState, id: string) => p.goals.find(g => g.id === id) ?? fail(404, 'NOT_FOUND', '목표를 찾을 수 없습니다.');
   const taskOf = (g: GoalView, id: string) => g.tasks.find(t => t.id === id) ?? fail(404, 'NOT_FOUND', '과제를 찾을 수 없습니다.');
-  const moved = (p: ProjectState, g: GoalView) => {emit({type: 'goal', project: p.info.id, goal: g.id, status: g.status}); return {id: g.id, status: g.status};};
+  const moved = (p: ProjectState, g: GoalView) => {for (const t of g.tasks) t.agents = acting(t.status, t.agents); emit({type: 'goal', project: p.info.id, goal: g.id, status: g.status}); return {id: g.id, status: g.status};};
   const target = (params: Record<string, string>) => {
     const p = find(params.id!), g = goalOf(p, params.goal!);
     return {p, g};
@@ -207,6 +222,40 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     customName: null, lastUsedAt: at, session: '00000000-0000-4000-8000-0000000000d1',
     entries: [{kind: 'user', text: '배포 순서를 알려 줘'}, {kind: 'assistant', text: '검사, 커밋, 배포 순서입니다.'}]});
   if (saved[0]) Object.assign(desks[0]!, {provider: 'claude-code', projectCwd: chatFolder, conversationId: saved[0].id});
+
+  // ---- Settings screen, shaped like backend/onboarding.ts and the usage-limits route
+  const since = new Date(started).toISOString();
+  let onboarding: OnboardingState | null = scenario === 'empty' ? null
+    : {selectedAgents: ['claude-code', 'codex', 'antigravity'], firstSetupCompleted: true};
+  const logins: Record<ProviderId, AuthStatus> = {'claude-code': 'authenticated',
+    codex: scenario === 'empty' ? 'loggedOut' : 'authenticated', antigravity: 'authenticated'};
+  let loginTerminal: 'none' | 'waiting' | 'open' = 'none', connecting: ReturnType<typeof setTimeout> | undefined;
+  const isProvider = (value: unknown): value is ProviderId => providers.some(p => p.id === value);
+  function auth(operation: 'status' | 'login' | 'logout', body: unknown): ApiResponse<'POST /api/workplace/auth/status'> {
+    const input = (body ?? {}) as Record<string, unknown>, provider = input.provider;
+    if (Object.keys(input).length !== 1 || !isProvider(provider)) return {ok: false, error: 'invalid'};
+    const antigravity = provider === 'antigravity';
+    if (antigravity && loginTerminal !== 'none') return {ok: false, error: 'busy'};
+    if (antigravity && operation === 'logout') return {ok: true, provider, status: 'unknown', action: 'guide', guide: 'agy-logout-manual'};
+    if (!providers.find(p => p.id === provider)!.available) return {ok: true, provider, status: 'unavailable'};
+    if (antigravity && operation === 'login') {
+      loginTerminal = 'waiting';
+      // A page that never connects frees the login, as AuthTerminal in backend/runtime.ts does.
+      connecting = setTimeout(() => {loginTerminal = 'none';}, 30_000).unref();
+      return {ok: true, provider, status: 'unknown', action: 'terminal'};
+    }
+    if (operation !== 'status') logins[provider] = operation === 'login' ? 'authenticated' : 'loggedOut';
+    return {ok: true, provider, status: logins[provider]};
+  }
+  function usageLimits(): ApiResponse<'GET /api/workplace/usage-limits'> {
+    const now = Date.now(), tokens = {since, items: [], unavailable: [{source: 'app-pty-agy' as const}, {source: 'supervisor' as const}]};
+    if (scenario === 'empty') return {codex: {fivehour: null, weekly: null, status: 'unavailable'}, tokens};
+    const window = (usedPercent: number, hours: number) =>
+      ({usedPercent, resetsAt: new Date(started + hours * 3600_000).toISOString(), readAt: new Date(now).toISOString()});
+    const source = (fivehour: number, hours = 2): UsageSource => ({fivehour: window(fivehour, hours), weekly: window(30, 72), status: 'ok'});
+    return {codex: source(42), claude: scenario === 'limit-paused' ? source(100, 1) : source(18), tokens: {...tokens,
+      items: [{source: 'header-chat', model: DEFAULT_MODELS.claude, input: 1200, output: 340, cacheRead: 5000, cacheCreation: 800}]}};
+  }
 
   function snapshot(): RuntimeSnapshot {
     const list = structuredClone(desks);
@@ -362,9 +411,12 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       const top = p.org?.tenants.find(t => t.topCoordinator.id === input.role);
       const known = !!top || p.org?.tenants.some(t => t.teams.some(x => [x.coordinator, ...x.members].some(r => r?.id === input.role)));
       if (!known || !text(input.text, 4000)) fail(400, 'INVALID', '보낼 대상과 내용을 확인하세요.');
-      const delivered = top ? active.includes(g.status) : g.tasks.some(t => t.status === 'running' && t.agents.some(a => a.role === input.role));
+      const theirs = g.tasks.filter(t => t.agents.some(a => a.role === input.role)), current = theirs.find(t => t.status === 'running');
+      const delivered = top ? active.includes(g.status) : !!current, reason = delivered ? null : '지금 일하고 있지 않아 전달하지 못했습니다.';
+      // Kept with the running task, else with the role's latest one. An order to the top belongs to no task.
+      (current ?? theirs.at(-1))?.orders.push({role: input.role as string, text: input.text as string, at: new Date().toISOString(), delivered, reason});
       moved(p, g);
-      return delivered ? {delivered} : {delivered, reason: '지금 일하고 있지 않아 전달하지 못했습니다.'};
+      return delivered ? {delivered} : {delivered, reason: reason!};
     },
     'POST /api/projects/:id/goals/:goal/tasks/:task/decision': ({params, body}) => {
       const {p, g} = target(params), t = taskOf(g, params.task!), input = fields(body, ['decision', 'hash']);
@@ -508,6 +560,18 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       changed();
       return {revision};
     },
+    'GET /api/workplace/onboarding': () => ({ok: true, state: structuredClone(onboarding), gate: true}),
+    'POST /api/workplace/onboarding': ({body}) => {
+      const input = (body ?? {}) as Record<string, unknown>, agents = input.selectedAgents;
+      if (Object.keys(input).length !== 2 || typeof input.firstSetupCompleted !== 'boolean' || !Array.isArray(agents) || !agents.length
+          || !agents.every(isProvider) || new Set(agents).size !== agents.length) return {ok: false, error: 'invalid'};
+      onboarding = {selectedAgents: [...agents], firstSetupCompleted: input.firstSetupCompleted};
+      return {ok: true, state: structuredClone(onboarding)};
+    },
+    'POST /api/workplace/auth/status': ({body}) => auth('status', body),
+    'POST /api/workplace/auth/login': ({body}) => auth('login', body),
+    'POST /api/workplace/auth/logout': ({body}) => auth('logout', body),
+    'GET /api/workplace/usage-limits': usageLimits,
     'GET /api/workplace/model-settings': modelSettings,
     // Only the per-AI choice, which is what the chat input needs.
     'POST /api/workplace/model-settings': ({body}) => {
@@ -535,6 +599,9 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'");
+    // Onboarding and auth refuse as {ok: false, error}.
+    const settings = /^\/api\/workplace\/(onboarding|auth\/(status|login|logout))(\?|$)/.test(req.url ?? '');
+    const no = (error: 'token' | 'origin' | 'invalid') => ({ok: false, error});
     try {
       if (!hosts(req)) return json(403, {error: '허용되지 않은 Host', code: 'FORBIDDEN'});
       const origin = `http://${req.headers.host}`, method = req.method ?? '';
@@ -552,6 +619,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         }
         if (route !== 'GET /api/bootstrap') {
           if (!tokenEquals(req.headers['x-agent-world-token'], token) || (method !== 'GET' && req.headers.origin !== origin)) {
+            if (settings) return json(403, no(tokenEquals(req.headers['x-agent-world-token'], token) ? 'origin' : 'token'));
             if (workplace) throw new Reply(403, '전달 연결을 다시 확인해 주세요.');
             fail(403, 'FORBIDDEN', '요청을 확인할 수 없어요.');
           }
@@ -559,9 +627,10 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         const body = method === 'GET' ? null : await read(req, route.endsWith('/send') ? 262144 : route.includes('/workplace') ? 16384 : 128 * 1024);
         const value = handlers[route]({params, body, query: url.searchParams});
         // Goal changes are accepted and go on in the background, as the real goal routes answer.
+        if (settings && method === 'POST' && 'ok' in value && !value.ok) return json('error' in value && value.error === 'busy' ? 409 : 400, value);
         return json(method === 'POST' && route.includes('/goals') && !route.endsWith('/orders') ? 202 : 200, value);
       }
-      if (found) {res.setHeader('Allow', found.allowed.join(', ')); return json(405, {error: '허용되지 않은 메서드', code: 'METHOD'});}
+      if (found) {res.setHeader('Allow', found.allowed.join(', ')); return json(405, settings ? no('invalid') : {error: '허용되지 않은 메서드', code: 'METHOD'});}
       if (path.startsWith('/api/')) return json(404, {error: 'API를 찾을 수 없습니다.', code: 'NOT_FOUND'});
       if (method !== 'GET' && method !== 'HEAD') return json(405, {error: '허용되지 않은 메서드', code: 'METHOD'});
       const root = resolve(staticRoot ?? 'dist');
@@ -576,6 +645,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       } catch {return json(404, {error: '먼저 화면을 빌드하세요.'});}
     } catch (error) {
       if (res.headersSent) return res.end();
+      if (error instanceof Reply && settings) return json(error.status, no('invalid'));
       if (error instanceof Reply) return json(error.status, {error: error.message, ...(error.code ? {code: error.code} : {})});
       json(500, {error: '요청 처리 실패', code: 'INTERNAL'});
     }
@@ -584,9 +654,28 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   const server = createServer((req, res) => void handle(req, res));
   server.on('upgrade', (req, socket, head) => {
     const protocols = (req.headers['sec-websocket-protocol'] || '').split(',').map(v => v.trim());
-    if (!hosts(req) || req.headers.origin !== `http://${req.headers.host}` || req.url?.split('?')[0] !== '/api/workplace/events'
+    const path = req.url?.split('?')[0], login = path === '/api/workplace/auth/terminal' && loginTerminal === 'waiting';
+    if (!hosts(req) || req.headers.origin !== `http://${req.headers.host}` || (path !== '/api/workplace/events' && !login)
         || protocols.length !== 2 || protocols[0] !== 'agent-world' || !tokenEquals(protocols[1], token)) {socket.destroy(); return;}
-    sockets.handleUpgrade(req, socket, head, client => {client.on('error', () => {}); send(client);});
+    if (!login) return sockets.handleUpgrade(req, socket, head, client => {client.on('error', () => {}); send(client);});
+    loginTerminal = 'open';
+    clearTimeout(connecting);
+    terminalSockets.handleUpgrade(req, socket, head, client => {
+      const say = (value: AuthTerminalMessage) => client.send(JSON.stringify(value));
+      client.on('error', () => {});
+      client.on('close', () => {loginTerminal = 'none';});
+      // Any input ends the made-up login.
+      client.on('message', data => {
+        let type: unknown;
+        try {type = (JSON.parse(data.toString()) as {type?: unknown}).type;} catch {}
+        if (type === 'resize') return;
+        if (type !== 'input') return say({type: 'error', message: '터미널 요청을 처리할 수 없어요.'});
+        logins.antigravity = 'authenticated';
+        say({type: 'exit'});
+        client.close();
+      });
+      say({type: 'output', data: '가짜 로그인입니다. Enter를 누르세요.\r\n'});
+    });
   });
   await new Promise<void>((accept, reject) => {server.once('error', reject); server.listen(port, '127.0.0.1', () => accept());});
   const listening = (server.address() as AddressInfo).port;
@@ -594,8 +683,10 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     url: `http://127.0.0.1:${listening}`, port: listening, token,
     async close() {
       for (const chat of chats.values()) clearTimeout(chat.timer);
-      for (const client of sockets.clients) client.terminate();
+      clearTimeout(connecting);
+      for (const client of [...sockets.clients, ...terminalSockets.clients]) client.terminate();
       sockets.close();
+      terminalSockets.close();
       for (const res of streams) res.end();
       const closed = new Promise<void>(done => server.close(() => done()));
       server.closeAllConnections();
