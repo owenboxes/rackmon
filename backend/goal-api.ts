@@ -16,7 +16,7 @@ import {validateOrg, type Org} from '../shared/org.mjs';
 import {validateRun, type RunRecord} from '../shared/run-usage.mjs';
 
 type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'apply' | 'checkApplied' | 'changes' | 'recordAudit'>;
-type Deps = {repo: string; runner: () => Runner; ask?: Ask; head?: () => string; project?: Parameters<typeof createCoordinator>[0]['project']};
+type Deps = {repo: string; data?:string; runner: () => Runner; ask?: Ask; head?: () => string; project?: Parameters<typeof createCoordinator>[0]['project']};
 class Reply extends Error {constructor(readonly status: number, message: string) {super(message);}}
 
 // Only fixed Korean messages leave the server.
@@ -34,8 +34,8 @@ const refused = (error: unknown) => {
   return new Reply(/찾을 수 없습니다/.test(message) ? 404 : /실행 중|이미 |기다리는|결과와 다릅니다|커밋|조직 설정 파일이 없어|이어갈 수 없/.test(message) ? 409 : 400, message);
 };
 
-export function createGoalApi({repo, runner, ask, head, project}: Deps) {
-  const data = join(repo, 'data'), orgFile = join(data, 'org', 'org.json'), lessonsFile = join(data, 'lessons.json');
+export function createGoalApi({repo, data=join(repo,'data'), runner, ask, head, project}: Deps) {
+  const orgFile = join(data, 'org', 'org.json'), lessonsFile = join(data, 'lessons.json');
   const approvalsFile = join(data, 'approvals.jsonl'), shutdown = new AbortController();
   const fileExists = (path: string) => existsSync(join(repo, path));
   const commit = head ?? (() => execFileSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', 'rev-parse', 'HEAD'],
@@ -125,7 +125,7 @@ export function createGoalApi({repo, runner, ask, head, project}: Deps) {
       file: lessonsFile, store: {fileExists}}, candidate);
   }
 
-  const coordinator: Coordinator = createCoordinator({repo, ask: ask ?? createAsk({signal: shutdown.signal}), approve, readOrg,
+  const coordinator: Coordinator = createCoordinator({repo, data, ask: ask ?? createAsk({signal: shutdown.signal}), approve, readOrg,
     lessons, ended, models, ...(project ? {project} : {}), runner: {
       run: (task, resume) => runner().run(task, resume),
       status: id => runner().status(id),

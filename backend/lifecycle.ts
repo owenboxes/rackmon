@@ -1,11 +1,13 @@
-import { resolve } from 'node:path';
+import { resolve,join,dirname } from 'node:path';
+import {homedir} from 'node:os';
+import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
+import {createProjectApi} from './project-api.js';
 import { WorldStore } from './store.js';
 import { RuntimeManager, type RuntimeOptions } from './runtime.js';
 import { createWorldServer, type Options } from './server.js';
-import { createTeamApi } from './team-api.js';
 import { limitedErrorLog } from './crash-log.js';
 export interface StartOptions {
-  port:number;store?:WorldStore;staticRoot?:string;supervisorDir?:string;layoutFile?:string;layoutStore?:'app-data'|'project';
+  port:number;store?:WorldStore;staticRoot?:string;supervisorDir?:string;layoutFile?:string;layoutStore?:'app-data'|'project';appData?:string;
   supervisorDispatchFile?:string;supervisorNodePath?:string;dashboardActionsFile?:string;supervisorRequestsFile?:string;projectRoot?:string;approvalDataRoot?:string;approvalEndpointRoot?:string;
   providers?:RuntimeOptions['providers'];hookScript?:string;agySettingsFile?:string;
   onboarding?:RuntimeOptions['onboarding'];
@@ -16,15 +18,25 @@ export async function startWorld(options:StartOptions){
   if(!Number.isInteger(options.port)||options.port<0||options.port>65535)throw Error('Invalid local port');
   const store=options.store||new WorldStore();
   const errorLog=options.errorLog?limitedErrorLog(options.errorLog):undefined;
-  const runtime=new RuntimeManager({providers:options.providers,layoutFile:options.layoutFile,layoutStore:options.layoutStore,hookScript:options.hookScript,agySettingsFile:options.agySettingsFile,onboarding:options.onboarding,errorLog});
+  const appData=options.appData??(options.layoutFile&&options.layoutStore!=='project'?dirname(options.layoutFile):join(process.platform==='win32'?(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local')):(process.env.XDG_DATA_HOME??join(homedir(),'.local','share')),'agent-world'));
+  const empty=join(appData,'chat');await mkdir(empty,{recursive:true});
+  if(options.layoutStore==='project'&&options.layoutFile){
+    const target=join(appData,'workplace.json');
+    try{await stat(target);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+      try{const saved=await readFile(options.layoutFile);await writeFile(target,saved,{flag:'wx',mode:0o600});}catch(error){if(!['ENOENT','EEXIST'].includes((error as NodeJS.ErrnoException).code!))throw error;}
+    }
+  }
+  const runtime=new RuntimeManager({defaultCwd:empty,providers:options.providers,layoutFile:options.layoutStore==='project'?join(appData,'workplace.json'):options.layoutFile??join(appData,'workplace.json'),layoutStore:'app-data',hookScript:options.hookScript,agySettingsFile:options.agySettingsFile,onboarding:options.onboarding,errorLog});
   await runtime.initialize();
-  const teams=options.projectRoot?createTeamApi({repo:resolve(options.projectRoot)}):undefined;
-  const server=createWorldServer({store,runtime,teams,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
+  if(options.projectRoot&&!runtime.projectList().some(p=>resolve(p.rootCwd)===resolve(options.projectRoot!)))await runtime.addProject({name:'프로젝트',rootCwd:resolve(options.projectRoot)});
+  const projects=createProjectApi(runtime,appData);
+  const teams=options.projectRoot?projects.forProject(runtime.projectList().find(p=>resolve(p.rootCwd)===resolve(options.projectRoot!))!):undefined;
+  const server=createWorldServer({store,runtime,teams,projects,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
   await server.supervisorReady();
   let closing:Promise<void>|undefined;
   try{await new Promise<void>((accept,reject)=>{server.once('error',reject);server.listen(options.port,'127.0.0.1',()=>{server.removeListener('error',reject);accept();});});}
   catch(error){runtime.close();throw error;}
   const address=server.address() as {port:number};const url=`http://127.0.0.1:${address.port}`;
   try{await server.userApproval.writeEndpoint(address.port);}catch(error){runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));throw error;}
-  return{store,runtime,server,url,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=teams?.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;}})();}};
+  return{store,runtime,server,url,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;}})();}};
 }

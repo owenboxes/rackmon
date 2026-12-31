@@ -3,7 +3,7 @@ import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wr
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {AuditEntry, Auditor} from './auditor.js';
-import {Admission} from './admission.js';
+import {Admission,shareAdmission} from './admission.js';
 import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
 import {LimitLedger, type Call, type Limits} from './limit-ledger.js';
 import {Sandbox, type Size} from './sandbox.js';
@@ -914,9 +914,11 @@ function toolSource(repo: string) {
   return fileURLToPath(new URL('..', import.meta.url));
 }
 
-export function createRunner(repo: string, {audit, judge}: {audit?: Audit; judge?: Judge} = {}) {
-  const data = join(repo, 'data'), box = new Sandbox(data), source = toolSource(repo);
-  const tools = new SandboxTools(join(source, 'data', 'sandbox-tools'), box);
+export function createRunner(repo: string, {audit, judge, data:givenData, admissionData:givenAdmissionData}: {audit?: Audit; judge?: Judge; data?:string;admissionData?:string} = {}) {
+  const data=givenData??join(repo,'data'),admissionData=givenAdmissionData??data;
+  shareAdmission(data,admissionData,join(repo,'data'));
+  const box = new Sandbox(data), source = toolSource(repo);
+  const tools = new SandboxTools(join(givenData!==undefined||givenAdmissionData!==undefined?admissionData:join(source,'data'), 'sandbox-tools'), box);
   let ready: Promise<string> | undefined;
   const prepare = () => ready ??= tools.prepare(source).catch(error => {ready = undefined; throw error;});
   // Read only listing inside the sandbox; names stay relative to the agent's folder.
@@ -936,7 +938,7 @@ export function createRunner(repo: string, {audit, judge}: {audit?: Audit; judge
       accept(text.split('\0').filter(Boolean).map(line => line.slice(3)));
     });
   });
-  const admission = new Admission(data, name => box.status(name));
+  const admission = new Admission(admissionData, name => box.status(name),undefined,undefined,data);
   const checks = {
     reserve: (request: Parameters<Admission['reserve']>[0]) => admission.reserve(request, memoryReader(join(data, 'teams'))),
     markRunning: (name: string) => admission.markRunning(name),
@@ -976,9 +978,9 @@ export function createRunner(repo: string, {audit, judge}: {audit?: Audit; judge
   });
 }
 
-export async function configuredTask(repo: string, task: Task) {
+export async function configuredTask(repo: string, task: Task, data=join(repo,'data')) {
   validate(task, false);
-  const {org} = await readOrg(join(repo, 'data', 'org', 'org.json'));
+  const {org} = await readOrg(join(data, 'org', 'org.json'));
   if (!org) return task;
   const team = org.tenants.find(t => t.id === task.tenant)?.teams.find(t => t.id === task.team);
   if (!team || team.coordinator.id !== task.agents[0].role ||
