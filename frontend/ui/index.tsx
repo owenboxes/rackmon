@@ -70,7 +70,7 @@ export function Form({submit, onDone, onCancel, label, disabled, children}:
     try {await submit(); onDone();}
     catch (failure) {setError(failure); setBusy(false);}
   }
-  return <form className="stack" onSubmit={run} onKeyDown={event => {if (event.key === 'Escape') onCancel();}}>
+  return <form className="stack" onSubmit={run} onKeyDown={event => {if (event.key === 'Escape') {event.preventDefault(); event.stopPropagation(); onCancel();}}}>
     {children}
     {error !== null && <div role="alert" className="err sm">{errorText(error, lang)}</div>}
     <div className="bar"><span className="sp" /><Button onClick={onCancel}>{words.cancel}</Button>
@@ -86,7 +86,7 @@ export function Confirm({title, body, action, run, onClose}:
 export function RowMenu({name, current, open, actions, children}: {name: string; current?: boolean; open(): void;
   actions: {label: string; run(): void}[]; children?: ReactNode}) {
   const [shown, setShown] = useState(false), words = useWords(common);
-  return <div className="item" onKeyDown={event => {if (event.key === 'Escape') setShown(false);}}>
+  return <div className="item" onKeyDown={event => {if (event.key === 'Escape' && shown) {event.preventDefault(); event.stopPropagation(); setShown(false);}}}>
     <div className="bar tight"><button type="button" className={'grow' + (current ? ' cur' : '')} aria-current={current ? 'page' : undefined}
       title={name} onClick={open}>{name}</button>
       <button type="button" className="more" aria-expanded={shown} aria-label={words.menu(name)} onClick={() => setShown(!shown)}>⋯</button></div>

@@ -33,3 +33,21 @@
 .tm-lines{display:block}
 .tm-lines>span{display:block;margin-bottom:8px}
 .tm-notes{display:grid;gap:4px;margin-top:10px}
+@media(max-width:779px),(max-height:500px){
+  .tm-crumb{margin:0 0 10px;gap:2px}
+  .tm-crumb button{padding:8px 6px}
+  .tm-presets{grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:8px;margin:12px 0 16px}
+  .tm-presets button{min-height:56px;padding:10px 12px}
+  .tm-scroll{overflow-x:visible;padding:4px 0 14px}
+  .tm-tree{width:100%;min-width:0;align-items:stretch}
+  .tm-stem{align-self:center;height:14px}
+  .tm-teams{flex-direction:column;align-items:stretch;width:100%;gap:0}
+  .tm-col{padding:0;width:100%}
+  .tm-col:before,.tm-col:after{display:none}
+  .tm-col+.tm-col{padding-top:14px}
+  .tm-col+.tm-col:after{display:block;top:0;left:50%;width:1px;height:14px}
+  .tm-box,.tm-topnode,[data-screen=team] :is(.tm-box,.tm-topnode){width:100%;max-width:100%;min-width:0}
+  [data-screen=team] .tm-node select{font-size:16px;padding:9px 10px}
+  .tm-foot button{flex:1 1 120px;text-align:center}
+  .tm-add{width:100%;text-align:center}
+}
