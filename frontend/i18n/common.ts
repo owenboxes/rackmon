@@ -7,7 +7,9 @@ export const common = dict({
   rename: '이름 바꾸기', pin: '고정', unpin: '고정 해제', more: '더 보기', retry: '다시 시도', loading: '불러오는 중…',
   menu: (name: string) => `${name} 메뉴`, offline: '서버에 연결할 수 없습니다.', failed: '요청을 처리하지 못했습니다.',
   reconnecting: '연결이 끊겼습니다. 다시 연결하는 중입니다.', name: '이름', folder: '폴더', create: '만들기',
-  folderHint: '폴더의 전체 경로를 적어 주세요.', noProjects: '아직 프로젝트가 없습니다.', noChats: '아직 대화가 없습니다.',
+  folderHint: '폴더의 전체 경로를 적어 주세요.',
+  chooseFolder: '폴더 선택', pickFailed: '폴더 선택 창을 열지 못했습니다. 경로를 직접 적어 주세요.',
+  worktreeNote: '에이전트가 따로 일하는 작업 폴더(git worktree)는 앱이 만들므로 직접 준비하지 않아도 됩니다.', noProjects: '아직 프로젝트가 없습니다.', noChats: '아직 대화가 없습니다.',
   atLeast: (amount: string) => `${amount} 이상`, pickProject: '왼쪽에서 프로젝트를 고르거나 새로 만드세요.', soon: '이 화면은 준비 중입니다.',
 }, {
   chat: 'Chat', work: 'Work', settings: 'Settings', newChat: '+ New chat', newProject: '+ New project', recent: 'Recent chats',
@@ -15,7 +17,9 @@ export const common = dict({
   rename: 'Rename', pin: 'Pin', unpin: 'Unpin', more: 'Show more', retry: 'Try again', loading: 'Loading…',
   menu: name => `Menu for ${name}`, offline: 'Cannot reach the server.', failed: 'The request could not be completed.',
   reconnecting: 'Connection lost. Reconnecting.', name: 'Name', folder: 'Folder', create: 'Create',
-  folderHint: 'Enter the full path of the folder.', noProjects: 'No projects yet.', noChats: 'No chats yet.',
+  folderHint: 'Enter the full path of the folder.',
+  chooseFolder: 'Choose folder', pickFailed: 'The folder dialog could not be opened. Type the path instead.',
+  worktreeNote: 'The app makes the separate work folders (git worktrees) agents work in, so you do not set them up.', noProjects: 'No projects yet.', noChats: 'No chats yet.',
   atLeast: amount => `at least ${amount}`, pickProject: 'Pick a project on the left, or make one.', soon: 'This screen is not ready yet.',
 });
 

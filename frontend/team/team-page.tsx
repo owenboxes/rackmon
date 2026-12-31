@@ -8,9 +8,9 @@ import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
-import {Button, Confirm, Failed, Select, Switch} from '../ui/index.js';
-import {addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, presetDraft, PRESETS,
-  readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member,
+import {Button, Confirm, Failed, FolderButton, Select, Switch} from '../ui/index.js';
+import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, pickedFolder,
+  presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member,
   type Preset} from './logic.js';
 import {Tree} from './tree.js';
 import {words} from './words.js';
@@ -33,7 +33,7 @@ export function TeamPage({projectId}: {projectId: string}) {
   const view = useResource('org:' + projectId, () => api.call('GET /api/projects/:id/org', {params: {id: projectId}}),
     event => event.type === 'org' && event.project === projectId);
   const projects = useResource('projects', async () => (await api.call('GET /api/projects')).projects, event => event.type === 'project');
-  const name = projects.data?.find(p => p.id === projectId)?.name ?? '';
+  const project = projects.data?.find(p => p.id === projectId), name = project?.name ?? '';
   const [editor, setEditor] = useState<Editor | null>(() => kept.get(projectId) ?? null);
   useEffect(() => {
     const data = view.data;
@@ -47,12 +47,13 @@ export function TeamPage({projectId}: {projectId: string}) {
     <div className="tm-crumb"><Button onClick={leave} title={name}>{name || shared.projects}</Button>/<span>{t.title}</span></div>
     <h1>{t.title}</h1><div className="mute">{t.intro}</div>
     {view.error !== undefined && <Failed error={view.error} retry={() => void view.reload()} />}
-    {editor ? <Builder projectId={projectId} editor={editor} setEditor={setEditor} leave={leave} />
+    {editor ? <Builder projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
       : view.loading && <div className="mute sm" role="status">{shared.loading}</div>}
   </section>;
 }
 
-function Builder({projectId, editor, setEditor, leave}: {projectId: string; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
+function Builder({projectId, root, editor, setEditor, leave}:
+  {projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
   const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const {draft} = editor, issues = check(draft);
   const [asking, setAsking] = useState<{preset: Preset} | {off: string} | null>(null);
@@ -137,7 +138,7 @@ function Builder({projectId, editor, setEditor, leave}: {projectId: string; edit
         {missing.includes(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox team={team} teams={draft.teams} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+        <TeamBox team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
             options={options(member.agent, AGENTS)} models={models} missing={missing.includes(member.agent)} />} />}))} />
@@ -176,9 +177,15 @@ type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.Reac
 type Models = ModelSettingsView['catalog'];
 const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
-function TeamBox({team, teams, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; onChange(next: DraftTeam): void;
-  onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
+function TeamBox({team, teams, root, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined;
+  onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
   const t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  function add(path: string) {
+    const picked = pickedFolder(root!, path);
+    setRefused(picked.ok ? null : picked.reason === 'bad' ? t.badFolder(picked.folder) : picked.reason === 'whole' ? t.wholeFolder : t.outsideFolder);
+    if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
+  }
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName}>
     <div className="tm-head">
       <input className="tm-grow" aria-label={t.teamName} maxLength={80} value={team.name} onChange={event => onChange({...team, name: event.target.value})} />
@@ -193,7 +200,9 @@ function TeamBox({team, teams, onChange, onContainer, onRemove, errors, agentCar
     </div>
     {open && <>
       <textarea rows={3} aria-label={t.folders} spellCheck={false} value={team.folders}
-        onChange={event => onChange({...team, folders: event.target.value})} />
+        onChange={event => {setRefused(null); onChange({...team, folders: event.target.value});}} />
+      {root && <FolderButton start={root} picked={add} />}
+      {refused && <span role="alert" className="err sm">{refused}</span>}
       <span className="mute sm">{t.foldersHint}</span>
     </>}
     {errors(team.key, FOLDER_CODES)}

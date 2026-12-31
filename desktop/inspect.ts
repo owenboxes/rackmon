@@ -15,19 +15,22 @@ for(const name of names){const file=join(dir,name);if(!(await stat(file)).isFile
 const asar=join(dir,'resources/app.asar'),entries=listPackage(asar,{isPack:false});
 if(entries.some(n=>/test|README|\.env/i.test(n)))violations.push('asar allowlist');
 const metadata=JSON.parse(extractFile(asar,'package.json').toString());if(metadata.dependencies)violations.push('unexpected runtime dependencies');
-// Package names (not relative paths or Node's own modules) that a bundled file imports, requires or loads later.
-function packages(code:string){
+// Package names (not relative paths or Node's own modules, unless asked for) that a bundled file imports, requires or loads later.
+function packages(code:string,builtins=false){
  const found:string[]=[];
  const visit=(node:unknown)=>{
   if(!node||typeof node!=='object')return;
   const n=node as {type?:string;source?:{value?:unknown};callee?:{name?:string};arguments?:{value?:unknown}[]};
   const spec=/^(?:Import|Export)/.test(n.type??'')?n.source?.value:n.type==='CallExpression'&&n.callee?.name==='require'?n.arguments?.[0]?.value:undefined;
-  if(typeof spec==='string'&&!spec.startsWith('.')&&!isBuiltin(spec))found.push(spec.split('/').slice(0,spec.startsWith('@')?2:1).join('/'));
+  if(typeof spec==='string'&&(builtins||!spec.startsWith('.')&&!isBuiltin(spec)))found.push(spec.split('/').slice(0,spec.startsWith('@')?2:1).join('/'));
   for(const child of Object.values(node))visit(child);
  };
  visit(parseAst(code));return found;
 }
 for(const name of packages(extractFile(asar,'build\\main.cjs').toString()))if(name!=='electron')violations.push('window process imports unpackaged '+name);
+// The window is sandboxed: its preload can load electron and no file or Node module beside it.
+if(!entries.some(n=>n.replaceAll('\\','/')==='/build/preload.cjs'))violations.push('preload not packaged');
+else for(const name of packages(extractFile(asar,'build\\preload.cjs').toString(),true))if(name!=='electron')violations.push('preload imports '+name);
 // Loads them with the packaged node, from the extracted installer, which has no other package folder to borrow from.
 async function inspectRuntime(runtime:string){
  const imported=new Set<string>();

@@ -1,3 +1,4 @@
+export const PICK_CHANNEL='agent-world:pick-folder';
 export function navigation(value:string,origin:string):'local'|'external'|'deny'{
  try{const url=new URL(value);if(url.username||url.password)return 'deny';if(url.origin===origin&&url.protocol==='http:')return 'local';return url.protocol==='https:'?'external':'deny';}catch{return 'deny';}
 }

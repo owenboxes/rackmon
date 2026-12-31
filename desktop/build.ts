@@ -10,7 +10,7 @@ export async function build(){
  if(process.platform!=='win32'||process.arch!=='x64')throw Error('Windows x64 build required');
  await rm(runtime,{recursive:true,force:true});
  await mkdir(runtime,{recursive:true});
- for(const [input,file,format] of [['main.ts','main.cjs','cjs'],['backend.ts','runtime/backend.mjs','es']] as const){
+ for(const [input,file,format] of [['main.ts','main.cjs','cjs'],['preload.ts','preload.cjs','cjs'],['backend.ts','runtime/backend.mjs','es']] as const){
   const bundle=await rolldown({input:join(dir,input),platform:'node',external:['electron','node-pty','ws'],resolve:{extensionAlias:{'.js':['.ts','.js']}}});
   try{await bundle.write(input==='backend.ts'?{dir:runtime,format,sourcemap:false,preserveModules:true,preserveModulesRoot:root,entryFileNames:'[name].mjs'}:{file:join(dir,'build',file),format,sourcemap:false,codeSplitting:false});}finally{await bundle.close();}
  }

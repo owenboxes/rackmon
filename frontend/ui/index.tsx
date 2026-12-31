@@ -3,6 +3,7 @@ import {useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, typ
 import {createPortal} from 'react-dom';
 import {useApp, useWords} from '../core/context.js';
 import {errorText} from '../core/client.js';
+import {folderBridge} from '../core/desktop.js';
 import {money, relativeTime, type StatusKind} from '../core/format.js';
 import {common} from '../i18n/common.js';
 
@@ -12,6 +13,31 @@ export function Button({kind = 'plain', className = '', ...props}: ButtonHTMLAtt
 export function Switch({label, checked, onChange, disabled}: {label: ReactNode; checked: boolean; onChange(value: boolean): void; disabled?: boolean}) {
   return <label className="sw"><input type="checkbox" role="switch" checked={checked} disabled={disabled}
     onChange={event => onChange(event.target.checked)} />{label}</label>;
+}
+/** Opens the folder dialog of the desktop app, and is absent without it. picked is not called after Cancel. */
+export function FolderButton({start, picked}: {start?: string; picked(folder: string): void}) {
+  const bridge = folderBridge(), words = useWords(common), [failed, setFailed] = useState(false);
+  // The button stays enabled while the dialog is open: a disabled button would lose the focus.
+  const button = useRef<HTMLButtonElement>(null), open = useRef(false), latest = useRef(picked);
+  latest.current = picked;
+  if (!bridge) return null;
+  async function pick() {
+    if (open.current) return;
+    open.current = true;
+    setFailed(false);
+    try {
+      const folder = await bridge!.pickFolder(start ? {start} : {});
+      if (folder !== null && button.current) latest.current(folder);
+    } catch {setFailed(true);}
+    finally {
+      open.current = false;
+      button.current?.focus();
+    }
+  }
+  return <div className="bar">
+    <button type="button" className="sec" ref={button} onClick={() => void pick()}>{words.chooseFolder}</button>
+    {failed && <span role="alert" className="err sm">{words.pickFailed}</span>}
+  </div>;
 }
 export type Option = {value: string; label: string; disabled?: boolean};
 export function Select({label, value, options, onChange, disabled, title}:
