@@ -1,0 +1,64 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>Agent World 창 시안</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+body{margin:0;padding:16px;background:var(--background,#fff);color:var(--foreground,#171717);font:14px/1.5 "Pretendard Variable",Pretendard,"Malgun Gothic",sans-serif}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:14px}.ctl div{display:flex;gap:4px;align-items:center}.ctl span{font-size:13px;color:var(--muted-foreground,#666);margin-right:4px}
+.ctl button{font:inherit;font-size:13px;padding:5px 11px;border-radius:7px;border:1px solid var(--border,#ddd);background:transparent;color:inherit;cursor:pointer}
+.ctl button[aria-pressed=true]{background:var(--primary,#171717);color:var(--primary-foreground,#fff);border-color:transparent}
+#fit{overflow:hidden}
+.w{--f:#191a1c;--c:#212225;--r:#292a2e;--l:#34363b;--i:#ececee;--m:#9fa1a8;--a:#8fb4ff;--ok:#83c79a;--wn:#e9b765;--h:#2b2d31;--b:#ececee;--bi:#191a1c;
+ width:1180px;height:760px;transform-origin:0 0;position:relative;background:var(--f);color:var(--i);border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--l);display:grid;grid-template:40px 1fr/248px 1fr;font-size:13.5px}
+.w.light{--f:#f1f1f2;--c:#fff;--r:#f7f7f8;--l:#e0e0e3;--i:#1d1e20;--m:#63656c;--a:#2456c7;--ok:#2b7343;--wn:#8d5b00;--h:#e6e6e9;--b:#1d1e20;--bi:#fff}
+.w button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:7px}
+.w svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.tb{grid-column:1/3;display:flex;align-items:center}
+.tb .l{width:248px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;font-weight:600}.tb .l i{flex:1}
+.ib{width:28px;height:28px;display:grid;place-items:center;color:var(--m)!important}.ib:hover{background:var(--h)!important}
+.crumb{flex:1;display:flex;align-items:center;gap:7px;padding-left:16px;color:var(--m)}.crumb b{color:var(--i);font-weight:550}
+.cap{display:flex;height:40px}.cap span{width:46px;display:grid;place-items:center}.cap svg{width:12px;height:12px;stroke-width:1.1}
+.sd{display:flex;flex-direction:column;padding:4px 10px 10px;gap:2px;min-height:0}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--h);padding:3px;border-radius:9px;margin-bottom:8px}.seg button{padding:5px;color:var(--m)}.seg .on{background:var(--c);color:var(--i);font-weight:600;box-shadow:0 1px 2px #0003}
+.n{display:flex;align-items:center;gap:9px;padding:6px 9px!important;text-align:left;width:100%}.n:hover{background:var(--h)!important}.n svg{color:var(--m)}.n.on{background:var(--h);font-weight:550}
+.n em{margin-left:auto;font-style:normal;font-size:12px;color:var(--m)}.sub{padding-left:20px!important;color:var(--m)!important}
+.gh{font-size:12px;color:var(--m);padding:14px 9px 4px}.d{width:7px;height:7px;border-radius:50%;background:var(--m);flex:none;margin:0 4px}.d.a{background:var(--a)}.d.ok{background:var(--ok)}.d.wn{background:var(--wn)}
+.mn{background:var(--c);min-width:0;overflow:hidden;position:relative}
+.A .mn{border:1px solid var(--l);border-width:1px 0 0 1px;border-radius:10px 0 0 0}
+.B .mn{margin:0 8px 8px 0;border:1px solid var(--l);border-radius:12px;display:grid;grid-template-columns:1fr}
+.home{height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;padding-bottom:30px;box-sizing:border-box}
+.home h1{font-size:25px;font-weight:640;margin:0;letter-spacing:-.02em}.home p{margin:6px 0 0;color:var(--m);text-align:center}
+.drop{width:560px;box-sizing:border-box;border:1px solid var(--l);background:var(--r);border-radius:14px;padding:22px;display:flex;align-items:center;gap:16px}.drop>svg{width:26px;height:26px;color:var(--a)}.drop div{flex:1}.drop small{display:block;color:var(--m);font-size:12.5px}
+.pb{background:var(--b)!important;color:var(--bi)!important;font-weight:600!important;padding:8px 15px!important}
+.ais{display:flex;gap:22px;color:var(--m);font-size:13px}.ais span{display:flex;align-items:center}
+.pj{display:grid;grid-template-columns:1fr 268px;height:100%}.ct{padding:24px 28px;min-width:0}.rt{border-left:1px solid var(--l);padding:22px 18px}
+.co{border:1px solid var(--l);background:var(--r);border-radius:14px;padding:14px 14px 11px 16px}.co p{margin:0 0 42px;color:var(--m)}.co div{display:flex;align-items:center;gap:7px;color:var(--m);font-size:12.5px}.co i{flex:1}
+.ct h2,.rt h2{font-size:13px;font-weight:600;margin:0 0 8px}.ct h2{margin-top:26px}
+.ask{display:flex;align-items:center;gap:12px;border:1px solid color-mix(in srgb,var(--wn) 45%,var(--l));border-radius:12px;padding:12px 14px;margin-top:14px}.ask div{flex:1}.ask small,.jb small{display:block;color:var(--m);font-size:12.5px}.ask .g{border:1px solid var(--l);padding:6px 12px}
+.jb{display:flex;align-items:center;gap:10px;padding:10px 8px;margin:0 -8px;border-radius:9px}.jb:hover{background:var(--h)}.jb div{flex:1}.jb time{color:var(--m);font-size:12.5px}
+.tm{display:flex;align-items:center;gap:8px;padding:6px 0}.tm em{margin-left:auto;font-style:normal;color:var(--m);font-size:12.5px}
+.kv{display:flex;justify-content:space-between;padding:7px 0}.kv span{color:var(--m)}hr{border:0;border-top:1px solid var(--l);margin:14px 0}
+</style>
+<div class="ctl"><div data-k="v"><span>배치</span><button data-v="A">A. 이어진 화면</button><button data-v="B">B. 떠 있는 화면</button></div>
+<div data-k="s"><span>화면</span><button data-v="home">처음 켰을 때</button><button data-v="proj">프로젝트</button></div>
+<div data-k="t"><span>색</span><button data-v="dark">어둡게</button><button data-v="light">밝게</button></div></div>
+<div id="fit"><div class="w" id="w"></div></div>
+<script>
+const P={panel:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.5 3v10"/>',back:'<path d="M9.5 4 5.5 8l4 4"/>',fwd:'<path d="m6.5 4 4 4-4 4"/>',plus:'<path d="M8 3.5v9M3.5 8h9"/>',find:'<circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/>',folder:'<path d="M2 5V4a1 1 0 0 1 1-1h3l1.5 2H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',set:'<path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7"/><circle cx="11" cy="5" r="1.5"/><circle cx="5" cy="11" r="1.5"/>',min:'<path d="M3 8h10"/>',max:'<rect x="3" y="3" width="10" height="10" rx="1"/>',x:'<path d="m3 3 10 10M13 3 3 13"/>',team:'<circle cx="8" cy="3.5" r="1.7"/><circle cx="3.5" cy="12" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M8 5.2v2.6M3.5 10.3V8h9v2.3"/>',logo:'<circle cx="8" cy="3.6" r="2.1" fill="currentColor"/><path d="M8 5.7V8M3.8 10.2V8h8.4v2.2"/><circle cx="3.8" cy="12" r="1.8"/><circle cx="12.2" cy="12" r="1.8"/>'};
+const I=k=>`<svg viewBox="0 0 16 16" aria-hidden="true">${P[k]}</svg>`,s={v:'A',s:'home',t:'dark'},w=document.getElementById('w');
+const go=(k,v)=>{s[k]=v;draw()};
+function draw(){const p=s.s==='proj';w.className='w '+s.v+' '+s.t;
+w.innerHTML=`<div class="tb"><div class="l">${I('logo')}Agent World<i></i><button class="ib" title="목록 접기">${I('panel')}</button></div>
+<div class="crumb"><button class="ib" title="뒤로">${I('back')}</button><button class="ib" title="앞으로">${I('fwd')}</button>${p?'프로젝트 / <b>쇼핑몰</b>':'<b>Work</b>'}</div><div class="cap"><span>${I('min')}</span><span>${I('max')}</span><span>${I('x')}</span></div></div>
+<div class="sd"><div class="seg"><button>Chat</button><button class="on">Work</button></div>
+<button class="n">${I('plus')}새 프로젝트</button><button class="n">${I('find')}찾기<em>Ctrl K</em></button>
+${p?`<div class="gh">프로젝트</div><button class="n on">${I('folder')}쇼핑몰<em>3</em></button><button class="n sub"><span class="d wn"></span>결제 화면 고치기</button><button class="n sub"><span class="d a"></span>검색 속도 높이기</button><button class="n sub"><span class="d ok"></span>로그인 오류 수정</button><button class="n">${I('folder')}블로그</button>`:''}
+<button class="n" style="margin-top:auto">${I('set')}설정</button></div>
+<div class="mn">${p?`<div class="pj"><div class="ct"><div class="co"><p>쇼핑몰에 맡길 일을 적어 주세요</p><div>${I('folder')}shop<i></i>Opus 5.6 <button class="pb">맡기기</button></div></div>
+<div class="ask"><span class="d wn"></span><div>결제 화면 고치기<small>담당 밖 파일 1개를 바꿨어요. 합칠까요?</small></div><button class="g">변경 보기</button><button class="pb">합치기</button></div>
+<h2>작업</h2><div class="jb"><span class="d a"></span><div>검색 속도 높이기<small>화면 팀, 서버 팀이 진행 중</small></div><time>2/4</time></div><div class="jb"><span class="d ok"></span><div>로그인 오류 수정<small>검사 통과, 합침</small></div><time>어제</time></div></div>
+<div class="rt"><h2>팀</h2><div class="tm">${I('team')}화면 팀<em>에이전트 2</em></div><div class="tm">${I('team')}서버 팀<em>에이전트 1</em></div><button class="n" style="border:1px solid var(--l);justify-content:center;margin-top:8px">팀 구성하기</button><hr><div class="kv"><span>검사 명령</span>npm test</div><div class="kv"><span>승인</span>균형</div><div class="kv"><span>한도</span>동시 팀 4개</div><div class="kv"><span>사용량</span>$0.20</div></div></div>`
+:`<div class="home"><div><h1>어떤 폴더에서 일할까요?</h1><p>폴더를 고르면 프로젝트가 만들어져요.</p></div><div class="drop">${I('folder')}<div>프로젝트 폴더<small>에이전트마다 쓰는 작업 폴더는 앱이 따로 만들어요.</small></div><button class="pb" data-go>폴더 선택</button></div><div class="ais"><span><i class="d ok"></i>Claude 연결됨</span><span><i class="d ok"></i>Codex 연결됨</span><span><i class="d ok"></i>Antigravity 연결됨</span></div></div>`}</div>`;
+document.querySelectorAll('.ctl button').forEach(b=>b.setAttribute('aria-pressed',s[b.parentNode.dataset.k]===b.dataset.v));
+w.querySelector('[data-go]')?.addEventListener('click',()=>go('s','proj'));fit()}
+function fit(){const f=document.getElementById('fit'),z=Math.min(1,(f.clientWidth-2)/1180);w.style.transform=`translate(1px,1px) scale(${z})`;f.style.height=760*z+3+'px'}
+document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>go(b.parentNode.dataset.k,b.dataset.v));addEventListener('resize',fit);draw();
+</script></html>
