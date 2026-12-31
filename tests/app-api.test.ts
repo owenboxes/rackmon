@@ -9,14 +9,23 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
-import {API_ROUTES, ERROR_CODES, GOAL_STATUSES, TASK_STATUSES, apiPath, goalSucceeded, matchRoute, taskSucceeded, teamSummary,
+import {AGENT_STATUSES, API_ROUTES, ERROR_CODES, GOAL_STATUSES, TASK_STATUSES, apiPath, goalSucceeded, matchRoute, taskSucceeded, teamSummary,
   usesContainer, type ApiRequest, type ApiResponse, type ApiRoute, type AppOrg, type AppTeam, type GoalView, type Roi,
-  type WorkplaceMessage} from '../shared/app-api.js';
+  type TokenItem, type UsageSource, type WorkplaceMessage} from '../shared/app-api.js';
 import {FAKE_PROJECT, SCENARIOS, checkOrg, startFakeApi, type Scenario} from './fakes/app-api.js';
 import type {summarizeRuns} from '../backend/run-records.js';
+import type {UsageLimits} from '../backend/usage-limits.js';
+import type {TokenTotals} from '../backend/token-totals.js';
+import type {SupervisorTokenItem} from '../backend/supervisor-feed.js';
+import type {Onboarding} from '../backend/onboarding.js';
+import type {AuthResult} from '../shared/onboarding.js';
 
 // Typecheck fails if the declared usage answer drifts from what the server computes today.
 export const roiMatches = (summary: ReturnType<typeof summarizeRuns>): Omit<Roi, 'partial' | 'coordinator' | 'skipped'> => summary;
+
+export const usageMatches = (source: ReturnType<UsageLimits['snapshot']>[string]): UsageSource => source;
+export const tokensMatch = (item: ReturnType<TokenTotals['snapshot']>['items'][number] | SupervisorTokenItem): TokenItem => item;
+export const authMatches = (result: Awaited<ReturnType<Onboarding['auth']>>): AuthResult => result;
 
 const id = FAKE_PROJECT;
 type Params<K extends ApiRoute> = Parameters<typeof apiPath<K>> extends [K, ...infer R] ? R[0] : never;
@@ -92,7 +101,7 @@ test('the contract stays browser-safe and its helpers agree with the route map',
 });
 
 test('every scenario answers, keeps valid teams and never shows failure as success', async t => {
-  const goalStates = new Set<string>(), taskStates = new Set<string>();
+  const goalStates = new Set<string>(), taskStates = new Set<string>(), agentStates = new Set<string>();
   for (const scenario of SCENARIOS) await t.test(scenario, async t => {
     const {call, goals} = await open(t, scenario);
     const {projects} = await call('GET /api/projects');
@@ -103,6 +112,8 @@ test('every scenario answers, keeps valid teams and never shows failure as succe
       assert.deepEqual(projects, []);
       assert.deepEqual((await call('GET /api/workplace/conversations')).items, []);
       assert.equal(snapshot.providers.find(p => p.id === 'antigravity')!.available, false);
+      assert.deepEqual(await call('GET /api/workplace/onboarding'), {ok: true, state: null, gate: true});
+      assert.equal((await call('GET /api/workplace/usage-limits')).codex.status, 'unavailable');
       return;
     }
     const {org} = await call('GET /api/projects/:id/org', {id});
@@ -113,6 +124,11 @@ test('every scenario answers, keeps valid teams and never shows failure as succe
       if (g.status === 'done') assert.ok(g.tasks.every(x => x.status === 'applied'), g.id);
       for (const x of g.tasks) {
         taskStates.add(x.status);
+        for (const a of x.agents) {
+          agentStates.add(a.status);
+          assert.equal(a.doing !== null, a.status === 'working', x.id);
+          assert.ok(x.status === 'running' || a.status !== 'working', x.id);
+        }
         assert.equal(x.container, usesContainer(teams.find(team => team.id === x.team)!), x.id);
         if (!x.container) assert.equal(x.approval, null);
         const changes = await call('GET /api/projects/:id/goals/:goal/tasks/:task/changes', {id, goal: g.id, task: x.id});
@@ -131,6 +147,7 @@ test('every scenario answers, keeps valid teams and never shows failure as succe
   });
   assert.deepEqual(GOAL_STATUSES.filter(s => !goalStates.has(s)), []);
   assert.deepEqual(TASK_STATUSES.filter(s => !taskStates.has(s)), []);
+  assert.deepEqual(AGENT_STATUSES.filter(s => !agentStates.has(s)), []);
 });
 
 test('refuses like the real server: host, origin, token, method, body', async t => {
@@ -214,15 +231,22 @@ test('goals start, answer, stop, resume, and take orders and model changes', asy
   assert.equal(late.delivered, false);
   await refused(400, 'INVALID', 'POST /api/projects/:id/goals/:goal/orders', {params: run, body: {role: 'role:none', text: '짧게'}});
 
+  const [api, , , guide] = (await goal('run')).tasks;
+  assert.deepEqual(api!.orders.map(o => [o.role, o.text, o.delivered, o.reason]).at(-1), ['role:web-1', '짧게', true, null]);
+  assert.equal(guide!.orders[0]!.delivered, false);
+  assert.ok(guide!.orders[0]!.reason && Date.parse(guide!.orders[0]!.at));
+
   const agent = {...run, task: 'task:api'};
   await call('POST /api/projects/:id/goals/:goal/tasks/:task/model', agent, {role: 'role:web-1', model: 'claude-haiku-5-5', handoff: 'claude'});
-  assert.deepEqual((await goal('run')).tasks[0]!.agents[1], {role: 'role:web-1', cli: 'claude', model: 'claude-haiku-5-5'});
+  const changed = (await goal('run')).tasks[0]!.agents[1]!;
+  assert.deepEqual([changed.cli, changed.model, changed.status], ['claude', 'claude-haiku-5-5', 'working']);
   await refused(400, 'INVALID', 'POST /api/projects/:id/goals/:goal/tasks/:task/model', {params: agent, body: {role: 'role:web-1', model: 'bad model'}});
 
   await refused(409, 'NOT_RESUMABLE', 'POST /api/projects/:id/goals/:goal/resume', {params: run});
   assert.equal((await call('POST /api/projects/:id/goals/:goal/stop', run, {})).status, 'stopped');
   await event({type: 'goal', goal: 'goal:g-run', status: 'stopped'});
   assert.equal((await goal('run')).tasks[0]!.status, 'stopped');
+  assert.ok((await goal('run')).tasks[0]!.agents.every(a => a.status === 'stopped' && a.doing === null));
   await call('POST /api/projects/:id/goals/:goal/resume', run, {});
   assert.equal((await goal('run')).tasks[0]!.status, 'running');
   await refused(409, 'NOT_RUNNING', 'POST /api/projects/:id/goals/:goal/stop', {params: {id, goal: 'goal:g-done'}});
@@ -325,6 +349,51 @@ test('a chat without a project runs, replies over the socket and is kept', async
   assert.ok(settings.catalog.length);
   const chosen = await call('POST /api/workplace/model-settings', undefined, {kind: 'agent', agent: 'claude', model: 'claude-haiku-5-5'});
   assert.equal(chosen.next.claude.model, 'claude-haiku-5-5');
+});
+
+test('the settings screen reads setup, logins and limits in the shapes of today', async t => {
+  const {fake, auth, raw, call} = await open(t, 'working');
+  assert.deepEqual(await call('GET /api/workplace/onboarding'),
+    {ok: true, gate: true, state: {selectedAgents: ['claude-code', 'codex', 'antigravity'], firstSetupCompleted: true}});
+  const state = {selectedAgents: ['codex' as const], firstSetupCompleted: true};
+  assert.deepEqual(await call('POST /api/workplace/onboarding', undefined, state), {ok: true, state});
+  const bad = await raw('POST /api/workplace/onboarding', {body: {selectedAgents: [], firstSetupCompleted: true}});
+  assert.deepEqual([bad.status, bad.value], [400, {ok: false, error: 'invalid'}]);
+
+  const codex = {provider: 'codex' as const};
+  assert.deepEqual(await call('POST /api/workplace/auth/logout', undefined, codex), {ok: true, provider: 'codex', status: 'loggedOut'});
+  assert.deepEqual(await call('POST /api/workplace/auth/status', undefined, codex), {ok: true, provider: 'codex', status: 'loggedOut'});
+  assert.deepEqual(await call('POST /api/workplace/auth/login', undefined, codex), {ok: true, provider: 'codex', status: 'authenticated'});
+  const agy = {provider: 'antigravity' as const};
+  assert.equal((await call('POST /api/workplace/auth/logout', undefined, agy) as {guide?: string}).guide, 'agy-logout-manual');
+  assert.equal((await call('POST /api/workplace/auth/login', undefined, agy) as {action?: string}).action, 'terminal');
+  const busy = await raw('POST /api/workplace/auth/status', {body: agy});
+  assert.deepEqual([busy.status, busy.value], [409, {ok: false, error: 'busy'}]);
+  const socket = new WebSocket(fake.url.replace('http', 'ws') + '/api/workplace/auth/terminal', ['agent-world', fake.token], {origin: fake.url});
+  t.after(() => socket.terminate());
+  const seen: string[] = [];
+  socket.on('message', data => {
+    seen.push(JSON.parse(data.toString()).type);
+    if (seen.length === 1) socket.send(JSON.stringify({type: 'input', data: '\r'}));
+  });
+  await once(socket, 'close');
+  assert.deepEqual(seen, ['output', 'exit']);
+  for (let i = 0; i < 200 && (await raw('POST /api/workplace/auth/status', {body: agy})).status === 409; i++) await delay(5);
+  assert.deepEqual(await call('POST /api/workplace/auth/status', undefined, agy), {ok: true, provider: 'antigravity', status: 'authenticated'});
+
+  const limits = await call('GET /api/workplace/usage-limits');
+  assert.equal(limits.codex.status, 'ok');
+  assert.ok(limits.claude && limits.tokens.items.length && limits.tokens.unavailable.some(x => x.source === 'app-pty-agy'));
+  await delay(5);
+  const resets = (view: typeof limits) => [view.codex, view.claude!].map(x => x.fivehour && 'resetsAt' in x.fivehour && x.fivehour.resetsAt);
+  assert.deepEqual(resets(await call('GET /api/workplace/usage-limits')), resets(limits));
+
+  const stranger = await raw('POST /api/workplace/auth/status', {body: codex, headers: {}});
+  assert.deepEqual([stranger.status, stranger.value], [403, {ok: false, error: 'token'}]);
+  const foreign = await raw('POST /api/workplace/auth/status', {body: codex, headers: {'x-agent-world-token': auth['x-agent-world-token']}});
+  assert.deepEqual([foreign.status, foreign.value], [403, {ok: false, error: 'origin'}]);
+  const wrong = await fetch(fake.url + '/api/workplace/auth/status', {headers: auth});
+  assert.deepEqual([wrong.status, await wrong.json()], [405, {ok: false, error: 'invalid'}]);
 });
 
 test('every route of the map has a handler', async t => {
