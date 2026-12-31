@@ -7,7 +7,7 @@ import {join,resolve,basename} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {once} from 'node:events';
+import {lockReady,releaseLock} from './installer-process.js';
 import {rolldown} from 'rolldown';
 import {build,Platform} from 'electron-builder';
 import {realSnapshot} from './real-app.js';
@@ -102,9 +102,9 @@ test('f23 real NSIS update, transport and corrupt downloads',{skip:process.platf
   // A real NSIS failure after the old app is closed: lock its archive against deletion/replacement.
   await execute(join(dir,'f23-0.4.1/release/f23-Setup.exe'),['/S','/D='+install],{windowsHide:true,timeout:60000});
   await launch('0.4.1');const old=await command('state');await command('quit');await gone(old.pid);
-  lock=spawn(helper,[join(install,'resources/app.asar')],{windowsHide:true,stdio:'pipe'});lock.stderr!.resume();assert.match(String((await once(lock.stdout!,'data'))[0]),/locked/);
+  lock=spawn(helper,[join(install,'resources/app.asar')],{windowsHide:true,stdio:'pipe'});lock.stderr!.resume();await lockReady(lock);
   let lockedExit:number|null=0,lockedFailure='none';try{await execute(join(dir,'f23-0.4.2/release/f23-Setup.exe'),['/S','--updated','/D='+install],{windowsHide:true,timeout:60000});}catch(error){const e=error as {code?:number;killed?:boolean};lockedExit=typeof e.code==='number'?e.code:null;lockedFailure=e.killed?'timeout':'error';}
-  const released=once(lock,'exit');lock.stdin!.end('\n');await released;lock=undefined;
+  await releaseLock(lock);lock=undefined;
   const oldExecutable=await stat(join(install,name+'.exe')).then(()=>true,()=>false),oldArchive=await stat(join(install,'resources/app.asar')).then(()=>true,()=>false);
   let startsAfterLockedFailure=false,versionAfterLockedFailure:string|null=null;
   if(oldExecutable&&oldArchive){const survivor=await launch();startsAfterLockedFailure=true;versionAfterLockedFailure=survivor.version;await command('quit');await gone(survivor.pid);}
@@ -113,7 +113,7 @@ test('f23 real NSIS update, transport and corrupt downloads',{skip:process.platf
   console.log(JSON.stringify({case:'NSIS locked app.asar',exit:lockedExit,failure:lockedFailure,oldExecutable,oldArchive,startsAfterLockedFailure,versionAfterLockedFailure,recoveryVersion:recovered.version,recovery:'release the file lock and rerun the newer Setup; project and work records are kept',manualInteractiveDialog:'unverified'}));
   await command('quit');await gone(recovered.pid);const remove=(await readdir(install)).find(f=>/^Uninstall.*\.exe$/.test(f))!;await execute(join(install,remove),['/S'],{windowsHide:true,timeout:60000});await wait(()=>readdir(install).catch(()=>[]),files=>files.length===0);assert.equal(await entries(name),0);
  }finally{
-  if(lock){lock.stdin!.end('\n');await once(lock,'exit').catch(()=>{});}
+  if(lock)await releaseLock(lock);
   // No process-name kills: only the exact process launched by this test.
   if(processHandle&&processHandle.exitCode===null){await writeFile(join(data,'command.json'),JSON.stringify({action:'quit',nonce:++nonce})).catch(()=>{});}
   const uninstaller=(await readdir(install).catch(()=>[])).find(f=>/^Uninstall.*\.exe$/.test(f));
