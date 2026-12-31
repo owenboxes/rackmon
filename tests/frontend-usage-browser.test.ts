@@ -134,8 +134,8 @@ test('icons say everything in words; the percent left is under them in the list 
   const tops = await page.locator('.usage-bar button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().y));
   assert.equal(new Set(tops).size, 1, 'side by side in the title bar');
   assert.ok((await page.locator('.usage-bar').boundingBox())!.height <= 40);
-  // No logo ships: the first letter stands in the middle, centred in the ring.
-  assert.deepEqual(await page.locator('.usage-list .usage-letter').allTextContents(), ['C', 'C', 'A']);
+  // No logo ships: the AI's letter stands in the middle, centred in the ring.
+  assert.deepEqual(await page.locator('.usage-list .usage-letter').allTextContents(), ['C', 'X', 'A']);
   assert.equal(await page.locator('image').count(), 0);
   for (const place of ['list', 'bar']) {
     // The ring's circle has its centre where the drawing has, so the letter is compared with the drawing's middle.

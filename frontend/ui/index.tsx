@@ -110,12 +110,14 @@ export function Confirm({title, body, action, run, onClose}:
     <p className="mute">{body}</p></Form></Modal>;
 }
 /** A list row with its own rare actions behind one button. */
-export function RowMenu({name, icon, current, open, actions, children}: {name: string; icon?: ReactNode; current?: boolean; open(): void;
+/** Something here waits for the user: a warn-coloured dot, and the word for screen readers. */
+export const Waiting = ({word}: {word: string}) => <span className="aw-wait"><span className="dot wait" aria-hidden="true" /><span className="hidden-text">{word}</span></span>;
+export function RowMenu({name, icon, current, waiting, open, actions, children}: {name: string; icon?: ReactNode; current?: boolean; waiting?: string; open(): void;
   actions: {label: string; run(): void}[]; children?: ReactNode}) {
   const [shown, setShown] = useState(false), words = useWords(common);
   return <div className="item" onKeyDown={event => {if (event.key === 'Escape' && shown) {event.preventDefault(); event.stopPropagation(); setShown(false);}}}>
     <div className="bar tight"><button type="button" className={'grow' + (current ? ' cur' : '')} aria-current={current ? 'page' : undefined}
-      title={name} onClick={open}>{icon}<span className="aw-label">{name}</span></button>
+      title={name} onClick={open}>{icon}<span className="aw-label">{name}</span>{waiting && <Waiting word={waiting} />}</button>
       <button type="button" className="more" aria-expanded={shown} aria-label={words.menu(name)} onClick={() => setShown(!shown)}>⋯</button></div>
     {shown && <div className="actions">{actions.map(a => <Button key={a.label} className="sm" onClick={() => {setShown(false); a.run();}}>{a.label}</Button>)}</div>}
     {children}
