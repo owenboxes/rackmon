@@ -1,22 +1,43 @@
 // The logos in the middle of the usage icons, read from the user's own PC (backend/logos.ts). None ships with the app.
-// Asked once per page. An AI without a picture that loads shows its letter.
+// Asked once per page. An AI without a picture that loads and shows something keeps its letter.
 import {useSyncExternalStore} from 'react';
-import type {ProviderId} from '../../shared/workplace.js';
 import type {Client} from '../core/client.js';
 
-/** light and dark are data: addresses, size is in the icon's 40 units. */
-export type Logo = {size: number; light: string; dark: string};
-// A file may have empty space of its own around the mark; these keep it clear of the ring and the dots.
-const SIZES: [ProviderId, number][] = [['claude-code', 15], ['codex', 19], ['antigravity', 15]];
+/** light and dark are data: addresses. x, y and size say where the square picture stands, in the icon's 40 units. */
+export type Logo = {x: number; y: number; size: number; light: string; dark: string};
+// The longer side of what is seen: the same for every AI, clear of the ring and the dots.
+const SEEN = 14.5, SIDE = 256;
 
 // Tried before it is shown: a picture that does not load never takes the letter's place.
-const loads = (address: unknown) => new Promise<boolean>(done => {
-  if (typeof address !== 'string' || !address.startsWith('data:image/svg+xml;base64,')) return done(false);
+const load = (address: unknown) => new Promise<HTMLImageElement | null>(done => {
+  if (typeof address !== 'string' || !address.startsWith('data:image/svg+xml;base64,')) return done(null);
   const image = new Image();
-  image.onload = () => done(true);
-  image.onerror = () => done(false);
+  image.onload = () => done(image);
+  image.onerror = () => done(null);
   image.src = address;
 });
+
+// A file may have any amount of empty space around its mark. The picture is drawn once into a square, as <image>
+// draws it, and placed so that the box of what is not transparent has the size above, in the middle. null when
+// there is nothing to see or it cannot be read. The empty rest may reach under the ring.
+function place(image: HTMLImageElement): Pick<Logo, 'x' | 'y' | 'size'> | null {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = SIDE;
+    const context = canvas.getContext('2d', {willReadFrequently: true})!;
+    const width = image.naturalWidth || 1, height = image.naturalHeight || 1, fit = SIDE / Math.max(width, height);
+    context.drawImage(image, (SIDE - width * fit) / 2, (SIDE - height * fit) / 2, width * fit, height * fit);
+    const {data} = context.getImageData(0, 0, SIDE, SIDE);
+    let left = SIDE, top = SIDE, right = 0, bottom = 0;
+    // Alpha of 8 or less is not seen.
+    for (let y = 0; y < SIDE; y++) for (let x = 0; x < SIDE; x++) if (data[(y * SIDE + x) * 4 + 3]! > 8) {
+      left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = y + 1;
+    }
+    if (!right) return null;
+    const size = SEEN * SIDE / Math.max(right - left, bottom - top);
+    return {size, x: 20 - (left + right) / 2 / SIDE * size, y: 20 - (top + bottom) / 2 / SIDE * size};
+  } catch {return null;}
+}
 
 async function read(api: Client): Promise<ReadonlyMap<string, Logo>> {
   const logos = new Map<string, Logo>();
@@ -24,9 +45,10 @@ async function read(api: Client): Promise<ReadonlyMap<string, Logo>> {
     const response = await fetch('/api/workplace/usage-logos', {headers: {'x-agent-world-token': await api.token()}});
     if (!response.ok) return logos;
     const found = (await response.json() as {logos: Partial<Record<string, {light?: string; dark?: string}>>}).logos;
-    await Promise.all(SIZES.map(async ([id, size]) => {
-      const {light, dark} = found[id] ?? {};
-      if (await loads(light)) logos.set(id, {size, light: light!, dark: await loads(dark) ? dark! : light!});
+    await Promise.all(Object.entries(found).map(async ([id, {light, dark} = {}]) => {
+      // The light picture is measured; the dark one stands in the same place.
+      const image = await load(light), at = image && place(image);
+      if (at) logos.set(id, {...at, light: light!, dark: await load(dark) ? dark! : light!});
     }));
   } catch { /* Letters. */ }
   return logos;
