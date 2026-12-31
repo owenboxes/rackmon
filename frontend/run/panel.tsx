@@ -94,7 +94,7 @@ function Orders({orders, status}: {orders: OrderView[]; status: GoalView['status
   return <><h3>{t.orders}</h3><ul className="rn-orders">
     {orders.map((o, i) => <li key={i}>
       <div className="prewrap">{o.text}</div>
-      <div className={'sm ' + (orderState(o, status) === 'undelivered' ? 'note' : 'mute')}>{{delivered: t.delivered, queued: t.later,
+      <div className={'sm ' + (orderState(o, status) === 'undelivered' ? 'note' : 'mute')}>{{delivered: t.delivered, queued: t.later, held: t.onResume,
         // A sentence about a next turn is not shown once there is none.
         undelivered: t.undelivered + (o.reason && !isQueued(o.reason) ? ': ' + o.reason : '')}[orderState(o, status)]}
         {' · '}<Time at={o.at} /></div>
@@ -118,7 +118,7 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
       else {
         // The server has it, so sending it again would double it. Text typed while sending stays.
         if (typed.get(`order:${goal.id}:${role}`) === value) setText('');
-        setSaid({ok: true, text: answer.delivered ? t.sent : t.kept});
+        setSaid({ok: true, text: answer.delivered ? t.sent : goal.status === 'stopped' ? t.keptStopped : t.kept});
       }
       await reload();
     });

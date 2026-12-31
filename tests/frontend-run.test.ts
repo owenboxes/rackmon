@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {AGENT_STATUSES, TASK_STATUSES, type GoalView, type TaskView} from '../shared/app-api.js';
 import {createClient} from '../frontend/core/client.js';
 import {agentKind, canChangeModel, canDecide, graph, isActive, isQueued, orderState, ordersFor, roleNames} from '../frontend/run/logic.js';
+import {words} from '../frontend/run/words.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
 async function load(t: TestContext, scenario: Scenario) {
@@ -39,8 +40,14 @@ test('an order the server keeps for later is queued while the work goes on, not 
     assert.equal(isQueued(reason), true);
     assert.equal(orderState({delivered: false, reason}, 'running'), 'queued');
     // Once the work has ended there is no next turn.
-    for (const ended of ['done', 'unchecked', 'failed', 'stopped'] as const) assert.equal(orderState({delivered: false, reason}, ended), 'undelivered');
+    for (const ended of ['done', 'unchecked', 'failed'] as const) assert.equal(orderState({delivered: false, reason}, ended), 'undelivered');
+    // A stopped or paused work hands it over when it is resumed.
+    assert.equal(orderState({delivered: false, reason}, 'stopped'), 'held');
   }
+  assert.equal(orderState({delivered: false, reason: '지금 실행 중이 아닙니다.'}, 'stopped'), 'undelivered');
+  assert.equal(orderState({delivered: true, reason: null}, 'stopped'), 'delivered');
+  assert.match(words.ko.onResume, /이어가면/);
+  assert.match(words.en.onResume, /resume/);
   assert.equal(orderState({delivered: false, reason: '지금 실행 중이 아닙니다.'}, 'running'), 'undelivered');
   assert.equal(orderState({delivered: true, reason: null}, 'done'), 'delivered');
   assert.equal(isQueued(null), false);

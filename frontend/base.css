@@ -30,7 +30,8 @@ h2{font-size:15px;margin:0 0 8px;font-weight:600}
 .side .group{display:flex;flex-direction:column;gap:2px}
 .side .row{padding:6px 10px}
 .side .failed{padding:4px 10px}
-.side .nest{padding-left:26px;color:var(--mute);text-align:left}
+/* relative: the .hidden-text inside is clipped by the row and cannot widen the page */
+.side .nest{position:relative;padding-left:26px;color:var(--mute);text-align:left}
 .side .end{margin-top:auto}
 .side .bar.tight{flex-wrap:nowrap;gap:0}
 .side .more{width:auto;flex:none;padding:6px 8px;color:var(--mute);overflow:visible}

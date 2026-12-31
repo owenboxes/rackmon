@@ -187,6 +187,25 @@ const within = (roots: string[], path: string) => roots.some(root => {
 });
 const overlap = (a: string[], b: string[]) => a.filter(path => within(b, path) || b.some(other => within([path], other)));
 
+// A planner marks a file no team owns with these words, only for a team without a container (see planPrompt).
+const OUTSIDE = '담당 밖 파일:';
+// checkPlan names a position. For a path outside the team, the user and the next attempt need the path and what to change.
+function planErrors(teams: Team[], tasks: unknown, errors: {path: string; message: string}[]) {
+  const listed = Array.isArray(tasks) ? tasks.map(record) : [], folders = new Set<string>(), rest: string[] = [];
+  for (const {path, message} of errors) {
+    const at = message === '팀의 담당 경로 안에 있어야 합니다.' ? /^tasks\.(\d+)\.owns\.(\d+)$/.exec(path) : null;
+    const task = at ? listed[Number(at[1])] : undefined, team = teams.find(t => t.id === task?.team);
+    const file = at && Array.isArray(task?.owns) ? scrub(task.owns[Number(at[2])], 120) : '';
+    if (!team || !file) {rest.push(scrub(`${path}: ${message}`)); continue;}
+    const other = teams.find(t => t !== team && within(t.owns, file));
+    folders.add(other
+      ? `'${file}' 경로는 ${team.name} 팀이 아니라 ${other.name} 팀의 담당입니다. 팀 구성하기 화면에서 담당 폴더를 확인한 뒤 작업을 다시 맡기세요.`
+      : `'${file}' 경로가 ${team.name} 팀의 담당 폴더 밖입니다. 팀 구성하기 화면에서 ${team.name} 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요.`);
+  }
+  // What the user can change comes first: only a few errors are shown.
+  return [...folders, ...rest].slice(0, 20);
+}
+
 function repository(repo: string): Project {
   const git = (args: string[], input?: string) => execFileSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false', ...args], {cwd: repo, windowsHide: true, input,
@@ -420,7 +439,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
 
   async function planPrompt(j: Job, org: Org, lost: Row[]) {
     const state = j.state, tenant = tenantOf(org, state.tenant);
-    const teams = tenant.teams.map(team => ({id: team.id, owns: team.owns,
+    const teams = tenant.teams.map(team => ({id: team.id, name: team.name, container: team.container !== false, owns: team.owns,
       ...(team.coordinator ? {coordinator: {role: team.coordinator.id, ai: team.coordinator.agent}} : {}),
       workers: team.members.filter(m => m.kind === 'worker').map(m => ({role: m.id, ai: m.agent})),
       // Token and money limits are enforced by the program; the planner only needs how many workers may join the coordinator.
@@ -430,10 +449,15 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     for (let size = 0; shown.length < names.length && (size += names[shown.length]!.length + 3) <= 6000;) shown.push(names[shown.length]!);
     const cut = names.length - shown.length;
     const notes = (await learned({tenant: state.tenant, goal: state.text})).text, rules = guidance();
+    // A file no team owns never enters owns. A host team may still change it, and the user is asked before the merge.
+    const outside = '담당 밖 파일 규칙(위아래의 다른 규칙과 어긋나면 이 규칙이 먼저입니다): 목표에 필요한 파일이 어느 팀의 담당 경로에도 없을 때만 따릅니다. 다른 팀의 담당 경로에 있는 파일은 그 팀에 맡깁니다. ' +
+      (tenant.teams.some(team => team.container === false)
+        ? `그런 파일이 필요한 과제는 container가 false인 팀에 맡기고 그 파일은 owns에 적지 않습니다. owns에는 그 팀의 담당 경로를 1개 이상 적고, 파일을 고치는 agent의 prompt에 "${OUTSIDE} 경로"를 한 줄로 따로 쓴 뒤 할 일을 적습니다. 앱이 합치기 전에 바뀐 내용을 사용자에게 보여 주고 묻습니다. 이 파일 때문에 question을 보내지 마세요.\n`
+        : '이 조직의 팀은 모두 컨테이너를 써서 담당 밖에는 쓸 수 없습니다. 계획 대신 tasks 없이 question 하나를 보내세요. question에는 그 파일의 경로와, 팀 구성하기 화면에서 어느 팀(name)의 담당 폴더에 그 경로를 더하면 되는지 적습니다.\n');
     return '당신은 개발 목표를 과제로 나누는 최상위 코디네이터입니다. 도구 없이 정해진 형식의 JSON으로만 답하세요.\n' +
       '기술적인 선택은 스스로 정합니다. 개발 방향 자체가 불분명하거나 사용자가 먼저 물어 달라고 한 결정이 아직 답이 없을 때만 계획 대신 question 하나를 보내세요. 이미 받은 답은 다시 묻지 않습니다. 사용자가 지시한 그대로 진행하라고 답했으면 질문 대신 계획을 보냅니다. 이룰 수 없어 보이는 부분도 그대로 과제로 만들면 검사가 실패로 판정합니다.\n' +
       '계획 규칙: tasks는 1~20개. id는 task:영문소문자·숫자·- 형식. team은 아래 팀 번호. owns는 저장소 맨 위부터 쓴 경로이며 그 팀 담당 경로 안이어야 합니다(팀 담당이 api이면 api/server.js, 패턴 금지).\n' +
-      '모든 과제는 파일을 실제로 바꾸는 일이며 owns를 1개 이상 적습니다. 파일을 바꾸지 않는 확인·점검만 하는 과제는 만들지 말고, 점검은 파일을 바꾸는 과제의 다른 agent에게 맡깁니다.\n' +
+      '모든 과제는 파일을 실제로 바꾸는 일이며 owns를 1개 이상 적습니다. 파일을 바꾸지 않는 확인·점검만 하는 과제는 만들지 말고, 점검은 파일을 바꾸는 과제의 다른 agent에게 맡깁니다.\n' + outside +
       'coverage에는 사용자의 목표에 있는 요구를 하나씩 빠짐없이 적고 요구마다 그 일을 하는 과제 id를 연결합니다. 이룰 수 없어 보이는 요구도 빼지 말고 과제로 만듭니다.\n' +
       '담당 경로가 겹치는 과제는 after로 순서를 정합니다. agents의 첫 번째는 팀 코디네이터이고 나머지는 그 팀의 작업자입니다. coordinator가 없는 팀은 작업자만 넣습니다. limits.workers는 코디네이터를 뺀 작업자 수의 한도입니다. 팀에 workers가 있고 그 한도가 0이 아니면 모든 과제의 agents에 코디네이터와 작업자를 함께 넣습니다.\n' +
       '한 과제의 agents는 동시에 서로 다른 작업 폴더에서 일해 서로의 변경을 볼 수 없습니다. 두 agent가 같은 파일을 고치면 결과가 모두 버려집니다. 작업자가 있는 과제에서 파일은 작업자만 고치고 팀 코디네이터에게는 파일을 고치지 않는 일(기존 코드와 시험 읽기)만 시키며, 작업자가 둘 이상이면 파일마다 고치는 agent를 한 명만 정합니다. 다른 agent의 변경은 보이지 않으므로 그것을 검토하라고 시키지 마세요.\n' +
@@ -458,7 +482,9 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     const full = work(state) + suffix;
     return 'task:' + (full.length <= 56 ? full : full.slice(0, 43) + '_' + hex(full).slice(0, 12));
   };
-  const instructions = (state: State, owns: string[], check: string[]) => `\n\n담당 파일(이 밖은 수정하지 마세요): ${owns.join(', ')}\n` +
+  // named: the prompt above names a file outside owns, which the merge will ask the user about.
+  const instructions = (state: State, owns: string[], check: string[], named = false) => '\n\n담당 파일(이 밖은 수정하지 마세요' +
+    (named ? `. 단, "${OUTSIDE}" 줄에 적힌 파일은 고칩니다. 앱이 합치기 전에 사용자에게 묻습니다` : '') + `): ${owns.join(', ')}\n` +
     (check.length ? `검사 명령: ${check.join(' ')}` : '검사 명령은 없습니다.') +
     '\ngit commit·push를 하지 말고 훅을 설치하지 마세요. 다른 에이전트의 변경은 당신의 작업 폴더에 보이지 않습니다. 파일을 고치지 말라는 지시를 받았다면 검사가 실패해도 고치지 말고 보고만 하세요.' +
     (guidance() ? `\n\n[프로젝트 지침]\n${guidance()}` : '');
@@ -470,14 +496,14 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       const team = tenantOf(org, state.tenant).teams.find(t => t.id === task.team)!;
       const owns = task.owns.map(path => path.replace(/\/$/, ''));
       const check = checks.get(task.id);
-      const context = instructions(state, owns, check ?? state.check);
+      const host = team.container === false;
       return {id: id(task.id), team: task.team, title: scrub(task.title, 200), risk: task.risk, difficulty: task.difficulty, owns, check,
         container: team.container !== false, after: task.after.map(id), status: 'pending' as const, agents: task.agents.map(agent => {
           const member = members(team).find(m => m.id === agent.role)!, cli = member.agent as 'claude' | 'codex';
           // Two versions of one file cannot be merged, so a lead with workers only reads.
           const reads = agent.role === team.coordinator?.id && task.agents.length > 1;
           return {role: agent.role, cli, ...roleModel(member, cli, settled),
-            prompt: agent.prompt + context + (reads ? '\n당신은 이 과제에서 파일을 고치지 않습니다. 파일은 작업자가 고칩니다.' : '')};
+            prompt: agent.prompt + instructions(state, owns, check ?? state.check, host && agent.prompt.includes(OUTSIDE)) + (reads ? '\n당신은 이 과제에서 파일을 고치지 않습니다. 파일은 작업자가 고칩니다.' : '')};
         })};
     });
   }
@@ -518,7 +544,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         });
       }
       const result = checkPlan(org, state.tenant, body);
-      if (!result.ok) {state.errors = result.errors.slice(0, 20).map(e => scrub(`${e.path}: ${e.message}`)); continue;}
+      if (!result.ok) {state.errors = planErrors(tenantOf(org, state.tenant).teams, body.tasks, result.errors); continue;}
       for (const task of result.plan.tasks) {
         const team = tenantOf(org, state.tenant).teams.find(t => t.id === task.team)!;
         for (const agent of task.agents) if (!members(team).some(m => m.id === agent.role && m.kind !== 'advisor'))

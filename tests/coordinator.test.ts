@@ -792,3 +792,88 @@ test('a work is answered while another one runs', async t => {
   release.open();
   assert.equal((await other).status, 'done');
 });
+
+// F18: a file outside every team's folders.
+const outsidePlan = (owns: string, prompt: string) => {
+  const task = work('web', 'web');
+  task.owns = [owns];
+  task.agents[0]!.prompt = prompt;
+  return plan(task);
+};
+const asked = 'README.md 파일이 팀의 담당 폴더 밖입니다. 팀 구성하기 화면에서 web 팀의 담당 폴더에 README.md를 더해 주세요.';
+
+test('the planner is told what to do with a file outside every team, by the kind of teams it has', async t => {
+  const containers = setup(t);
+  await containers.co.start(goal);
+  const closed = containers.top.prompts[0]!;
+  assert.match(closed, /"name":"web","container":true/);
+  assert.match(closed, /담당 밖 파일/);
+  assert.match(closed, /question 하나를 보내세요[^\n]*팀 구성하기[^\n]*담당 폴더/);
+  assert.doesNotMatch(closed, /"담당 밖 파일: 경로"/);
+  assert.doesNotMatch(containers.runs[0]!.task.agents[0]!.prompt, /앱이 합치기 전에 사용자에게 묻습니다/);
+
+  const hosts = setup(t, {org: hostOrg(), host: writingHost(() => {}), command: async () => true});
+  await hosts.co.start(goal);
+  const open = hosts.top.prompts[0]!;
+  assert.match(open, /"name":"web","container":false/);
+  assert.match(open, /owns에 적지 않습니다[^\n]*"담당 밖 파일: 경로"/);
+  assert.doesNotMatch(open, /팀 구성하기 화면/);
+
+  // With both kinds the file goes to a team that can write it, so nobody has to widen a folder.
+  const mixed = organisation();
+  (mixed.tenants[0]!.teams[2] as any).container = false;
+  const both = setup(t, {org: mixed, host: writingHost(() => {})});
+  await both.co.start(goal);
+  assert.match(both.top.prompts[0]!, /"담당 밖 파일: 경로"/);
+  assert.doesNotMatch(both.top.prompts[0]!, /팀 구성하기 화면/);
+});
+
+test('a host team changes a file outside its folders only after the user has seen the diff and approved', async t => {
+  const prompts: string[] = [];
+  const host = writingHost(task => {prompts.push(task.agents[0]!.prompt); writeFileSync(join(task.folder!, 'README.md'), 'readme\nadded\n');});
+  const env = setup(t, {org: hostOrg(), host, command: async () => true,
+    plans: [outsidePlan('src/web', '한 줄을 더하세요.\n담당 밖 파일: README.md')]});
+  const held = await env.co.start(goal);
+  assert.equal(held.status, 'needs-user', String(held.reason));
+  assert.match(held.question!, /담당 밖 파일[\s\S]*README\.md/);
+  assert.equal(env.read('README.md'), 'readme\n');
+  assert.match(prompts[0]!, /담당 파일\(이 밖은 수정하지 마세요\. 단, "담당 밖 파일:" 줄에 적힌 파일은 고칩니다\. 앱이 합치기 전에 사용자에게 묻습니다\): src\/web/);
+  assert.deepEqual(held.tasks[0]!.owns, ['src/web'], 'owns is never widened before the user has decided');
+  const task = held.tasks[0]!, shown = await env.co.changes(goal.id, task.id);
+  assert.match(shown.diff, /added/);
+  const done = await env.co.userDecision(goal.id, task.id, 'approve', shown.hash);
+  assert.equal(done.status, 'done', String(done.reason));
+  assert.equal(env.read('README.md'), 'readme\nadded\n');
+});
+
+test('with container teams only the user is asked and the work goes on once the folder is widened', async t => {
+  const env = setup(t, {plans: [{question: asked}, outsidePlan('README.md', '한 줄을 더하세요.')]});
+  const waiting = await env.co.start(goal);
+  assert.deepEqual([waiting.status, waiting.question, env.runs.length], ['needs-user', asked, 0]);
+  const org = organisation();
+  org.tenants[0]!.teams[0]!.owns.push('README.md');
+  writeFileSync(join(env.repo, 'data', 'org', 'org.json'), JSON.stringify(org));
+  const done = await env.co.answer(goal.id, '더했습니다.');
+  assert.equal(done.status, 'done', String(done.reason));
+  assert.match(env.top.prompts[1]!, /"owns":\["src\/web","README\.md"\]/);
+  assert.equal(env.read('README.md'), 'task:demo_web\n');
+});
+
+test('a plan that keeps listing a file outside the team fails in plain words that say what to change', async t => {
+  const bad = outsidePlan('README.md', '한 줄을 더하세요.');
+  const env = setup(t, {plans: [bad, bad]});
+  const view = await env.co.start(goal);
+  assert.deepEqual([view.status, env.runs.length], ['failed', 0]);
+  assert.match(view.reason!, /'README\.md' 경로가 web 팀의 담당 폴더 밖입니다\. 팀 구성하기 화면에서 web 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요\./);
+  assert.doesNotMatch(view.reason!, /tasks\.\d/);
+  assert.match(env.top.prompts[1]!, /'README\.md' 경로가 web 팀의 담당 폴더 밖/);
+});
+
+test('a file that belongs to another team is named as that team\'s, not as something to widen', async t => {
+  const bad = outsidePlan('src/api/a.ts', '고치세요.');
+  const env = setup(t, {plans: [bad, bad]});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'failed');
+  assert.match(view.reason!, /'src\/api\/a\.ts' 경로는 web 팀이 아니라 api 팀의 담당입니다/);
+  assert.doesNotMatch(view.reason!, /경로를 더한 뒤/);
+});
