@@ -15,5 +15,9 @@
     "package": "node ../node_modules/tsx/dist/cli.mjs package.ts",
     "icon": "node ../node_modules/tsx/dist/cli.mjs icon.ts"
   },
-  "devDependencies": {"electron": "45.8.3", "electron-builder": "26.18.0"}
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0",
+    "electron-updater": "6.8.11"
+  }
 }

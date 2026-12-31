@@ -18,6 +18,7 @@ import {dict} from './i18n/dict.js';
 import {ProjectPage} from './project/project-page.js';
 import {RunPage} from './run/run-page.js';
 import {Settings} from './settings/settings.js';
+import {UpdateNotice} from './settings/updates.js';
 import {TeamPage} from './team/team-page.js';
 import {Icon} from './ui/icons.js';
 import {Search} from './ui/search.js';
@@ -239,6 +240,7 @@ export function Root() {
             onClick={() => go(section(route) === 'work' ? {view: 'work'} : lastProject.current, false, phone)}>{words.work}</button>
         </div>
         {list === 'chat' ? <ChatList /> : <WorkList />}
+        <UpdateNotice open={() => navigate({view: 'settings'})} />
         <button type="button" className={'end' + (route.view === 'settings' ? ' cur' : '')} aria-current={route.view === 'settings' ? 'page' : undefined}
           onClick={() => navigate({view: 'settings'})}><Icon name="settings" /><span>{words.settings}</span></button>
       </nav>
