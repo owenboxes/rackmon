@@ -61,8 +61,8 @@ export const AGENT_STATUSES = ['idle', 'working', 'waiting', 'done', 'stopped', 
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 /** doing is one short line about what the session does now. The server redacts it and puts no command text in it. */
 export type AgentView = {role: string; cli: Agent; model: string; status: AgentStatus; doing: string | null};
-/** A direct order kept with the task it went to. at is an ISO time; reason says why it was not delivered.
- * An order to the top coordinator, or to a role with no task in the goal, is answered but not kept. */
+/** A direct order as it was kept. at is an ISO time; reason says why it was not delivered.
+ * It is kept with the task it went to, or with the goal when no task is its place. */
 export type OrderView = Order & {at: string; delivered: boolean; reason: string | null};
 export type TaskView = {
   id: string; team: string; title: string; risk: 'low' | 'mid' | 'high'; status: TaskStatus; after: string[];
@@ -74,6 +74,8 @@ export type GoalView = {
   id: string; status: GoalStatus; text: string; question: string | null; summary: string | null; reason: string | null;
   cost: {usd: number; tokens: number; partial: boolean}; tasks: TaskView[];
   queued: QueueInfo | null; hold: LandingHold | null;
+  /** Orders to the top coordinator, or to a role with no task in this goal yet. */
+  orders: OrderView[];
   /** Set while an account or usage limit holds the goal (waiting or stopped). resetsAt is epoch ms. */
   limit: {resetsAt: number | null} | null;
 };

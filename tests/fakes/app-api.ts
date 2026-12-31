@@ -94,7 +94,7 @@ function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, e
 }
 function goal(name: string, status: GoalStatus, tasks: TaskView[], extra: Partial<GoalView> = {}): GoalView {
   return {id: 'goal:g-' + name, status, text: name + ' 목표', question: null, summary: status === 'done' ? '모두 반영했습니다.' : null,
-    reason: null, cost: {usd: tasks.length * 0.1, tokens: tasks.length * 1000, partial: false}, tasks, queued: null, hold: null, limit: null, ...extra};
+    reason: null, cost: {usd: tasks.length * 0.1, tokens: tasks.length * 1000, partial: false}, tasks, queued: null, hold: null, limit: null, orders: [], ...extra};
 }
 const waits = (code: QueueInfo['code'], message: string, other: string, taskName: string, files: string[]): QueueInfo =>
   ({code, message, goal: 'goal:g-' + other, task: 'task:' + taskName, files});
@@ -165,8 +165,9 @@ const mime: Record<string, string> = {'.html': 'text/html; charset=utf-8', '.js'
 type Input = {params: Record<string, string>; body: unknown; query: URLSearchParams};
 type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => ApiResponse<K>};
 
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300}:
-  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number}) {
+/** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1}:
+  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
   const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
@@ -413,8 +414,8 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       if (!known || !text(input.text, 4000)) fail(400, 'INVALID', '보낼 대상과 내용을 확인하세요.');
       const theirs = g.tasks.filter(t => t.agents.some(a => a.role === input.role)), current = theirs.find(t => t.status === 'running');
       const delivered = top ? active.includes(g.status) : !!current, reason = delivered ? null : '지금 일하고 있지 않아 전달하지 못했습니다.';
-      // Kept with the running task, else with the role's latest one. An order to the top belongs to no task.
-      (current ?? theirs.at(-1))?.orders.push({role: input.role as string, text: input.text as string, at: new Date().toISOString(), delivered, reason});
+      // Kept with the running task, else with the role's latest one; with the goal when there is no such task (the top has none).
+      ((current ?? theirs.at(-1))?.orders ?? g.orders).push({role: input.role as string, text: input.text as string, at: new Date().toISOString(), delivered, reason});
       moved(p, g);
       return delivered ? {delivered} : {delivered, reason: reason!};
     },
@@ -518,12 +519,18 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       chat.busy = true;
       revision++;
       changed();
-      chat.timer = setTimeout(() => {
-        row.entries.push({kind: 'assistant', text: answer});
-        chat.items.push({role: 'assistant', text: answer}, {role: 'result', contextTokens: 100, contextWindow: 200000, isError: false});
-        chat.busy = false;
+      const reply = {role: 'assistant' as const, text: ''};
+      const step = (part: number) => {
+        reply.text = answer.slice(0, Math.ceil(answer.length * part / chunks));
+        if (part === 1) chat.items.push(reply);
+        if (part === chunks) {
+          row.entries.push({kind: 'assistant', text: answer});
+          chat.items.push({role: 'result', contextTokens: 100, contextWindow: 200000, isError: false});
+          chat.busy = false;
+        } else chat.timer = setTimeout(step, replyMs / chunks, part + 1);
         changed();
-      }, replyMs);
+      };
+      chat.timer = setTimeout(step, replyMs / chunks, 1);
       return {ok: true};
     },
     'POST /api/workplace/desk-chat/stop': ({body}) => {

@@ -15,11 +15,13 @@
     "noEmit": true,
     "types": [
       "node"
-    ]
+    ],
+    "jsx": "react-jsx"
   },
   "include": [
     "backend",
     "shared",
-    "tests"
+    "tests",
+    "frontend"
   ]
 }

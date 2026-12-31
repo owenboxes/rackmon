@@ -10,18 +10,25 @@
   },
   "scripts": {
     "start": "tsx backend/index.ts",
+    "build": "tsx frontend/build.ts",
+    "dev:ui": "tsx frontend/dev.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.supervisor.json",
     "test": "tsx --test tests/*.test.ts",
     "test:supervisor": "tsx --test supervisor-poc/next/test/*.test.mjs"
   },
   "dependencies": {
     "node-pty": "1.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "ws": "8.22.2"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "@types/ws": "8.18.2",
     "fast-check": "4.11.0",
+    "playwright-core": "1.66.1",
     "rolldown": "1.2.18",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
