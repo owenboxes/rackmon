@@ -4,7 +4,7 @@ import {homedir,tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {listPackage,extractFile} from '@electron/asar';
-const dir=resolve('release/win-unpacked'),installer=resolve('release/Agent-World-0.3.0-Setup.exe');
+const dir=resolve('release/win-unpacked'),installer=resolve('release/Agent-World-0.4.0-Setup.exe');
 const seven=resolve('node_modules/electron-winstaller/vendor/7z-x64.exe');
 const names=await readdir(dir,{recursive:true});let total=0,count=0;const violations:string[]=[];
 const personal=[homedir(),homedir().replaceAll('\\','/'),resolve('..'),resolve('..').replaceAll('\\','/')].flatMap(s=>[Buffer.from(s),Buffer.from(s,'utf16le')]);
