@@ -6,11 +6,13 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 
 *Rakmo is a Windows app that runs Claude Code, Codex and Antigravity as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
 
+![Work 첫 화면: 확인할 일과 최근 작업](docs/images/work-home.png)
+
 ![프로젝트 화면: 맡긴 일과 확인이 필요한 일](docs/images/project.png)
 
-| 팀 구성하기 | 작업 그래프 |
+| 팀 구성하기 | 진행 화면 |
 |---|---|
-| ![팀 구성 화면](docs/images/team-builder.png) | ![작업 그래프 화면](docs/images/work-graph.png) |
+| ![팀 구성 화면](docs/images/team-builder.png) | ![진행 화면](docs/images/work-graph.png) |
 
 화면은 시험용 예시 데이터입니다.
 
@@ -21,7 +23,7 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 | Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다 |
 | Work | 프로젝트마다 목표를 맡깁니다. 여러 작업을 동시에 실행하고, 겹치는 작업은 기다리게 합니다 |
 | 팀 구성하기 | 프리셋에서 시작해 팀, 에이전트, 모델, 컨테이너 사용 여부를 정합니다 |
-| 진행 화면 | 렉이나 그래프로 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+| 진행 화면 | 랙이나 그래프로 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
 | 남은 사용량 | AI와 계정마다 5시간·주간 한도가 얼마나 남았는지 보여 줍니다 |
 | 업데이트 | 새 버전이 나오면 알리고, 누르면 앱 안에서 받아 설치합니다 |
 

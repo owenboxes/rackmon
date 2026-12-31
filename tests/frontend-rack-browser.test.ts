@@ -60,7 +60,7 @@ test('rack and graph preserve editor fields, picked session and typed orders wit
   await page.locator('[data-layout=graph] .rn-node').first().click();
   await page.locator('.rn-panel textarea').first().fill('입력 중인 지시');
   const panel = await page.locator('.rn-panel').elementHandle();
-  await page.getByRole('button', {name: '렉', exact: true}).click();
+  await page.getByRole('button', {name: '랙', exact: true}).click();
   assert.equal(await page.locator('.rn-panel textarea').first().inputValue(), '입력 중인 지시');
   assert.ok(await panel!.evaluate(e => e.isConnected));
   await page.reload();
@@ -165,7 +165,7 @@ test('rack slots are compact and other tasks open the same panel, with graph det
   assert.equal(await page.locator('.rn-panel').getByLabel('세션', {exact: true}).inputValue(), 'role:web-1');
   await page.getByRole('button', {name: '그래프', exact: true}).click();
   assert.equal(await brief.locator('.rn-node').first().isVisible(), true);
-  await page.getByRole('button', {name: '렉', exact: true}).click();
+  await page.getByRole('button', {name: '랙', exact: true}).click();
   await page.setViewportSize({width: 390, height: 844});
   await go(build);
   await page.locator('.tm-box .tm-members').first().waitFor();
