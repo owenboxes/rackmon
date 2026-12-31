@@ -13,6 +13,7 @@ import {APP_ID,PRODUCT} from './product.js';
 import {PrivateUpdater} from './updater.js';
 import {Updates,updateReceiver} from './updates.js';
 import {cleanStop} from './update-stop.js';
+import {allowQuit} from './update-question.js';
 const local=process.env.LOCALAPPDATA;
 if(!local)throw Error('사용자 데이터 폴더를 찾을 수 없어요.');
 app.setPath('userData',join(local,'agent-world-desktop'));
@@ -54,7 +55,7 @@ async function quit(update=false):Promise<boolean>{
  if(stopping||asking)return false;asking=true;
  try{
   if(ready)await new Promise<void>(done=>{const timer=setTimeout(()=>{background.unknown();menu();statusReceived=undefined;done();},1500);statusReceived=()=>{clearTimeout(timer);statusReceived=undefined;done();};child?.stdin.write('status\n');});
-  if(!failed&&background.needsConfirmation){const result=await dialog.showMessageBox({type:'question',message:background.known?`실행 중인 작업 ${background.count}개를 모두 멈추고 종료할까요?`:'작업 수를 확인할 수 없어요. 실행 중인 작업을 모두 멈추고 종료할까요?',buttons:['계속하기','종료하기'],defaultId:0,cancelId:0,noLink:true});if(result.response!==1)return false;}
+  if(!failed&&background.needsConfirmation&&!await allowQuit(question=>dialog.showMessageBox(question),update,background.known?background.count:undefined))return false;
   if(update)await stopForUpdate();else stop();return true;
  }finally{asking=false;}
 }
@@ -83,7 +84,7 @@ else{
    updater.on('error',()=>{if(updating){stopping=false;updating=false;void showFailure();}});
    const pref=join(app.getPath('userData'),'updates.json');
    const automatic=await readFile(pref,'utf8').then(text=>JSON.parse(text).automatic!==false,()=>true).catch(()=>true);
-   updates=new Updates(app.getVersion(),{check:()=>updater!.release(),download:()=>updater!.verifiedDownload(),install:()=>quit(true)},async automatic=>{
+   updates=new Updates(app.getVersion(),{check:()=>updater!.release(),download:()=>updater!.verifiedDownload(),verify:()=>updater!.verifyDownloaded(),install:()=>quit(true)},async automatic=>{
     await mkdir(app.getPath('userData'),{recursive:true});await writeFile(pref,JSON.stringify({automatic}));
    },automatic);
    updater.on('download-progress',info=>updates?.progress(info.percent));
@@ -92,7 +93,7 @@ else{
   }
   for(const action of ['state','check','download','install'] as const)ipcMain.handle('agent-world:update-'+action,updateReceiver(
    ()=>win&&!win.isDestroyed()?win.webContents:undefined,()=>origin,async automatic=>{
-    if(!updates)return {current:app.getVersion(),automatic:false,phase:'idle',message:'설치된 앱에서 업데이트를 확인할 수 있어요.'};
+    if(!updates)return {current:app.getVersion(),automatic:false,phase:'idle',code:'installed-only'};
     return action==='state'?updates.state(automatic):updates[action]();
    },action==='state'));
   s.setPermissionRequestHandler((_web,_permission,callback)=>callback(false));s.setPermissionCheckHandler(()=>false);

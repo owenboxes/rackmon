@@ -1,0 +1,10 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const execute=promisify(execFile);
+export async function realSnapshot(){
+ // Only digests/counts leave PowerShell, never user paths or process commands.
+ const code=`$ErrorActionPreference='Stop';$roots=@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -eq 'Agent World' -or $_.DisplayName -like 'Agent World *'} | ForEach-Object {$_.InstallLocation} | Where-Object {$_});$candidates=@(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.Name -in @('Agent World.exe','Rakmo.exe')} | ForEach-Object {Split-Path -Parent $_.ExecutablePath});$roots=@(($roots+$candidates) | Where-Object {$_ -notmatch '(?i)f2[35]'} | ForEach-Object {[IO.Path]::GetFullPath($_).TrimEnd([IO.Path]::DirectorySeparatorChar)} | Select-Object -Unique | Where-Object {$a=Join-Path $_ 'resources/app.asar';(Test-Path -LiteralPath $a) -and [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($a)).Contains('agent-world-desktop')});$files=@($roots | ForEach-Object {Get-ChildItem -LiteralPath $_ -File -Recurse | ForEach-Object {($_.FullName)+':'+(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}});$pids=@(Get-CimInstance Win32_Process | Where-Object {$p=$_.ExecutablePath;$p -and @($roots | Where-Object {$p.StartsWith($_,[StringComparison]::OrdinalIgnoreCase)}).Count} | ForEach-Object {$_.ProcessId} | Sort-Object);$bytes=[Text.Encoding]::UTF8.GetBytes(($files -join '\n'));$sha=[Security.Cryptography.SHA256]::Create();@{folders=$roots.Count;files=$files.Count;digest=[Convert]::ToHexString($sha.ComputeHash($bytes));pids=$pids}|ConvertTo-Json -Compress`;
+ // Windows PowerShell lacks Convert.ToHexString.
+ const fixed=code.replace('[Convert]::ToHexString($sha.ComputeHash($bytes))',"([BitConverter]::ToString($sha.ComputeHash($bytes)))");
+ return JSON.parse((await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',fixed],{windowsHide:true})).stdout);
+}

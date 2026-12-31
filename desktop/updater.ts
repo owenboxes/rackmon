@@ -1,9 +1,8 @@
 // electron-updater 6.8.11: bundled into main, never loaded from the page or runtime backend.
 import {NsisUpdater} from 'electron-updater';
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {rm} from 'node:fs/promises';
 import {RELEASES} from './update-feed.js';
+import {verifyDownload} from './update-file.js';
+import {plainNotes} from './update-notes.js';
 export class PrivateUpdater extends NsisUpdater{
  constructor(){
   super(RELEASES);this.logger=null;this.autoDownload=false;this.autoInstallOnAppQuit=false;
@@ -22,15 +21,11 @@ export class PrivateUpdater extends NsisUpdater{
  async release(){
   const result=await this.checkForUpdates();if(!result)throw Error('update unavailable');
   const info=result.updateInfo,notes=info.releaseNotes;
-  return {version:info.version,notes:typeof notes==='string'?notes:Array.isArray(notes)?notes.map(n=>n.note).join('\n'):''};
+  return {version:info.version,notes:plainNotes(typeof notes==='string'?notes:Array.isArray(notes)?notes.map(n=>n.note).join('\n'):'')};
  }
  async verifiedDownload(){await this.downloadUpdate();await this.verifyDownloaded();}
  async verifyDownloaded(){
   const helper=this.downloadedUpdateHelper,file=helper?.file,expected=helper?.downloadedFileInfo?.sha512;
-  if(!file||!expected)throw Error('update not downloaded');
-  try{
-   const hash=createHash('sha512');for await(const bytes of createReadStream(file))hash.update(bytes);
-   if(hash.digest('base64')!==expected)throw Error('update checksum mismatch');
-  }catch(error){await helper.clear();await rm(file,{force:true});throw error;}
+  await verifyDownload(file,expected,async()=>{await helper?.clear();});
  }
 }
