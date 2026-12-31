@@ -2,7 +2,7 @@ import {dict} from '../i18n/dict.js';
 
 export const words = dict({
   title: '팀 구성하기', intro: '프리셋을 고른 뒤 팀 구성을 바로 고치세요.', presets: '프리셋', graph: '팀 그래프',
-  view: '보기', rack: '렉', graphView: '그래프', plugTeam: '팀 꽂기', taskLimits: '과제 한도', totalLimits: '전체 한도',
+  view: '보기', rack: '랙', graphView: '그래프', plugTeam: '팀 꽂기', taskLimits: '과제 한도', totalLimits: '전체 한도',
   concurrentTeams: '동시 팀', tokens: '토큰', cost: '비용', noLimit: '제한 없음',
   solo: '혼자', soloText: '에이전트 하나가 끝까지', base: '기본 팀', baseText: '코디네이터, 구현, 검토',
   web: '화면 + 서버', webText: '두 팀이 동시에 진행', write: '조사와 글쓰기', writeText: '컨테이너 없이 PC에서 실행',
