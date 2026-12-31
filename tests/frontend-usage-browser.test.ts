@@ -60,8 +60,8 @@ const EIGHT = [...DESIGN,
   ai('sample-mid', 'Middle sample', account(1, win(30, 2), win(60, 90)))];
 
 type Options = {ais?: AiUsage[]; lang?: 'ko' | 'en'; theme?: 'dark' | 'light'; signedOut?: ProviderId[];
-  places?: ('list' | 'bar')[]; sheet?: boolean; phone?: boolean; height?: number};
-async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', signedOut = [], places = ['list'], sheet, phone, height = 640}: Options = {}) {
+  places?: ('list' | 'bar')[]; sheet?: boolean; phone?: boolean; height?: number; logos?: unknown};
+async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', signedOut = [], places = ['list'], sheet, phone, height = 640, logos = {}}: Options = {}) {
   const context = await browser.newContext({viewport: phone ? {width: 390, height: 780} : {width: 900, height}, locale: 'ko-KR'});
   t.after(() => context.close());
   context.setDefaultTimeout(30_000);
@@ -69,7 +69,7 @@ async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', 
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {if (!/^(http:\/\/usage\.test\/|data:)/.test(request.url())) outside.push(request.url());});
   t.after(() => {assert.deepEqual(errors, []); assert.deepEqual(outside, [], 'nothing is loaded from elsewhere');});
-  const server = {reads: 0, fail: false, ais};
+  const server = {reads: 0, logoReads: 0, fail: false, ais};
   const providers = [{id: 'claude-code', name: 'Claude Code'}, {id: 'codex', name: 'Codex'}];
   await page.route('http://usage.test/**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -79,6 +79,11 @@ async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', 
       const view: UsageLimitsView = {codex: {fivehour: null, weekly: null, status: 'unavailable'},
         tokens: {since: iso(START), items: [], unavailable: []}, ais: server.ais};
       return server.fail ? route.fulfill({status: 500, json: {error: '요청을 처리할 수 없어요.'}}) : route.fulfill({json: view});
+    }
+    if (path === '/api/workplace/usage-logos') {
+      server.logoReads++;
+      assert.equal(route.request().headers()['x-agent-world-token'], 'fixture');
+      return logos === 'fail' ? route.fulfill({status: 500, json: {error: '요청을 처리할 수 없어요.'}}) : route.fulfill({json: {logos}});
     }
     if (path === '/app.js') return route.fulfill({contentType: 'text/javascript', body: script});
     if (path === '/app.css') return route.fulfill({contentType: 'text/css', body: style});
@@ -336,5 +341,74 @@ test('every state at 28, 30 and 34 px', {skip}, async t => {
     assert.equal(await page.locator('table .usage-glyph').count(), 84);
     assert.equal(await page.locator('table image:visible').count(), 21, 'an entry in the logo table is drawn');
     await shot(page, 'sheet-' + theme, true);
+  }
+});
+
+// Invented neutral pictures: a plain square, one grey for each theme.
+const picture = (fill: string) => 'data:image/svg+xml;base64,' +
+  Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="${fill}"/></svg>`).toString('base64');
+const LIGHT = picture('gray'), DARK = picture('silver'), BROKEN = 'data:image/svg+xml;base64,' + Buffer.from('<svg><oops').toString('base64');
+const PAIR = {light: LIGHT, dark: DARK};
+
+test('logos from the PC stand in place of the letters, in both themes, list, title bar and card', {skip}, async t => {
+  for (const theme of ['dark', 'light'] as const) {
+    const {page, server} = await open(t, {theme, places: ['list', 'bar'], logos: {'claude-code': PAIR, codex: PAIR, antigravity: PAIR}});
+    await page.locator('.usage-bar image').first().waitFor({state: 'attached'});
+    for (const place of ['list', 'bar']) {
+      assert.equal(await page.locator(`.usage-${place} .usage-letter`).count(), 0);
+      assert.deepEqual(await page.locator(`.usage-${place} image:visible`).evaluateAll(images => images.map(image =>
+        [image.getAttribute('href'), Number(image.getAttribute('width'))])), [15, 19, 15].map(size => [theme === 'dark' ? DARK : LIGHT, size]));
+      // Inside the ring and above the dots, in the icon's own units.
+      const marks = await page.locator(`.usage-${place} .usage-glyph`).evaluateAll(glyphs => glyphs.map(glyph => {
+        const image = glyph.querySelector('image')!, pip = glyph.querySelector<SVGCircleElement>('.usage-pip')!;
+        const [x, y, size] = ['x', 'y', 'width'].map(name => Number(image.getAttribute(name)));
+        return {corner: Math.hypot(20 - x!, 20 - y!), bottom: y! + size!, pips: pip.cy.baseVal.value - pip.r.baseVal.value};
+      }));
+      for (const mark of marks) assert.ok(mark.corner < 16.5 - 1.5 && mark.bottom < mark.pips, JSON.stringify(mark));
+    }
+    // The words for screen readers are those of the letters' time.
+    assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, 이 PC: 5시간 72% 남음, 주간 60% 남음, 사용 중');
+    assert.equal(await page.locator('.usage-glyph:not([aria-hidden="true"])').count(), 0);
+    await shot(page, 'logos-' + theme);
+    await icon(page, 'codex').click();
+    const card = page.getByRole('dialog');
+    await card.waitFor();
+    assert.equal(await card.locator('image:visible').count(), 4);
+    assert.equal(await card.locator('.usage-letter').count(), 0);
+    await shot(page, 'logos-card-' + theme);
+    // Asked once, however often the numbers are read.
+    await page.clock.runFor(3 * 60_000);
+    assert.equal(server.logoReads, 1);
+  }
+});
+
+test('a signed out or stopped AI keeps its mark beside the logo', {skip}, async t => {
+  const stopped = ai('codex', 'Codex', account(1, win(40, 2), win(60, 90), {blockedUntil: iso(START + HOUR)}));
+  const {page} = await open(t, {ais: [BAD[0]!, stopped, BAD[2]!], signedOut: ['claude-code'], places: ['list', 'bar'],
+    logos: {'claude-code': PAIR, codex: PAIR}});
+  await page.locator('image').first().waitFor({state: 'attached'});
+  assert.equal(await icon(page, 'claude-code').locator('.usage-slash').getAttribute('d'), 'M16.5 38.5 23.5 32.5');
+  for (const place of ['list', 'bar']) {
+    assert.equal(await icon(page, 'codex', place).locator('image:visible').count(), 1);
+    assert.equal(await icon(page, 'codex', place).locator('.usage-stop').count(), 1);
+  }
+  assert.equal(await icon(page, 'antigravity').locator('.usage-letter').textContent(), 'A', 'no file, so the letter');
+  await shot(page, 'logos-bad-dark');
+});
+
+test('a failed request, a broken picture or a foreign address leaves the letters', {skip}, async t => {
+  for (const [logos, letters] of [
+    ['fail', ['C', 'X', 'A']],
+    [{'claude-code': {light: BROKEN, dark: BROKEN}, codex: {light: 'https://elsewhere.test/x.svg', dark: LIGHT}, antigravity: PAIR}, ['C', 'X']],
+    [{'claude-code': {light: LIGHT, dark: BROKEN}}, ['X', 'A']],
+  ] as const) {
+    const {page, server} = await open(t, {logos});
+    if (logos !== 'fail') await page.locator('image').first().waitFor({state: 'attached'});
+    else await page.clock.runFor(2 * 60_000);
+    assert.deepEqual(await page.locator('.usage-list .usage-letter').allTextContents(), [...letters]);
+    assert.equal(server.logoReads, 1);
+    // A broken dark picture falls back to the light one.
+    if (letters.length === 2 && letters[0] === 'X')
+      assert.equal(await icon(page, 'claude-code').locator('image:visible').getAttribute('href'), LIGHT);
   }
 });

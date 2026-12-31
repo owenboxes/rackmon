@@ -1,16 +1,15 @@
 // Shape A of docs/design/usage-glyph.html: ring = 5-hour left, four dots = weekly left, the AI's letter (core/ai) in the
-// middle (its logo once LOGOS has one). A badge at the top right means stopped by a limit.
+// middle (its logo when the user's PC has one). A badge at the top right means stopped by a limit.
 // Decoration only: whoever shows it says the same in words.
 import {aiLetter} from '../core/ai.js';
 import {level} from './logic.js';
-import {LOGOS} from './logos.js';
+import type {Logo} from './logos.js';
 
 const R = 16.5, LENGTH = 2 * Math.PI * R, SPAN = LENGTH * 264 / 360;
 
 /** five, week: percent left, null when unknown. */
-export function Glyph({id, name, five, week, off, blocked, size}:
-  {id: string; name: string; five: number | null; week: number | null; off?: boolean; blocked?: boolean; size: number}) {
-  const logo = Object.hasOwn(LOGOS, id) ? LOGOS[id] : undefined;
+export function Glyph({id, name, logo, five, week, off, blocked, size}: {id: string; name: string; logo?: Logo | undefined;
+  five: number | null; week: number | null; off?: boolean; blocked?: boolean; size: number}) {
   const ring = {cx: 20, cy: 20, r: R, fill: 'none', strokeWidth: 3};
   const arc = {...ring, strokeLinecap: 'round' as const, transform: 'rotate(-222 20 20)'};
   return <svg className="usage-glyph" viewBox="0 0 40 40" width={size} height={size} aria-hidden="true" focusable="false">
