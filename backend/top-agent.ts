@@ -2,11 +2,24 @@ import {spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions} fro
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {validateModelId} from '../shared/model-settings.mjs';
+import {DEFAULT_MODELS, EFFORTS, resolve, validateModelId, type Effort, type ModelPolicy} from '../shared/model-settings.mjs';
 import {normalizeUsage, positive, row, type Usage} from '../shared/run-usage.mjs';
 
 type Cli = 'claude' | 'antigravity';
-export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string}, prompt: string, schema: object) => Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
+export type Models = Record<'claude' | 'codex' | 'antigravity', string>;
+/** The models goals use when a role names none and the project has no model settings. */
+export const GOAL_MODELS: Readonly<Models> = DEFAULT_MODELS;
+/** The model and effort of one role (D-039), then of the project's settings, then the default. An effort the model
+ *  does not take is dropped. A role's own choices apply only on its own AI; a fallback AI keeps its defaults. */
+export function roleModel(role: object, cli: keyof Models, policy?: ModelPolicy): {model: string; effort?: Effort} {
+  const set = role as {agent?: unknown; model?: unknown; effort?: unknown};
+  const task = set.agent === cli ? {...typeof set.model === 'string' && set.model ? {model: set.model} : {},
+    ...typeof set.effort === 'string' && set.effort ? {effort: set.effort as Effort} : {}} : {};
+  const {model, modelArg, effortArg, source} = resolve({agent: cli, task, policy});
+  // Nothing chose an effort: the CLI keeps the one it has been run with so far.
+  return {model: modelArg ?? model, ...(effortArg && source.effort !== 'app' ? {effort: effortArg as Effort} : {})};
+}
+export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string; effort?: string}, prompt: string, schema: object) => Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
 type Options = {
   spawn?: (file: string, args: string[], options: SpawnOptions) => ChildProcess;
   executable?: (cli: Cli) => Promise<string | null>;
@@ -41,15 +54,15 @@ process.once('exit', () => {for (const child of live) killTree(child);});
 const installed = async (cli: Cli) => (await (await import('./runtime.js')).discoverProviders())
   .find(p => p.id === (cli === 'claude' ? 'claude-code' : 'antigravity'))?.file ?? null;
 
-function claudeArgs(model: string, schema: object) {
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--tools', '', '--strict-mcp-config',
+function claudeArgs(model: string, schema: object, effort?: string) {
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, ...(effort ? ['--effort', effort] : []), '--tools', '', '--strict-mcp-config',
     '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--safe-mode', '--disable-slash-commands',
     '--no-session-persistence', '--permission-mode', 'dontAsk', '--json-schema', JSON.stringify(schema)];
 }
 
-function agyArgs(model: string, prompt: string, schema: object) {
+function agyArgs(model: string, prompt: string, schema: object, effort = 'medium') {
   return ['--output-format', 'json', '--settings', strict, '--no-server', '--disable-slash-commands', '--model', model,
-    ...(/-(low|medium|high|xhigh)$/.test(model) ? [] : ['--effort', 'medium']),
+    ...(/-(low|medium|high|xhigh)$/.test(model) ? [] : ['--effort', effort]),
     '--json-schema', JSON.stringify(schema), '-p', prompt + rules];
 }
 
@@ -98,10 +111,11 @@ function agyAnswer(output: string, schema: object) {
 
 export function createAsk({spawn = nodeSpawn, executable = installed, env, timeoutMs = 300000, signal}: Options = {}): Ask {
   return async (who, prompt, schema) => {
-    const {cli, model} = who;
+    const {cli, model, effort} = who;
     if (cli !== 'claude' && cli !== 'antigravity') return failure('최상위 코디네이터는 Claude나 Antigravity만 맡을 수 있습니다.');
     if (!validateModelId(cli, model).ok || model === 'cli') return failure('모델 이름을 확인하세요.');
-    const args = cli === 'claude' ? claudeArgs(model, schema) : agyArgs(model, prompt, schema);
+    if (effort !== undefined && !(EFFORTS as readonly string[]).includes(effort)) return failure('추론 강도를 확인하세요.');
+    const args = cli === 'claude' ? claudeArgs(model, schema, effort) : agyArgs(model, prompt, schema, effort);
     // The prompt is an argument for Antigravity. It is refused when too long and never cut.
     if (cli === 'antigravity' && args.reduce((total, arg) => total + escaped(arg), 0) > 30000) return failure('입력 글이 너무 깁니다.');
     const file = await executable(cli).catch(() => null);

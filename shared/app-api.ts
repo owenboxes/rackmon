@@ -1,15 +1,15 @@
 // The one contract between the app screens and the server (docs/specs/app-ui.md, sections 2-4).
 // Browser-safe: only type imports, because org.mjs and model-settings.mjs reach node modules.
 import type {Agent, PolicyChange} from './model-settings.mjs';
-import type {EffectiveLimit, Org, OrgIssue, Role, Team, TeamLimit, Tenant} from './org.mjs';
+import type {EffectiveLimit, Org, OrgIssue, Team, TeamLimit, Tenant} from './org.mjs';
 import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, ProviderId, RuntimeSnapshot} from './workplace.js';
 import type {AuthResult, OnboardingRead, OnboardingResult, OnboardingState} from './onboarding.js';
 import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic} from './conversations.js';
 
-// ---- Organisation. F3 replaces these three types with container/optional coordinator in shared/org.*.
-export type AppTeam = Omit<Team, 'coordinator'> & {container?: boolean; coordinator?: Role<'team-coordinator'>};
-export type AppTenant = Omit<Tenant, 'teams'> & {teams: AppTeam[]};
-export type AppOrg = Omit<Org, 'tenants'> & {tenants: AppTenant[]};
+// ---- Organisation
+export type AppTeam = Team;
+export type AppTenant = Tenant;
+export type AppOrg = Org;
 /** Settings saved before the switch existed are container teams. */
 export const usesContainer = (team: Pick<AppTeam, 'container'>) => team.container !== false;
 export type OrgView = {org: AppOrg | null; revision: string | null;

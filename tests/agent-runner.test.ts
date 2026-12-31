@@ -283,7 +283,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
   let fault = '', calls = 0, used = 0, tokens = 10, empty = false, history: any[] = [];
   let alert: (s: string) => void, during: () => void = () => {};
-  const seen: {call: string; owns: string[]; applied: string[]}[] = [];
+  const seen: {call: string; owns: string[]; base: string}[] = [], argv: string[][] = [];
   function step(s: string) {
     events.push(s);
     if (fault === s) throw Error('private-error');
@@ -301,15 +301,13 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     box: {async create() {step('create'); return 'box'}, async start() {step('boot')}, async stop() {step('off')},
       async remove() {step('remove')}, async status() {return 'stopped' as const}},
     tools: {async install() {step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {return Buffer.alloc(0)}},
-    files: (source: {owns: string[]}, applied: Buffer[]) => ({
-      async put() {step('put'); seen.push({call: 'put', owns: source.owns, applied: applied.map(String)})},
-      apply(_patch: Buffer, _hash: string, now: Buffer[]) {step('apply'); seen.push({call: 'apply', owns: source.owns, applied: now.map(String)})},
-      restore(patch: Buffer, saved: string) {assert.equal(digest(patch), saved)},
+    files: (source: {owns: string[]; base: string}) => ({
+      async put() {step('put'); seen.push({call: 'put', owns: source.owns, base: source.base})},
       diff(patch: Buffer) {return {files: ['a'], diff: 'diff of ' + patch}},
       async collect() {step('collect'); return Buffer.from(JSON.stringify(empty ? [task.base] : [task.base, ['a', '100644', 'YQ==']]))},
       async check(patch: Buffer) {
         step('check');
-        seen.push({call: 'check', owns: source.owns, applied: applied.map(String)});
+        seen.push({call: 'check', owns: source.owns, base: source.base});
         if (fault === 'red') throw new CheckError(false, 1, Buffer.alloc(0), Buffer.alloc(0));
         if (fault === 'busy') return {ok: false as const, reason: '메모리 부족'};
         return {ok: true as const, hash: digest(patch)};
@@ -325,6 +323,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
           step('launch');
           const n = ++calls;
           let began = false;
+          argv.push(args);
           if (args.includes('--include-partial-messages')) events.push('stream');
           assert.ok(args.includes(provider === 'claude'?'--strict-mcp-config': 'mcp_servers={}'));
           assert.ok(args.includes(provider === 'claude'?'Agent,Task': 'features.multi_agent=false'));
@@ -391,7 +390,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
   };
   const runner = new TeamRunner(dir, deps);
-  return {task, runner, dir, events, sent, sessions, seen, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
+  return {task, runner, dir, events, sent, sessions, seen, argv, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
@@ -602,12 +601,16 @@ test('a successful tool turn checks fresh changes and returns a verified patch f
   const saved = join(f.dir, 'x.json.patch'), patch = readFileSync(saved);
   writeFileSync(saved, '[]');
   await assert.rejects(f.restart().apply(f.task.id, r.hash!), /다릅니다/);
-  assert.ok(!f.events.includes('apply'));
+  assert.throws(() => f.restart().patch(f.task.id, r.hash!), /다릅니다/);
   writeFileSync(saved, patch);
+  // Landing gets exactly the approved bytes, with the commit they were made from, before and after they are applied.
+  const rows = {base: f.task.base, rows: [['a', '100644', 'YQ==']]};
+  assert.deepEqual(f.restart().patch(f.task.id, r.hash!), rows);
+  assert.throws(() => f.runner.patch(f.task.id, 'wrong'));
   await f.restart().apply(f.task.id, r.hash!);
-  assert.ok(f.events.includes('apply'));
   assert.ok(!existsSync(saved));
   assert.deepEqual(readFileSync(join(f.dir, 'x.json.applied')), patch);
+  assert.deepEqual(f.runner.patch(f.task.id, r.hash!), rows);
 });
 
 test('organization narrows limits and ownership, and rejects extra unregistered roles', async t => {
@@ -711,25 +714,20 @@ test('a successful model fallback is visible in status and the CLI', async t => 
   assert.match(readFileSync('scripts/team.mjs','utf8'),/a\.notice/);
 });
 
-test('remove only after successful apply and report cleanup failure without reapplying', async t => {
-  for (const mode of ['','remove','apply']) {
+test('the sandbox is removed only after apply, and a failed removal is reported without reapplying', async t => {
+  for (const mode of ['','remove']) {
     const f = fixture(t);
     const result = await f.runner.run(f.task);
     f.fault(mode);
     assert.ok(!f.events.includes('remove'));
-    if (mode === 'apply') {
-      await assert.rejects(async()=>f.runner.apply(f.task.id,result.hash!));
-      assert.ok(!f.events.includes('remove'));
-      continue;
-    }
     await f.runner.apply(f.task.id,result.hash!);
     const state = f.restart().status(f.task.id);
-    assert.ok(f.events.indexOf('remove')>f.events.indexOf('apply'));
+    assert.ok(f.events.includes('remove'));
     assert.equal(state.status,'pass');
     assert.equal(state.applied,true);
     assert.equal(state.name, mode === 'remove' ? 'box' : undefined);
-    if (mode === 'remove') assert.match(state.reason ?? '',/적용.*삭제/);
-    await assert.rejects(async()=>f.runner.apply(f.task.id,result.hash!));
+    if (mode === 'remove') assert.match(state.reason ?? '',/합쳤지만.*삭제/);
+    await assert.rejects(f.runner.apply(f.task.id,result.hash!));
     await assert.rejects(f.runner.run(f.task,true));
   }
 });
@@ -760,38 +758,17 @@ test('apply cannot remove a sandbox while a separate runner resumes the same tas
   const next = f.restart().run(f.task, true);
   await assert.rejects(f.runner.apply(f.task.id, state.hash!));
   await next;
-  assert.ok(!f.events.includes('apply'));
+  assert.equal(f.runner.status(f.task.id).applied, undefined);
   assert.ok(!f.events.includes('remove'));
 });
 
-test('later tasks start from applied patches only, and their ids are part of the task identity', async t => {
-  const f = fixture(t);
-  const first = await f.runner.run(f.task);
-  const next: Task = {...f.task, id: 'task:y', applied: ['task:x']};
-  await assert.rejects(f.runner.run(next), /선행 과제/);
-  assert.equal(f.events.filter(e => e === 'reserve').length, 1);
-  await f.runner.apply(f.task.id, first.hash!);
-  const patch = readFileSync(join(f.dir, 'x.json.applied'), 'utf8');
-  const second = await f.restart().run(next);
-  assert.equal(second.status, 'pass');
-  assert.deepEqual(f.seen.filter(s => s.call === 'check').at(-1)!.applied, [patch]);
-  await assert.rejects(f.restart().run({...next, applied: []}, true), /같은 과제/);
-  // Applying compares against everything applied so far, and refuses ids that never were.
-  await assert.rejects(f.runner.apply(next.id, second.hash!, ['task:z']), /선행 과제/);
-  await f.runner.apply(next.id, second.hash!, ['task:x']);
-  assert.deepEqual(f.seen.at(-1), {call: 'apply', owns: ['a'], applied: [patch]});
-  writeFileSync(join(f.dir, 'x.json.applied'), '[]');
-  await assert.rejects(f.runner.run({...f.task, id: 'task:z', applied: ['task:x']}), /선행 과제/);
-  await assert.rejects(f.runner.run({...f.task, id: 'task:w', applied: ['task:w']}), /선행 과제/);
-});
-
-test('the combined result is checked on base plus applied patches without a model call', async t => {
+test('the merged result is checked on its own commit without a model call', async t => {
   const f = fixture(t);
   await f.runner.apply(f.task.id, (await f.runner.run(f.task)).hash!);
-  const turns = f.sessions.length, ask = () => f.restart().checkApplied({tenant: f.task.tenant, base: f.task.base, check: f.task.check}, ['task:x']);
+  const turns = f.sessions.length, merged = 'b'.repeat(40),
+    ask = () => f.restart().checkApplied({tenant: f.task.tenant, base: merged, check: f.task.check});
   assert.deepEqual(await ask(), {status: 'pass'});
-  assert.deepEqual(f.seen.at(-1)!.owns, []);
-  assert.equal(f.seen.at(-1)!.applied.length, 1);
+  assert.deepEqual(f.seen.at(-1), {call: 'check', owns: [], base: merged});
   f.fault('busy');
   assert.deepEqual(await ask(), {status: 'waiting', reason: '메모리 부족'});
   f.fault('red');
@@ -812,6 +789,33 @@ test('the approver gets the files and diff of exactly the checked bytes', async 
   writeFileSync(saved, patch);
   await f.runner.apply(f.task.id, state.hash!);
   assert.equal(f.runner.changes(f.task.id).hash, state.hash);
+});
+
+test('without a check command nothing is checked, and the result is not recorded as a pass', async t => {
+  const f = fixture(t);
+  await assert.rejects(f.runner.run({...f.task, check: []}), /검사 방법/);
+  const state = await f.runner.run({...f.task, check: [], goal: 'goal:demo'});
+  assert.equal(state.status, 'pass');
+  assert.equal(state.hash, createHash('sha256').update(readFileSync(join(f.dir, 'x.json.patch'))).digest('hex'));
+  assert.ok(!f.events.includes('check'));
+  const records = readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual([...new Set(records.map(r => r.result))], ['unknown']);
+});
+
+test('an order reaches a working agent only, and the configured effort goes to its CLI', async t => {
+  const f = fixture(t);
+  const task = {...f.task, agents: [{...f.task.agents[0]!, effort: 'high' as const}]};
+  assert.equal(await f.runner.order(task.id, 'role:x', '먼저'), false);
+  f.fault('hang-after');
+  const running = f.runner.run(task);
+  let sent = false;
+  for (let i = 0; i < 500 && !(sent = await f.runner.order(task.id, 'role:x', '버튼을 파랗게')); i++) await new Promise(done => setTimeout(done, 10));
+  assert.ok(sent);
+  f.complete('main');
+  assert.equal((await running).status, 'pass');
+  assert.ok(f.sent.some(m => m.message?.content === '버튼을 파랗게'));
+  assert.equal(await f.runner.order(task.id, 'role:x', '나중'), false);
+  assert.equal(f.argv[0]![f.argv[0]!.indexOf('--effort') + 1], 'high');
 });
 
 test('account records are not listed as tasks, and an unknown reset expires after five hours', async t => {

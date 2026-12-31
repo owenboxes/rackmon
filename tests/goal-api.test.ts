@@ -1,19 +1,20 @@
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createWorldServer} from '../backend/server.js';
 import {createTeamApi} from '../backend/team-api.js';
 import {createGoalApi} from '../backend/goal-api.js';
-import {narrowedCheck} from '../backend/coordinator.js';
+import {narrowedCheck, type HostRunner, type RunState} from '../backend/coordinator.js';
+import {appendRun, emptyUsage} from '../shared/run-usage.mjs';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import {saveOrg} from '../backend/org-store.js';
 import {WorldStore} from '../backend/store.js';
 import type {TeamRunner} from '../backend/agent-runner.js';
 import type {Ask} from '../backend/top-agent.js';
+import {tempRepo} from './fakes/goal-repo.js';
 
-const base = 'a'.repeat(40);
 const team = (name: string, agent: string) => ({id: 'team:' + name, name, owns: ['src/' + name],
   coordinator: {id: `role:${name}-lead`, kind: 'team-coordinator', agent},
   members: [{id: `role:${name}-dev`, kind: 'worker', agent}]});
@@ -26,13 +27,17 @@ const work = (name: string, check?: string[]) => ({id: 'task:' + name, team: 'te
 type Options = {
   tasks?: unknown[]; verdict?: (prompt: string) => {decision: string; reason: string};
   script?: (id: string, resume: boolean) => Record<string, unknown> | Promise<Record<string, unknown>>;
-  audit?: unknown; files?: (id: string) => string[];
+  audit?: unknown; files?: (id: string) => string[]; host?: HostRunner; command?: () => Promise<boolean>;
 };
 // Refuses what TeamRunner refuses: wrong resume flags, repeated or unchecked applies, an unknown pause.
 function fakes(options: Options) {
   const states = new Map<string, any>(), runs: {task: any; resume: boolean}[] = [], applied: string[] = [], decisions: string[] = [];
   const asked: {role: string; cli: string; model: string; prompt: string; properties: string[]}[] = [];
+  const patches = new Map<string, {base: string; rows: [string, string, string][]}>(), orders: string[] = [];
   const runner = {
+    patch(id: string) {return structuredClone(patches.get(id)!);},
+    async order(id: string, role: string, text: string) {orders.push(`${role} ${text}`); return true;},
+    model(id: string, role: string, model: string) {orders.push(`model ${role} ${model}`);},
     status(id: string) {
       if (!states.has(id)) throw Object.assign(Error('missing'), {code: 'ENOENT'});
       return structuredClone(states.get(id));
@@ -45,6 +50,7 @@ function fakes(options: Options) {
       const state = {status: 'pass', hash: 'f'.repeat(63) + runs.length, usage: {tokens: 100, usd: 0.1, knownUsd: 0.1, partial: false},
         ...previous?.audits ? {audits: previous.audits} : {}, ...await options.script?.(task.id, resume)};
       states.set(task.id, state);
+      patches.set(task.id, {base: task.base, rows: [[task.owns[0], '100644', Buffer.from(task.id + '\n').toString('base64')]]});
       return structuredClone(state);
     },
     stop() {},
@@ -55,6 +61,7 @@ function fakes(options: Options) {
     },
     async checkApplied() {return {status: 'pass' as const};},
     changes(id: string) {
+      if (states.get(id)?.status !== 'pass') throw Error('검사를 통과한 변경분이 없습니다.');
       const files = options.files?.(id) ?? [`src/${id.split('_').at(-1)}/index.mjs`];
       return {hash: states.get(id).hash, files, diff: files.map(file => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+b\n`).join('')};
     },
@@ -76,16 +83,19 @@ function fakes(options: Options) {
     if (properties.includes('summary')) return {ok: true, value: {summary: '요약입니다.'}, usage};
     return {ok: true, value: {skip: '새 교훈이 없습니다.'}, usage};
   };
-  return {runner, ask, states, runs, applied, decisions, asked};
+  return {runner, ask, states, runs, applied, decisions, asked, orders};
 }
 
 async function fixture(t: TestContext, options: Options = {}) {
-  const repo = await mkdtemp(join(tmpdir(), 'goal-api-')), fake = fakes(options);
+  const git = tempRepo(t, {'src/price/index.mjs': 'export const price = 1;\n', 'src/report/index.mjs': 'export const report = 1;\n',
+    'test/price.test.mjs': '\n'}), {repo} = git, fake = fakes(options);
   await saveOrg(join(repo, 'data', 'org', 'org.json'), organisation(), null);
   await writeFile(join(repo, 'data', 'model-settings.json'), JSON.stringify({version: 1, agents: {claude: {model: 'claude-haiku-5-5'}, codex: {model: 'gpt-6-luna'}}}));
   const open = async () => {
-    const teams = createTeamApi({repo, runner: fake.runner, goals: deps => createGoalApi({...deps, ask: fake.ask, head: () => base,
-      project: {ready() {}, files: () => ['src/price/index.mjs', 'test/price.test.mjs']}})});
+    const teams = createTeamApi({repo, runner: fake.runner, host: options.host,
+      goals: deps => createGoalApi({...deps, ask: fake.ask, landing: git.landing, ...(options.command ? {command: options.command} : {})})});
+    const events: string[] = [];
+    teams.subscribeGoals((id, status) => events.push(`${id} ${status}`));
     const server = createWorldServer({store: new WorldStore(), teams});
     await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
     const url = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
@@ -98,13 +108,14 @@ async function fixture(t: TestContext, options: Options = {}) {
       return {status: response.status, body: JSON.parse(text)};
     };
     const close = async () => {await teams.close(); server.closeAllConnections(); await new Promise<void>(r => server.close(() => r()));};
-    return {call, close};
+    return {call, close, events, teams};
   };
   let app = await open();
-  t.after(async () => {await app.close(); await rm(repo, {recursive: true, force: true, maxRetries: 3});});
+  // Registered after the repository's own cleanup, so it runs first.
+  t.after(() => app.close());
   const call = (...args: Parameters<typeof app.call>) => app.call(...args);
   const settled = async (id: string, want: string) => {
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 1500; i++) {
       const {body} = await call('GET', `/api/goals/${id}`);
       if (body.status === want) return body;
       await delay(10);
@@ -116,7 +127,7 @@ async function fixture(t: TestContext, options: Options = {}) {
     assert.equal(created.status, 202, JSON.stringify(created.body));
     return created.body.id as string;
   };
-  return {repo, fake, call, settled, start, restart: async () => {await app.close(); app = await open();}};
+  return {...git, fake, call, settled, start, app: () => app, restart: async () => {await app.close(); app = await open();}};
 }
 
 test('a per-task check can only narrow the goal check to files', () => {
@@ -137,9 +148,11 @@ test('goal routes need the token, the app origin, JSON and known fields', async 
     if (method !== 'GET') assert.equal((await f.call(method, path, body, {Origin: 'http://evil.test'})).status, 403, path);
   }
   assert.equal((await f.call('POST', '/api/goals', body, {'Content-Type': 'text/plain'})).status, 415);
-  assert.equal((await f.call('POST', '/api/goals', {...body, base})).status, 400);
+  assert.equal((await f.call('POST', '/api/goals', {...body, base: f.base})).status, 400);
+  assert.equal((await f.call('POST', '/api/goals', {...body, check: []})).status, 400);
   assert.equal((await f.call('POST', '/api/goals', {...body, check: 'npm test'})).status, 400);
-  assert.equal((await f.call('GET', '/api/goals/goal:none')).status, 404);
+  const missing = await f.call('GET', '/api/goals/goal:none');
+  assert.deepEqual([missing.status, missing.body.code], [404, 'NOT_FOUND']);
   assert.equal((await f.call('DELETE', '/api/goals')).status, 405);
   assert.equal(f.fake.asked.length, 0, 'nothing was paid for');
 });
@@ -164,8 +177,12 @@ test('a goal runs to applied results with the configured models, approvals and c
   assert.equal(goal.summary, '요약입니다.');
   assert.equal(goal.question, null);
   const task = goal.tasks[0];
-  assert.deepEqual(Object.keys(task).sort(), ['after', 'agents', 'approval', 'audits', 'endedAt', 'hash', 'id', 'reason', 'risk',
-    'sessionContinued', 'startedAt', 'status', 'team', 'title']);
+  assert.deepEqual(Object.keys(task).sort(), ['after', 'agents', 'approval', 'audits', 'container', 'endedAt', 'hash', 'id', 'orders',
+    'queued', 'reason', 'risk', 'sessionContinued', 'startedAt', 'status', 'team', 'title']);
+  assert.deepEqual(task.agents.map((a: any) => [a.status, a.doing]), [['done', null], ['done', null]]);
+  assert.equal(f.read('src/price/index.mjs'), task.id + '\n');
+  for (let i = 0; i < 500 && !f.app().events.includes(`${id} done`); i++) await delay(10);
+  assert.ok(f.app().events.includes(`${id} done`), 'the change is announced');
   assert.equal(task.status, 'applied');
   assert.deepEqual(task.approval, {status: 'approved', level: 'top', by: 'role:top', reason: '좋습니다.'});
   assert.deepEqual(task.agents.map((a: any) => a.model), ['claude-haiku-5-5', 'claude-haiku-5-5']);
@@ -175,8 +192,10 @@ test('a goal runs to applied results with the configured models, approvals and c
   assert.equal(goal.cost.tokens, 4 * 15 + 200);
   assert.equal(goal.cost.usd, 0.24);
   assert.equal(goal.cost.partial, false);
-  assert.deepEqual(f.fake.runs.map(r => r.task.check.join(' ')), ['node --test test/price.test.mjs', 'node --test']);
-  assert.match(f.fake.asked.find(a => a.properties.includes('decision'))!.prompt, /node --test test\/price\.test\.mjs/);
+  // The two teams run at once, so nothing here depends on which one came first.
+  assert.deepEqual(Object.fromEntries(f.fake.runs.map(r => [r.task.team, r.task.check.join(' ')])),
+    {'team:price': 'node --test test/price.test.mjs', 'team:report': 'node --test'});
+  assert.ok(f.fake.asked.some(a => a.properties.includes('decision') && /node --test test\/price\.test\.mjs/.test(a.prompt)));
   assert.match(f.fake.runs[0].task.agents[0].prompt, /git commit/);
   assert.equal((await f.call('GET', '/api/goals')).body.goals.length, 1);
   assert.equal((await f.call('POST', `/api/goals/${id}/resume`, {})).status, 409);
@@ -191,7 +210,9 @@ test('a result sent to the user waits for a decision bound to the shown hash', a
   assert.deepEqual([task.status, task.approval.status, waiting.question, f.fake.applied.length], ['needs-user', 'needs-user', null, 0]);
   assert.equal((await f.call('POST', `/api/goals/${id}/answer`, {text: '승인'})).status, 409);
   const decide = (decision: string, hash: string) => f.call('POST', `/api/goals/${id}/tasks/${task.id}/decision`, {decision, hash});
-  assert.equal((await decide('approve', 'e'.repeat(64))).status, 409);
+  const stale = await decide('approve', 'e'.repeat(64));
+  assert.deepEqual([stale.status, stale.body.code], [409, 'HASH_MISMATCH']);
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
   assert.equal((await decide('yes', task.hash)).status, 400);
   assert.equal(f.fake.applied.length, 0);
   assert.equal((await decide('approve', task.hash)).status, 202);
@@ -215,15 +236,17 @@ test('a limit stop leaves the other team running, resumes on request and survive
     return limited ? {status: 'stopped', reason: '한도에 도달했습니다. 한도를 올릴까요?', hash: undefined} : {sessionContinued: true};
   }});
   const id = await f.start();
-  for (let i = 0; i < 300 && (await f.call('GET', `/api/goals/${id}`)).body.tasks[0]?.status !== 'stopped'; i++) await delay(10);
-  const half = (await f.call('GET', `/api/goals/${id}`)).body;
+  const seen = async () => (await f.call('GET', `/api/goals/${id}`)).body;
+  for (let i = 0; i < 1500 && (await seen()).tasks.map((x: any) => x.status).join() !== 'stopped,running'; i++) await delay(10);
+  const half = await seen();
   assert.deepEqual([half.status, half.tasks.map((x: any) => x.status)], ['running', ['stopped', 'running']]);
   limited = false;
   assert.equal((await f.call('POST', `/api/goals/${id}/resume`, {})).status, 202);
   release();
   const done = await f.settled(id, 'done');
   assert.equal(done.tasks[0].sessionContinued, true);
-  assert.deepEqual(f.fake.runs.map(r => [r.task.team, r.resume]), [['team:price', false], ['team:report', false], ['team:price', true]]);
+  assert.deepEqual(f.fake.runs.map(r => [r.task.team, r.resume].join(' ')).sort(),
+    ['team:price false', 'team:price true', 'team:report false']);
   await f.restart();
   assert.equal((await f.call('GET', `/api/goals/${id}`)).body.status, 'done');
 });
@@ -251,7 +274,7 @@ test('N1 D-040 routes worker decisions to their lead, Codex sandbox answers, and
   const api = createGoalApi({repo: f.repo, runner: () => f.fake.runner, ask: f.fake.ask});
   const facts = {severity: 'pause' as const, kind: 'waste' as const, rule: 'repeat', reason: '반복', at: 't',
     metrics: {repeatCount: 8, noProgressMinutes: 6, tokens: 1234}};
-  const task = {id: 'task:probe', team: 'team:price', tenant: 'tenant:main', base, owns: ['src/price'], check: ['node','--test'], agents: []};
+  const task = {id: 'task:probe', team: 'team:price', tenant: 'tenant:main', base: f.base, owns: ['src/price'], check: ['node','--test'], agents: []};
   const signal = new AbortController().signal;
   assert.equal((await api.judge({task, role: 'role:price-dev', facts, signal})).by, 'role:price-lead');
   assert.ok(f.fake.asked.at(-1)!.prompt.includes('"repeatCount":8,"noProgressMinutes":6,"tokens":1234'));
@@ -329,4 +352,127 @@ test('a stop decided after an audit pause and a rejection by the user are record
   await f.call('POST', `/api/goals/${id}/tasks/${waiting.tasks[0].id}/decision`, {decision: 'reject', hash: waiting.tasks[0].hash});
   await f.settled(id, 'needs-user');
   assert.deepEqual((await verdicts(f.repo)).map(row => [row.result, row.agent, row.usd]), [['fail', null, null]], 'no call, no invented cost');
+});
+
+test('without a check command the result is unchecked, never applied, and counts as not verified', async t => {
+  const f = await fixture(t, {tasks: [work('price')]});
+  const created = await f.call('POST', '/api/goals', {tenant: 'tenant:main', text: '기능을 만들어 주세요'});
+  assert.equal(created.status, 202, JSON.stringify(created.body));
+  const goal = await f.settled(created.body.id, 'unchecked');
+  assert.deepEqual([goal.tasks[0].status, f.fake.runs[0].task.check], ['unchecked', []]);
+  assert.match(f.fake.asked.find(a => a.properties.includes('decision'))!.prompt, /검사 없음/);
+  assert.equal((await f.call('GET', '/api/roi')).body.success.rate ?? 0, 0);
+});
+
+test('orders, model changes and the diff of a running work go through the API', async t => {
+  let release = () => {};
+  const hold = new Promise<void>(resolve => {release = resolve;});
+  const f = await fixture(t, {tasks: [work('price')], script: async () => {await hold; return {};}});
+  const id = await f.start();
+  for (let i = 0; i < 1500 && !f.fake.runs.length; i++) await delay(10);
+  const task = f.fake.runs[0].task.id, path = `/api/goals/${id}`;
+  assert.deepEqual((await f.call('GET', `${path}/tasks/${task}/changes`)).body, {hash: null, files: [], diff: '', truncated: false});
+  const sent = await f.call('POST', `${path}/orders`, {role: 'role:price-dev', text: '색을 바꿔 주세요'});
+  assert.deepEqual([sent.status, sent.body], [200, {delivered: true}]);
+  assert.equal((await f.call('POST', `${path}/orders`, {role: 'role:nobody', text: '무엇'})).status, 400);
+  assert.equal((await f.call('POST', `${path}/tasks/${task}/model`, {role: 'role:price-dev', model: 'claude-fable-5-2'})).status, 202);
+  assert.ok(f.fake.orders.includes('model role:price-dev claude-fable-5-2'));
+  assert.equal((await f.call('GET', path)).body.tasks[0].orders[0].delivered, true);
+  release();
+  await f.settled(id, 'done');
+  const shown = (await f.call('GET', `${path}/tasks/${task}/changes`)).body;
+  assert.deepEqual([shown.files, shown.truncated], [['src/price/index.mjs'], false]);
+  assert.match(shown.diff, /^diff --git/);
+  const late = await f.call('POST', `${path}/orders`, {role: 'role:price-dev', text: '더'});
+  assert.deepEqual([late.status, late.body.code], [409, 'NOT_RUNNING']);
+});
+
+test('the land action keeps the result while a changed file is unsaved', async t => {
+  let edit = () => {};
+  const f = await fixture(t, {tasks: [work('price')], script: () => {edit(); return {};}});
+  edit = () => f.write('src/price/index.mjs', 'typed by the user\n');
+  const id = await f.start();
+  const held = await f.settled(id, 'needs-user');
+  assert.deepEqual(held.hold, {code: 'unsaved-files', files: ['src/price/index.mjs']});
+  assert.equal(held.tasks[0].status, 'checked', 'merged into the work but not applied');
+  assert.equal(await f.app().teams.busy(), true);
+  await assert.rejects(f.app().teams.land(id), (error: any) => error.code === 'UNSAVED_FILES' && error.status === 409);
+  f.git('checkout', '--', 'src/price/index.mjs');
+  await f.app().teams.land(id);
+  await f.settled(id, 'done');
+  assert.equal(await f.app().teams.busy(), false);
+  await assert.rejects(f.app().teams.land(id), (error: any) => error.code === 'NOT_HELD');
+});
+
+// A host runner as F6 behaves: members have a process number only while their CLI runs, and every session that
+// ends is recorded as a pass.
+function hostFake(end: () => Promise<Partial<RunState>>) {
+  const states = new Map<string, RunState>(), runs: {id: string; resume: boolean}[] = [];
+  let data = '';
+  const host: HostRunner = {
+    status(id) {
+      const state = states.get(id);
+      if (!state) throw Object.assign(Error('missing'), {code: 'ENOENT'});
+      return structuredClone(state);
+    },
+    async run(task, resume = false) {
+      runs.push({id: task.id, resume});
+      mkdirSync(join(task.folder!, 'src', 'price'), {recursive: true});
+      writeFileSync(join(task.folder!, 'src', 'price', 'index.mjs'), `by ${task.id}\n`);
+      states.set(task.id, {status: 'running', agents: [{role: 'role:price-dev', cli: 'claude', model: 'claude-haiku-5-5', pid: 4321} as never]});
+      const state: RunState = {status: 'pass', usage: {tokens: 5, usd: 0.01}, ...await end()};
+      states.set(task.id, state);
+      await appendRun(join(data, 'teams', 'runs.jsonl'), {...emptyUsage(), id: 'run:host_' + runs.length, task: task.id, tenant: 'tenant:main',
+        team: 'team:price', performedBy: 'role:price-dev', agent: 'claude', model: 'claude-haiku-5-5', effort: null, step: 'implementation',
+        startedAt: new Date().toISOString(), seconds: 1, toolCalls: null, result: 'pass', firstPass: null, rework: 0, tag: null,
+        quality: 'partial', lessons: null, usd: null, usdSource: 'unknown'});
+      return state;
+    },
+    stop() {},
+  };
+  return {host, runs, record: (repo: string) => {data = join(repo, 'data');}};
+}
+const onHost = async (f: Awaited<ReturnType<typeof fixture>>) => {
+  const current = (await f.call('GET', '/api/org')).body;
+  current.org.tenants[0].teams[0].container = false;
+  assert.equal((await f.call('PUT', '/api/org', {org: current.org, revision: current.revision})).status, 200);
+};
+
+test('a host agent shows as working, and its usage limit stops the goal instead of starting it again', async t => {
+  let release = (_: Partial<RunState>) => {}, limited = true;
+  const fake = hostFake(() => limited ? new Promise(resolve => {release = resolve;}) : Promise.resolve({}));
+  const f = await fixture(t, {tasks: [work('price')], host: fake.host, command: async () => true});
+  fake.record(f.repo);
+  await onHost(f);
+  const id = await f.start();
+  const dev = async () => (await f.call('GET', `/api/goals/${id}`)).body.tasks[0]?.agents.find((a: any) => a.role === 'role:price-dev');
+  for (let i = 0; i < 1500 && (await dev())?.status !== 'working'; i++) await delay(10);
+  assert.equal((await dev()).status, 'working');
+  assert.ok(!JSON.stringify((await f.call('GET', `/api/goals/${id}`)).body).includes('4321'), 'the process number stays inside');
+  release({status: 'waiting', reason: 'AI 사용 한도에 도달했습니다. 나중에 재개하세요.'});
+  const stopped = await f.settled(id, 'stopped');
+  assert.deepEqual(stopped.limit, {resetsAt: null});
+  assert.equal(fake.runs.length, 1);
+  // A model changed now starts a new session under a new number, and the old one is not counted twice.
+  const task = stopped.tasks[0].id;
+  assert.equal((await f.call('POST', `/api/goals/${id}/tasks/${task}/model`, {role: 'role:price-dev', model: 'claude-fable-5-2'})).status, 202);
+  limited = false;
+  assert.equal((await f.call('POST', `/api/goals/${id}/resume`, {})).status, 202);
+  const done = await f.settled(id, 'done');
+  assert.deepEqual([fake.runs.length, fake.runs[1]!.resume, fake.runs[1]!.id !== task], [2, false, true]);
+  // One plan and one summary, and the two sessions.
+  assert.equal(done.cost.tokens, 2 * 15 + 10);
+});
+
+test('host sessions count as successes only after the check passed', async t => {
+  for (const [check, passes, rate] of [[['node', '--test'], true, 1], [['node', '--test'], false, 0], [undefined, true, null]] as const) {
+    const fake = hostFake(async () => ({}));
+    const f = await fixture(t, {tasks: [work('price')], host: fake.host, command: async () => passes});
+    fake.record(f.repo);
+    await onHost(f);
+    const created = await f.call('POST', '/api/goals', {tenant: 'tenant:main', text: '기능을 만들어 주세요', ...(check ? {check} : {})});
+    await f.settled(created.body.id, !check ? 'unchecked' : passes ? 'done' : 'failed');
+    const roi = (await f.call('GET', '/api/roi')).body;
+    assert.equal(roi.success.rate, rate, JSON.stringify([check, passes, roi.success]));
+  }
 });

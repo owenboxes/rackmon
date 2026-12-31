@@ -1,5 +1,6 @@
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {createHash} from 'node:crypto';
+import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {createTeamApi,type TeamApi} from './team-api.js';
 import type {RuntimeManager} from './runtime.js';
@@ -13,18 +14,25 @@ export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:
  const teams=new Map<string,{repo:string;api:TeamApi}>();let closed=false;let announce=(event:AppEvent)=>{};
  const mutations=new Set<string>();
  const emit=(event:AppEvent)=>announce(event);
- const data=(id:string)=>projectData(appData,id);
+ // The start folder of the old scripts keeps the settings it already has in its own data folder.
+ const own=new Map<string,string>();
+ const data=(id:string)=>own.get(id)??projectData(appData,id);
  const register=(project:StoredProject)=>shareAdmission(data(project.id),appData,join(project.rootCwd,'data'));
  for(const project of runtime.projectList())register(project);
  async function info(project:StoredProject){return {...project,git:await gitState(project.rootCwd),suggestedCheck:await suggestCheck(project.rootCwd),team:teamSummary((await readOrg(join(data(project.id),'org','org.json'))).org)};}
  function team(project:StoredProject){
   let item=teams.get(project.id);
-  if(!item){const api=makeTeam({repo:project.rootCwd,data:data(project.id),admissionData:appData});api.subscribeGoals((goal,status)=>emit({type:'goal',project:project.id,goal,status}));item={repo:project.rootCwd,api};teams.set(project.id,item);}
+  if(!item){const settings=()=>runtime.projectList().find(p=>p.id===project.id);const api=makeTeam({repo:project.rootCwd,data:data(project.id),admissionData:appData,settings});api.subscribeGoals((goal,status)=>emit({type:'goal',project:project.id,goal,status}));item={repo:project.rootCwd,api};teams.set(project.id,item);}
   return item.api;
  }
  const code=(status:number):ErrorCode=>({400:'INVALID',403:'FORBIDDEN',404:'NOT_FOUND',405:'METHOD',409:'BUSY',413:'TOO_LARGE',415:'CONTENT_TYPE'} as Record<number,ErrorCode>)[status]??'INTERNAL';
  return {
-  forProject(project:StoredProject){return team(project);},
+  // Only the server's start folder comes this way (lifecycle.ts).
+  forProject(project:StoredProject){
+   const legacy=join(project.rootCwd,'data');
+   if(!teams.has(project.id)&&existsSync(join(legacy,'org','org.json'))&&!existsSync(join(data(project.id),'org','org.json'))){own.set(project.id,legacy);register(project);}
+   return team(project);
+  },
   subscribe(listener:(event:AppEvent)=>void){announce=listener;},
   async request(req:IncomingMessage,res:ServerResponse,path:string,params:URLSearchParams,token:string){
    if(path!=='/api/projects'&&!path.startsWith('/api/projects/'))return false;
@@ -54,13 +62,20 @@ export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:
      const patch=projectFields(await body());
      if(patch.rootCwd!==undefined&&teams.has(id)){
       const api=teams.get(id)!.api;if(await api.busy())throw new ProjectError('BUSY','실행 중에는 폴더를 바꿀 수 없습니다.',409);
-      await api.close();teams.delete(id);
+      await api.close();teams.delete(id);own.delete(id);
      }
      project=await runtime.patchProject(id,patch);register(project);emit({type:'project',project:id});respond(200,await info(project));return true;
     }
     if(suffix==='/git'){
      if(method!=='POST')throw new ProjectError('METHOD','허용되지 않은 메서드입니다.',405);
-     const input=await body();if(input?.action==='land')throw new ProjectError('NOT_HELD','합치기를 기다리는 결과가 없습니다.',409);
+     const input=await body();
+     if(input?.action==='land'){
+      if(typeof input.goal!=='string'||Object.keys(input).length!==2)throw new ProjectError('INVALID','작업을 확인하세요.');
+      try{await team(project).land(input.goal);}
+      catch(error){const e=error as {code?:ErrorCode;status?:number;message:string};
+       throw new ProjectError(e.code==='UNSAVED_FILES'||e.code==='NOT_HELD'?e.code:e.code==='NOT_FOUND'?'NOT_HELD':e.code??'NOT_HELD',/^[가-힣]/.test(e.message)?e.message:'결과를 합치지 못했습니다.',e.status??409);}
+      emit({type:'project',project:id});respond(200,await info(project));return true;
+     }
      if(!input||input.action!=='init'||Object.keys(input).length!==1)throw new ProjectError('INVALID','작업을 확인하세요.');
      if(teams.has(id)&&await teams.get(id)!.api.busy())throw new ProjectError('BUSY','실행 중에는 저장소를 만들 수 없습니다.',409);
      await initProjectGit(project.rootCwd);emit({type:'project',project:id});respond(200,await info(project));return true;

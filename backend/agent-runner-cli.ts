@@ -125,7 +125,7 @@ export function snapshot(data: Row): Snapshot {
 }
 
 type Options = {
-  cli: Cli; model: string; session?: string; initial: string; prompt: string; signal: AbortSignal;
+  cli: Cli; model: string; effort?: string; session?: string; initial: string; prompt: string; signal: AbortSignal;
   ready: (session: string, model: string) => void;
   rate: (rates: Rates) => void;
   window: (model: string, size: number) => void;
@@ -177,7 +177,7 @@ export function runCli(o: Options) {
   const claude = o.cli === 'claude';
   const args = claude ? ['-p', '--verbose', '--include-partial-messages', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disallowedTools', 'Agent,Task',
-    '--permission-mode', 'bypassPermissions', '--model', o.model,
+    '--permission-mode', 'bypassPermissions', '--model', o.model, ...(o.effort ? ['--effort', o.effort] : []),
     ...(o.session ? ['--resume', o.session] : ['--session-id', o.initial])]
     : ['app-server', '-c', 'features.multi_agent=false', '-c', 'mcp_servers={}'];
   const child = o.launch(args);
@@ -311,7 +311,7 @@ export function runCli(o: Options) {
           ...(o.workFolder ? {cwd: o.workFolder} : {}), config: {'features.multi_agent': false, mcp_servers: {}}}});
       } else if (m.id === 2) {
         identify(row(result.thread).id, result.model);
-        send({id: 3, method: 'turn/start', params: {threadId: session, model: o.model, effort: 'low', input: input(o.prompt)}});
+        send({id: 3, method: 'turn/start', params: {threadId: session, model: o.model, effort: o.effort ?? 'low', input: input(o.prompt)}});
       } else if (m.id === 3 || m.method === 'turn/started') {
         const id = row(m.id === 3 ? result.turn : p.turn).id;
         if (!identifier(id) || (turn && turn !== id)) return finish();

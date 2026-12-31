@@ -3,13 +3,15 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {mkdir, readFile, readdir, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {configuredTask, createRunner, type Task, type TeamRunner} from './agent-runner.js';
-import {createGoalApi, type GoalApi} from './goal-api.js';
+import {createGoalApi, type GoalApi, type ProjectSettings} from './goal-api.js';
+import {judgedRuns, landingFolder, type HostRunner} from './coordinator.js';
+import {createHostRunner} from './host-runner.js';
 import {identifier} from './agent-runner-cli.js';
 import {readOrg} from './org-store.js';
 import {summarizeRuns, validateRun, type RunRecord} from './run-records.js';
 import {effectiveLimits, validateOrg} from '../shared/org.mjs';
 import {tokenEquals} from './token-compare.js';
-import {GOAL_STATUSES,type GoalStatus} from '../shared/app-api.js';
+import type {GoalStatus} from '../shared/app-api.js';
 
 type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'model'>;
 type State = ReturnType<TeamRunner['status']>;
@@ -46,19 +48,23 @@ function submitted(value: unknown): Task {
 }
 
 // goals: the goal routes share this server's runner. Callers that inject a partial runner get none.
-export function createTeamApi({repo, data=join(repo,'data'), admissionData=data, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi}:
-  {repo: string; data?:string; admissionData?:string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi}) {
+export function createTeamApi({repo, data=join(repo,'data'), admissionData=data, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi,
+  host, settings}: {repo: string; data?:string; admissionData?:string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi;
+  host?: HostRunner; settings?: () => ProjectSettings | undefined}) {
   const tasks = join(data, 'team-tasks'), teams = join(data, 'teams');
   const orgFile = join(data, 'org', 'org.json');
   // One runner per server: it holds the verified patches that the later approval step applies.
   let instance = injected, goals: GoalApi | undefined;
   const runner = () => instance ??= createRunner(repo, {data,admissionData,audit: goals?.audit, judge: goals?.judge});
-  goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner});
+  // Teams without a container run on this PC, only ever in the folder landing made for the task.
+  goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner, settings, landingDir: landingFolder(repo, admissionData),
+    host: host ?? (injected ? undefined : createHostRunner({data: join(data, 'teams'), folder: task => {
+      if (!task.folder) throw Error('작업 폴더가 없습니다.');
+      return task.folder;
+    }}))});
   // Keys are lower case because Windows file names ignore case.
   const running = new Map<string, Run>(), failures = new Map<string, {id: string; reason: string}>();
   let announce: Announce = () => {}, closed = false, closing: Promise<void> | undefined;
-  let goalTimer:ReturnType<typeof setInterval>|undefined;
-  const seenGoals=new Map<string,string>();let readingGoals=false;
 
   const peek = (id: string): State | undefined => {
     try {return runner().status(id);}
@@ -198,6 +204,9 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
       skipped += found.skipped;
       top.push(...found.runs.filter(r => !copied.has(r.id.replace('run:goal_', 'run:verdict_'))));
     }
+    const saved = await Promise.all(names.filter(name => /^[a-z0-9][a-z0-9-]*\.json$/.test(name))
+      .map(name => readFile(join(goals, name), 'utf8').then(text => JSON.parse(text) as unknown).catch(() => null)));
+    team.runs = judgedRuns(saved.filter(goal => goal !== null), team.runs);
     const summary = summarizeRuns(team.runs, hourly);
     const usd = Number(top.reduce((sum, r) => sum + (r.usd ?? 0), 0).toFixed(12));
     summary.costCoverage.minimumUsd += usd;
@@ -277,23 +286,13 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
   }
 
   return {
-    subscribeGoals(listener:(id:string,status:GoalStatus)=>void){
-      const poll=async()=>{if(readingGoals||closed)return;readingGoals=true;
-        try{for(const name of await readdir(join(data,'goals')).catch(()=>[])){
-          if(!name.endsWith('.json'))continue;
-          try{const row=JSON.parse(await readFile(join(data,'goals',name),'utf8'));
-            if(/^goal:[a-z0-9][a-z0-9-]{0,39}$/.test(row.id)&&row.id==='goal:'+name.slice(0,-5)&&GOAL_STATUSES.includes(row.status)&&seenGoals.get(row.id)!==row.status){seenGoals.set(row.id,row.status);listener(row.id,row.status);}
-          }catch{}
-        }}finally{readingGoals=false;}
-      };
-      goalTimer??=setInterval(()=>void poll(),200);goalTimer.unref();void poll();
+    subscribeGoals(listener:(id:string,status:GoalStatus)=>void){goals?.subscribe(listener);},
+    async land(goal:string){
+      if(!goals)throw Error('합치기를 기다리는 결과가 없습니다.');
+      await goals.land(goal);
     },
-    async busy(){
-      if(running.size)return true;
-      let names:string[]=[];try{names=await readdir(join(data,'goals'));}catch(error){if(!missing(error))throw error;}
-      for(const name of names.filter(n=>n.endsWith('.json'))){const row=JSON.parse(await readFile(join(data,'goals',name),'utf8'));if(['planning','running','waiting','needs-user'].includes(row.status))return true;}
-      return false;
-    },
+    // Running, queued, landing or waiting for the user: the folder must stay where it is.
+    async busy(){return running.size>0||!!goals?.active();},
     subscribe(listener: Announce) {announce = listener;},
     async request(req: IncomingMessage, res: ServerResponse, path: string, params: URLSearchParams, token: string) {
       if (goals && await goals.request(req, res, path, token)) return true;
@@ -318,7 +317,6 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
     },
     // Stops running teams as Ctrl+C does in scripts/team.mjs, and waits a limited time for their sandboxes to stop.
     close() {
-      clearInterval(goalTimer);
       closed = true;
       return closing ??= (async () => {
         const goalsClosed = goals?.close();
