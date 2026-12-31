@@ -69,6 +69,9 @@ export class ChatProblem extends Error {
 /** The real server names a personal run's terminal after the run, and reserves a new run id for the desk once it stops. */
 export const sessionDesk = (snapshot: RuntimeSnapshot, session: Session) =>
   snapshot.desks.find(d => d.id === session.deskId && d.chat && (d.chat.runId === session.runId || d.terminalId === session.runId));
+/** The chats with a question or a plan waiting, among those the chat screen can open. */
+export const waitingChats = (snapshot: RuntimeSnapshot | null) => snapshot?.desks.filter(d => !d.header && !d.projectId
+  && d.chat?.state === 'running' && snapshot.approvals?.some(a => a.terminalId === d.terminalId)) ?? [];
 export const newKey = () => crypto.randomUUID();
 
 type Target = {provider: ProviderId; conversation: ConversationItem | null; lastUsed: Map<string, string>};

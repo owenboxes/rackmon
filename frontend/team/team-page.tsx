@@ -4,6 +4,7 @@ import type {AppOrg, OrgView} from '../../shared/app-api.js';
 import type {Agent, Effort} from '../../shared/model-settings.mjs';
 import type {ModelSettingsView, ProviderId} from '../../shared/workplace.js';
 import {blockedBy, modelLabel} from '../chat/logic.js';
+import {aiLetter} from '../core/ai.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
@@ -134,7 +135,7 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
         <div className="tm-top-info"><b>{t.top}</b>
         <input className="tm-name" aria-label={t.nameOf(t.top)} placeholder={t.nameOptional} maxLength={80} value={draft.top.name}
           onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} /></div>
-        <div className="tm-top-choice"><span className="tm-ai" aria-hidden="true">{draft.top.agent === 'codex' ? 'X' : draft.top.agent === 'antigravity' ? 'A' : 'C'}</span>
+        <div className="tm-top-choice"><span className="tm-ai" aria-hidden="true">{aiLetter(draft.top.agent, AGENT_NAMES[draft.top.agent])}</span>
         <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'])}
           onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
         <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
@@ -224,7 +225,7 @@ function AgentCard({team, member, onChange, errors, options, models, missing}: {
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
   return <div className="tm-node" role="group" aria-label={label}>
     <div className="tm-head">
-      <span className="tm-ai" aria-hidden="true">{member.agent === 'codex' ? 'X' : member.agent === 'antigravity' ? 'A' : 'C'}</span>
+      <span className="tm-ai" aria-hidden="true">{aiLetter(member.agent, AGENT_NAMES[member.agent])}</span>
       <input className="tm-grow tm-name" aria-label={t.nameOf(unnamed)} placeholder={unnamed} maxLength={80} value={member.name}
         onChange={event => patch({name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeAgent(label)}

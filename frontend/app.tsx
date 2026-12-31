@@ -5,6 +5,7 @@ import type {RuntimeSnapshot} from '../shared/workplace.js';
 import {Chat} from './chat/chat.js';
 import {useConversations} from './chat/data.js';
 import {ChatList} from './chat/list.js';
+import {waitingChats} from './chat/logic.js';
 import {useAuth} from './core/auth.js';
 import {createClient} from './core/client.js';
 import {AppContext, useLoad, type App} from './core/context.js';
@@ -13,7 +14,7 @@ import {watchEvents, watchWorkplace} from './core/live.js';
 import {applyLook, readPref, startLang, startTheme, writePref} from './core/prefs.js';
 import {PRODUCT} from './core/product.js';
 import {parseRoute, routeHash, type Route} from './core/route.js';
-import {common} from './i18n/common.js';
+import {common, goalWords} from './i18n/common.js';
 import {dict} from './i18n/dict.js';
 import {ProjectPage} from './project/project-page.js';
 import {RunPage} from './run/run-page.js';
@@ -21,6 +22,7 @@ import {Settings} from './settings/settings.js';
 import {UpdateNotice} from './settings/updates.js';
 import {TeamPage} from './team/team-page.js';
 import {Icon} from './ui/icons.js';
+import {Waiting} from './ui/index.js';
 import {Search} from './ui/search.js';
 import {TitleBar} from './ui/title-bar.js';
 import {UsageDock} from './usage/usage-dock.js';
@@ -216,13 +218,16 @@ export function Root() {
     }};
   const words = common[lang], pw = phoneWords[lang];
   const barTitle = route.view === 'chat' ? words.chat : route.view === 'settings' ? words.settings : words.work;
+  // A question in the chat on screen is already in sight; one anywhere else is marked on the way to it.
+  const needsYou = goalWords[lang]['needs-user'];
+  const waiting = waitingChats(snapshot).some(d => route.view !== 'chat' || d.conversationId !== route.conversation);
   return <AppContext.Provider value={app}>
     <div className="aw" data-list={!phone && !listOpen ? 'closed' : undefined} data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
-      {!phone && <TitleBar listOpen={listOpen} toggle={toggleList} />}
+      {!phone && <TitleBar listOpen={listOpen} waiting={waiting && !listOpen ? needsYou : undefined} toggle={toggleList} />}
       {phone && <header className="aw-bar">
         <button type="button" ref={menuBtnRef} className="aw-menu" aria-expanded={drawerOpen} aria-controls={drawerId}
-          aria-label={pw.openMenu} onClick={() => setDrawerOpen(true)}>
-          <span aria-hidden="true">☰</span><span>{pw.menu}</span>
+          aria-label={waiting ? `${pw.openMenu} · ${needsYou}` : pw.openMenu} onClick={() => setDrawerOpen(true)}>
+          <span aria-hidden="true">☰</span><span>{pw.menu}</span>{waiting && <span className="dot wait" aria-hidden="true" />}
         </button>
         <span className="aw-bar-title">{barTitle}</span>
       </header>}
@@ -236,7 +241,7 @@ export function Root() {
         </div>}
         <div className="tabs">
           <button type="button" aria-current={section(route) === 'chat' ? 'page' : undefined}
-            onClick={() => go({view: 'chat', conversation: thread.conversation}, false, phone)}>{words.chat}</button>
+            onClick={() => go({view: 'chat', conversation: thread.conversation}, false, phone)}>{words.chat}{waiting && <Waiting word={needsYou} />}</button>
           <button type="button" aria-current={section(route) === 'work' ? 'page' : undefined}
             onClick={() => go(section(route) === 'work' ? {view: 'work'} : lastProject.current, false, phone)}>{words.work}</button>
         </div>

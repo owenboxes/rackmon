@@ -7,6 +7,7 @@ import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
 import {repeatsStatus} from '../project/logic.js';
 import {AGENT_NAMES, roleLabel} from '../team/logic.js';
+import {aiLetter} from '../core/ai.js';
 import {Tree} from '../team/tree.js';
 import {words as teamWords} from '../team/words.js';
 import {useTeamView, ViewSwitch} from '../team/view-switch.js';
@@ -286,7 +287,7 @@ function TaskBlock({task, goal, view, team, label, catalog, picked, pick, rack}:
       onClick={() => pick({task: task.id, role: task.agents[0]!.role}, true)}>{t.resultCheck} · {task.title}</Button>}
     <div className="tm-members">{task.agents.map(agent => <button type="button" key={agent.role} className="tm-node rn-node"
       aria-pressed={picked?.task === task.id && picked.role === agent.role} onClick={() => pick({task: task.id, role: agent.role})}>
-      <span className="tm-ai" aria-hidden="true">{agent.cli === 'codex' ? 'X' : agent.cli === 'antigravity' ? 'A' : 'C'}</span>
+      <span className="tm-ai" aria-hidden="true">{aiLetter(agent.cli, AGENT_NAMES[agent.cli])}</span>
       <span className="tm-head"><b className="tm-grow">{label(agent.role)}</b>
         {agent.role === team.coordinator && <span className="rn-tag">{t.coordinator}</span>}</span>
       {!waiting && <>

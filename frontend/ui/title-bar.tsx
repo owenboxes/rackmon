@@ -7,12 +7,13 @@ import {shellWords} from '../i18n/shell.js';
 import {UsageDock} from '../usage/usage-dock.js';
 import {Icon} from './icons.js';
 
-export function TitleBar({listOpen, toggle}: {listOpen: boolean; toggle(): void}) {
+/** waiting: the word to add while something behind the shut list waits for the user. */
+export function TitleBar({listOpen, waiting, toggle}: {listOpen: boolean; waiting?: string; toggle(): void}) {
   const {route, navigate, projects} = useApp(), shared = useWords(common), t = useWords(shellWords), ends = useHistoryEnds();
-  const label = listOpen ? t.closeList : t.openList;
+  const label = listOpen ? t.closeList : t.openList, spoken = waiting ? `${label} · ${waiting}` : label;
   return <header className="aw-title">
     <div className="aw-brand"><Icon name="brand" /><span>{PRODUCT}</span><span className="sp" />
-      <button type="button" className="aw-ib" aria-label={label} title={label + ' (Ctrl+B)'} aria-expanded={listOpen} onClick={toggle}><Icon name="panel" /></button>
+      <button type="button" className="aw-ib" aria-label={spoken} title={spoken + ' (Ctrl+B)'} aria-expanded={listOpen} onClick={toggle}><Icon name="panel" />{waiting && <span className="dot wait" aria-hidden="true" />}</button>
     </div>
     <button type="button" className="aw-ib" aria-label={t.back} title={t.back} disabled={!ends.back} onClick={() => history.back()}><Icon name="back" /></button>
     <button type="button" className="aw-ib" aria-label={t.forward} title={t.forward} disabled={!ends.forward} onClick={() => history.forward()}><Icon name="forward" /></button>

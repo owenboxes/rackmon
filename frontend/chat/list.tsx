@@ -3,8 +3,8 @@ import {useEffect, useState} from 'react';
 import type {ConversationItem} from '../../shared/conversations.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
-import {stopChat} from './logic.js';
-import {common} from '../i18n/common.js';
+import {stopChat, waitingChats} from './logic.js';
+import {common, goalWords} from '../i18n/common.js';
 import {Icon} from '../ui/icons.js';
 import {Button, Confirm, Empty, Failed, InlineName, RowMenu} from '../ui/index.js';
 import {SearchButton} from '../ui/search.js';
@@ -35,6 +35,7 @@ export function useTopics(items: ConversationItem[] | undefined, count: number) 
 }
 export function ChatList() {
   const {api, chats, route, navigate, newChat, snapshot} = useApp(), shared = useWords(common), t = useWords(words);
+  const needsYou = useWords(goalWords)['needs-user'], waiting = new Set(waitingChats(snapshot).map(d => d.conversationId));
   const [count, setCount] = useState(PAGE), topics = useTopics(chats.items, count);
   const [renaming, setRenaming] = useState<string | null>(null), [removingId, setRemoving] = useState<string | null>(null);
   // Looked up each time, so a retry uses the list as it is now.
@@ -71,7 +72,7 @@ export function ChatList() {
     {chats.items?.length === 0 && <Empty>{shared.noChats}</Empty>}
     {shown.map(item => renaming === item.id
       ? <InlineName key={item.id} label={t.rename} value={title(item)} save={value => rename(item, value)} onClose={() => setRenaming(null)} />
-      : <RowMenu key={item.id} name={title(item)} icon={<Icon name="chat" />} current={current === item.id} open={() => navigate({view: 'chat', conversation: item.id})}
+      : <RowMenu key={item.id} name={title(item)} icon={<Icon name="chat" />} current={current === item.id} waiting={waiting.has(item.id) ? needsYou : undefined} open={() => navigate({view: 'chat', conversation: item.id})}
           actions={[{label: shared.rename, run: () => setRenaming(item.id)}, {label: shared.remove, run: () => setRemoving(item.id)}]} />)}
     {(chats.items?.length ?? 0) > count && <Button onClick={() => setCount(count + PAGE)}>{shared.more}</Button>}
     {removing && <Confirm title={t.deleteTitle} body={busy ? t.busyDelete : t.deleteBody(title(removing))} action={shared.remove}
