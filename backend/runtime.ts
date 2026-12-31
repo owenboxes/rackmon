@@ -31,6 +31,12 @@ import {CodexTitle,codexSession} from './codex-title.js';
 
 export interface PtyHandle {write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
 export interface Provider {id:ProviderId;name:string;file:string|null;args:string[]}
+// Pending requests retain their identity; only the oldest settled keys expire.
+class RecentRequests<T extends {result:Promise<unknown>}> extends Map<string,T>{
+  private settled=new WeakSet<Promise<unknown>>();
+  private prune(){let recent=0;for(const [key,value] of [...this].reverse())if(this.settled.has(value.result)&&++recent>100)this.delete(key);}
+  override set(key:string,value:T){super.set(key,value);void value.result.then(()=>{this.settled.add(value.result);this.prune();},()=>{this.settled.add(value.result);this.prune();});this.prune();return this;}
+}
 export function idleChatSeat(rows:readonly {id:string;deskId:number;kind?:string;state:string;activity?:string;activityAt?:string;createdAt:string}[],excluded:readonly number[]=[]){
   return rows.filter(row=>row.kind==='chat'&&row.state==='running'&&row.activity==='idle'&&!excluded.includes(row.deskId)).sort((a,b)=>Date.parse(a.activityAt??a.createdAt)-Date.parse(b.activityAt??b.createdAt))[0]?.id;
 }
@@ -279,8 +285,8 @@ export class RuntimeManager {
   async cleanup(){if(this.closed)await Promise.allSettled([...this.launches.values(),...this.creations.values(),...this.preparations.values()].map(v=>v.result));await Promise.allSettled(this.cleanups);await this.headerConversations?.cleanup();}
   private projects:(Project&Partial<StoredProject>)[]=[];
   private desks:Desk[]=defaultDesks();private entries=new Map<string,Entry>();private providers:Provider[]=[];
-  private launches=new Map<string,{hash:string;result:Promise<ManagedTerminal>}>();private pendingDesks=new Set<number>();
-  private preparations=new Map<string,{hash:string;result:Promise<DeskChatPrepareResponse>}>();
+  private launches=new RecentRequests<{hash:string;result:Promise<ManagedTerminal>}>();private pendingDesks=new Set<number>();
+  private preparations=new RecentRequests<{hash:string;result:Promise<DeskChatPrepareResponse>}>();
   private pendingSessions=new Set<string>();
   private chats=new Map<string,HeaderChat>();
   private deskChatRunIds=new Map<number,string>();
@@ -339,7 +345,7 @@ export class RuntimeManager {
       if(sessionId)this.assertSessionAvailable('claude-code',sessionId);
     }catch(error){return Promise.reject(error);}
     if([...this.entries.values()].some(e=>e.info.deskId===desk.id&&e.info.state==='running'&&e.info.kind!=='chat'))return Promise.reject(Error('헤더의 기존 CLI를 먼저 종료한 뒤 대화를 열어 주세요.'));
-    if(this.launches.size>=100||this.pendingDesks.has(desk.id)||[...this.entries.values()].some(e=>e.info.deskId===desk.id&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
+    if(this.pendingDesks.has(desk.id)||[...this.entries.values()].some(e=>e.info.deskId===desk.id&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
     this.pendingDesks.add(desk.id);
     const result=this.start({provider:'claude-code',cwd:desk.projectCwd,deskId:desk.id,displayName:desk.displayName,resumeSessionId:conversation?.sessions.at(-1)?.id??(input.resume?desk.claudeSessionId:undefined),conversation,target:supplied(input,'target')?{...desk}:undefined,chat:'header',workType,taskKey}).finally(()=>this.pendingDesks.delete(desk.id));
     this.launches.set(input.key,{hash,result});return result;
@@ -385,7 +391,7 @@ export class RuntimeManager {
     const sessionId=conversation?.sessions.at(-1)?.id;if(sessionId)this.assertSessionAvailable(desk.provider,sessionId);
     const entries=[...this.entries.values()],running=entries.filter(e=>e.info.state==='running');
     if(entries.some(e=>e.info.deskId===desk.id&&e.info.kind!=='chat'&&(e.info.state==='running'||e.stoppingPty)))throw Error('책상의 기존 CLI를 먼저 종료한 뒤 대화를 열어 주세요.');
-    if(this.launches.size>=100||this.pendingDesks.has(desk.id)||running.some(e=>e.info.deskId===desk.id)||running.length+this.pendingDesks.size>=12)throw Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.');
+    if(this.pendingDesks.has(desk.id)||running.some(e=>e.info.deskId===desk.id)||running.length+this.pendingDesks.size>=12)throw Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.');
     if(conversationError)throw conversationError;
     this.pendingDesks.add(desk.id);
     const result=this.start({provider:desk.provider,cwd:desk.projectCwd,deskId:desk.id,displayName:desk.displayName,chat:'desk',runId:input.runId,personalTarget:desk,target:targeted?desk:undefined,persistPersonal:isPersonalDesk(desk,this.projects),conversation,resumeSessionId:conversation?.sessions.at(-1)?.id}).finally(()=>this.pendingDesks.delete(desk.id));
@@ -874,7 +880,7 @@ export class RuntimeManager {
     if(!input||input.displayName!==undefined&&(typeof input.displayName!=='string'||input.displayName.length>80)||!['codex','claude-code','antigravity'].includes(input.provider)||!Number.isInteger(input.deskId)||input.deskId<0||input.deskId>11||typeof input.cwd!=='string'||!isAbsolute(input.cwd)||input.cwd.includes('\0')||typeof input.key!=='string'||!/^[a-zA-Z0-9_-]{16,100}$/.test(input.key))return Promise.reject(Error('에이전트, 책상, 작업 폴더를 확인해 주세요.'));
     const hash=createHash('sha256').update(JSON.stringify([input.provider,input.cwd,input.deskId,input.displayName||''])).digest('hex');const previous=this.launches.get(input.key);
     if(previous)return previous.hash===hash?previous.result:Promise.reject(Error('같은 실행 키로 다른 세션을 만들 수 없어요.'));
-    if(this.launches.size>=100||this.pendingDesks.has(input.deskId)||[...this.entries.values()].some(e=>e.info.deskId===input.deskId&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
+    if(this.pendingDesks.has(input.deskId)||[...this.entries.values()].some(e=>e.info.deskId===input.deskId&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
     this.pendingDesks.add(input.deskId);
     const result=this.start({...input,resumeSessionId:undefined}).finally(()=>this.pendingDesks.delete(input.deskId));this.launches.set(input.key,{hash,result});return result;
   }
@@ -885,7 +891,7 @@ export class RuntimeManager {
     if(previous)return previous.hash===hash?previous.result:Promise.reject(Error('같은 실행 키로 다른 세션을 만들 수 없어요.'));
     const desk=this.desks.find(d=>d.id===input.deskId);
     if(input.resume===true&&desk?.provider==='claude-code'&&isConversationUUID(desk.claudeSessionId))try{this.assertSessionAvailable('claude-code',desk.claudeSessionId);}catch(error){return Promise.reject(error);}
-    if(this.launches.size>=100||this.pendingDesks.has(input.deskId)||[...this.entries.values()].some(e=>e.info.deskId===input.deskId&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
+    if(this.pendingDesks.has(input.deskId)||[...this.entries.values()].some(e=>e.info.deskId===input.deskId&&e.info.state==='running')||[...this.entries.values()].filter(e=>e.info.state==='running').length+this.pendingDesks.size>=12)return Promise.reject(Error('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 12개를 넘었어요.'));
     if(input.resume===true&&(!desk||desk.provider!=='claude-code'||!desk.claudeSessionId||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(desk.claudeSessionId)))return Promise.reject(Error('이전 대화를 이어 열 수 없어요. Claude Code 책상과 올바른 세션 ID가 필요해요.'));
     if(!desk?.projectCwd||!desk.provider)return Promise.reject(Error('저장된 폴더가 없어요.'));
     const saved={provider:desk.provider,cwd:desk.projectCwd,deskId:desk.id,displayName:desk.displayName,resumeSessionId:input.resume===true?desk.claudeSessionId:undefined};
@@ -907,7 +913,7 @@ export class RuntimeManager {
       });
     }finally{clearTimeout(timer);entry.events.off('exit',ended);}
   }
-  private autoPreparations=new Map<string,{hash:string;result:Promise<DeskChatPrepareResponse>}>();
+  private autoPreparations=new RecentRequests<{hash:string;result:Promise<DeskChatPrepareResponse>}>();
   async prepareDeskChat(value:unknown):Promise<DeskChatPrepareResponse>{
     const input=parseDeskChatPrepareInput(value&&typeof value==='object'&&(value as {cwd?:unknown}).cwd===''?{...value,cwd:this.defaultCwd}:value);
     const hash=createHash('sha256').update(JSON.stringify(input)).digest('hex'),previous=this.autoPreparations.get(input.key);
@@ -920,7 +926,7 @@ export class RuntimeManager {
       const excluded=this.desks.filter(d=>d.header||d.projectId||this.pendingDesks.has(d.id)).map(d=>d.id);
       const id=idleChatSeat([...this.entries.values()].filter(e=>e.deskChat?.snapshot().state==='idle').map(e=>e.info),excluded);
       if(!id)throw new ProjectError('BUSY','모든 대화가 사용 중입니다. 대화가 끝난 뒤 다시 시도하세요.',409);
-      if(this.closed||this.creationBusy||this.layoutReadOnly||this.autoPreparations.size>=100)throw new ProjectError('BUSY','대화를 준비할 수 없습니다.',409);
+      if(this.closed||this.creationBusy||this.layoutReadOnly)throw new ProjectError('BUSY','대화를 준비할 수 없습니다.',409);
       const result=(async()=>{
       const entry=this.entries.get(id)!,desk=this.desks[entry.info.deskId];this.pendingDesks.add(desk.id);
       try{
@@ -947,7 +953,7 @@ export class RuntimeManager {
       if(!this.providers.some(provider=>provider.id===input.provider&&!!provider.file))throw Error('설치된 CLI를 선택해 주세요.');
       return desk;
     };
-    try{check(claimed);if(this.preparations.size>=100)throw Error('설정 요청 한도를 넘었어요.');}catch(error){return Promise.reject(error);}
+    try{check(claimed);}catch(error){return Promise.reject(error);}
     this.pendingDesks.add(input.deskId);
     const result=(async()=>{
       let cwd:string;

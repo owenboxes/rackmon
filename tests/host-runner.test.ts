@@ -1,0 +1,111 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync,spawn} from 'node:child_process';
+import {createHostRunner,type HostTask} from '../backend/host-runner.js';
+import {RuntimeManager} from '../backend/runtime.js';
+
+function fixture(){
+  const dir=mkdtempSync(join(tmpdir(),'host-test-')),folder=join(dir,'work');
+  execFileSync('git',['init',folder],{stdio:'ignore'});
+  execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','core.hooksPath=/dev/null','commit','--allow-empty','-m','initial'],{cwd:folder,stdio:'ignore'});
+  const cli=join(dir,'fake.cjs');
+  writeFileSync(cli,`const fs=require('fs'),a=process.argv.slice(2);let p='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>{p+=s;if(a.includes('stream-json')){try{const m=JSON.parse(s);if(m.type==='user')run(m.message.content)}catch{}}});process.stdin.on('end',()=>{if(!a.includes('stream-json'))run(p)});function run(p){
+if(a.includes('--settings')){if(a.at(-1)!=='-p'||!a.includes('--no-server')||!a.includes('--disable-slash-commands'))process.exit(9);console.log(JSON.stringify({status:'SUCCESS',structured_output:{answer:'sample'},usage:{input_tokens:2,output_tokens:3,cache_read_tokens:0}}));process.exit(0)}
+if(!a.includes('--dangerously-bypass-approvals-and-sandbox')&&!a.includes('--dangerously-skip-permissions'))process.exit(3);
+if(a.includes('resume')&&a.includes('--cwd'))process.exit(4);
+const c=a.includes('stream-json'),id='12345678-1234-4234-8234-123456789012',emit=x=>console.log(JSON.stringify(x));
+if(p.includes('STDERR'))process.stderr.write('MCP authentication required: unauthorized\\n');
+if(p.includes('RECONNECT'))emit({type:'error',message:'stream disconnected, reconnecting: unauthorized'});
+emit(c?{type:'system',subtype:'init',session_id:a.includes('--resume')?a[a.indexOf('--resume')+1]:a[a.indexOf('--session-id')+1]}:{type:'thread.started',thread_id:id});
+if(p.includes('WAIT')){const child=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync('child.pid',String(child.pid));setInterval(()=>{},1000);return}
+if(p.includes('LIMIT'))emit({type:'error',error:{type:'rate_limit_error'}});
+else if(p.includes('LOGINFAIL')){process.stderr.write('authentication required');emit({type:'turn.failed',error:{message:'login required'}})}
+else{if(!p.includes('NOEDIT'))fs.writeFileSync('result.txt',p.includes('second')?'second':'first');
+if(c)emit({type:'assistant',message:{content:[{type:'text',text:p.includes('수정이 필요하면')&&!p.includes('[revision]')?'REWORK writer\\n[revision] revise':'PASS'}]}});
+if(p.includes('ENDFAIL'))process.exit(0);
+emit(c?{type:'result',subtype:'success',is_error:false,session_id:a.includes('--resume')?a[a.indexOf('--resume')+1]:a[a.indexOf('--session-id')+1],usage:{input_tokens:2,output_tokens:3,cache_read_input_tokens:0,cache_creation_input_tokens:0},total_cost_usd:0.001}:{type:'turn.completed',usage:{input_tokens:2,output_tokens:3,cached_input_tokens:0}})}process.exit(0)} `);
+  const task:HostTask={id:'host-test',tenant:'local',team:'one',base:'a'.repeat(40),owns:['result.txt'],check:[],agents:[{role:'writer',cli:'codex',model:'gpt-6.1-sol',effort:'low',prompt:'edit'}]};
+  const adapter:typeof spawn=((file:string,args:string[],options:object)=>spawn(file,[cli,...args],options)) as typeof spawn;
+  const deps={data:join(dir,'data'),folder,spawn:adapter,providers:async()=>[{id:'codex' as const,name:'Codex',file:process.execPath,args:['--dangerously-bypass-approvals-and-sandbox']},{id:'claude-code' as const,name:'Claude',file:process.execPath,args:['--dangerously-skip-permissions']}]};
+  return {dir,folder,task,deps,clean:()=>rmSync(dir,{recursive:true,force:true})};
+}
+test('host sessions edit sequentially, retain args, record usage and resume',async()=>{
+  const f=fixture();try{const r=createHostRunner(f.deps);f.task.agents.push({...f.task.agents[0],role:'second',prompt:'second'});
+    const first=await r.run(f.task);assert.equal(first.status,'pass',JSON.stringify(first));assert.equal(readFileSync(join(f.folder,'result.txt'),'utf8'),'second');
+    assert.deepEqual((await r.changes(f.task.id)).files,['result.txt']);
+    assert.equal(r.status(f.task.id).host,true);assert.equal('hash' in r.status(f.task.id),false);
+    assert.equal((await r.run(f.task,true)).status,'pass');assert.ok(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').includes('gpt-6.1-sol'));
+  }finally{f.clean();}
+});
+const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};};
+for(const stage of ['folder','instructions','providers','agy-providers'] as const)test(`stop while awaiting ${stage} prevents launch`,async()=>{
+  const f=fixture(),entered=deferred<void>(),gate=deferred<void>();let spawned=0;
+  const blocked=async()=>{entered.resolve();await gate.promise;};
+  const r=createHostRunner({...f.deps,folder:async()=>{if(stage==='folder')await blocked();return f.folder;},instructions:async()=>{if(stage==='instructions')await blocked();return '';},
+    providers:async()=>{if(stage==='providers'||stage==='agy-providers')await blocked();return stage==='agy-providers'?[{id:'antigravity' as const,name:'AGY',file:process.execPath,args:[]}]:f.deps.providers();},
+    spawn:((...args:Parameters<typeof spawn>)=>{spawned++;return f.deps.spawn(...args);}) as typeof spawn});
+  if(stage==='agy-providers'){f.task.agents=[{role:'reader',cli:'antigravity',model:'gemini-3-pro',prompt:'answer'}];f.task.requiresChanges=false;}
+  try{const done=r.run(f.task);await entered.promise;const stopped=r.stop(f.task.id);gate.resolve();await stopped;assert.equal((await done).status,'stopped');assert.equal(spawned,0);}
+  finally{gate.resolve();await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
+test('MCP stderr warnings and Codex reconnect events cannot override successful finals',async()=>{const f=fixture();try{const r=createHostRunner(f.deps);for(const cli of ['codex','claude'] as const){f.task.id='warnings-'+cli;f.task.agents[0]={...f.task.agents[0],cli,model:cli==='codex'?'gpt-6.1-sol':'sonnet',prompt:'STDERR RECONNECT '+(cli==='claude'?'second':'edit')};assert.equal((await r.run(f.task)).status,'pass');}f.task.id='login';f.task.agents[0].cli='codex';f.task.agents[0].model='gpt-6.1-sol';f.task.agents[0].prompt='LOGINFAIL';const failed=await r.run(f.task);assert.equal(failed.status,'failed');assert.match(failed.reason!,/로그인/);}finally{f.clean();}});
+test('damaged and finished history cannot block recovery startup',async()=>{const f=fixture();try{const r=createHostRunner(f.deps);await r.run(f.task);const dir=join(f.deps.data,'host-runs');writeFileSync(join(dir,'broken.json'),'{');assert.doesNotThrow(()=>createHostRunner(f.deps));}finally{f.clean();}});
+test('PID identity lookup yields and stop during lookup still ends the child',async()=>{
+  const f=fixture();let r:ReturnType<typeof createHostRunner>,pid:number|undefined,heartbeat=false,inputBeforeHeartbeat=false,stop:Promise<void>|undefined;
+  try{r=createHostRunner({...f.deps,spawn:((...args:Parameters<typeof spawn>)=>{const child=f.deps.spawn(...args);pid=child.pid;
+    const input=child.stdin!,end=input.end.bind(input);input.end=((...values:Parameters<typeof input.end>)=>{inputBeforeHeartbeat||=!heartbeat;return end(...values);}) as typeof input.end;
+    setImmediate(()=>{heartbeat=true;stop=r.stop(f.task.id);});return child;}) as typeof spawn});
+    const result=await r.run(f.task);await stop;assert.ok(heartbeat);assert.equal(inputBeforeHeartbeat,false);assert.equal(result.status,'stopped');if(pid)assert.throws(()=>process.kill(pid!,0));
+  }finally{f.clean();}
+});
+test('stop preserves saved pass and failure outcomes',async()=>{const f=fixture();try{const r=createHostRunner(f.deps);for(const prompt of ['edit','ENDFAIL']){f.task.id='preserve-'+prompt;f.task.agents[0].prompt=prompt;const before=await r.run(f.task);await r.stop(f.task.id);assert.equal(r.status(f.task.id).status,before.status);}}finally{f.clean();}});
+test('normal exit without completion, provider limit and no edit never pass',async()=>{
+  const f=fixture();try{const r=createHostRunner(f.deps);for(const prompt of ['LIMIT','NOEDIT','ENDFAIL']){f.task.id=prompt;f.task.agents[0].prompt=prompt;assert.notEqual((await r.run(f.task)).status,'pass');}}
+  finally{f.clean();}
+});
+test('Claude uses stream stdin and ends normally',async()=>{const f=fixture();try{f.task.agents[0].cli='claude';f.task.agents[0].model='claude-haiku-5-5';const r=createHostRunner(f.deps);assert.equal((await r.run(f.task)).status,'pass');}finally{f.clean();}});
+test('stop confirms termination and queued orders report delivery honestly',async()=>{
+  const f=fixture();try{f.task.agents[0].prompt='WAIT';const r=createHostRunner(f.deps),done=r.run(f.task);while(!existsSync(join(f.folder,'child.pid')))await new Promise(resolve=>setTimeout(resolve,20));
+    const pid=Number(readFileSync(join(f.folder,'child.pid'),'utf8'));
+    const peer=createHostRunner(f.deps);await assert.rejects(peer.run(f.task,true),/다른 실행기/);assert.equal(r.status(f.task.id).status,'running');assert.doesNotThrow(()=>process.kill(pid,0));
+    assert.equal((await r.order(f.task.id,'writer','next')).delivered,false);await r.stop(f.task.id);assert.equal((await done).status,'stopped');assert.throws(()=>process.kill(pid,0));
+    f.task.agents[0].prompt='edit';assert.equal((await r.run(f.task,true)).status,'pass');
+  }finally{f.clean();}
+});
+test('Antigravity uses existing strict text mode with its prompt on stdin',async()=>{const f=fixture();try{const r=createHostRunner({...f.deps,providers:async()=>[{id:'antigravity',name:'AGY',file:process.execPath,args:[]}]});f.task.agents=[{role:'reader',cli:'antigravity',model:'gemini-3-pro',prompt:'answer only'}];f.task.requiresChanges=false;assert.equal((await r.run(f.task)).status,'pass');}finally{f.clean();}});
+test('non-git folders detect edits without adding git metadata',async()=>{const f=fixture();try{rmSync(join(f.folder,'.git'),{recursive:true,force:true});const r=createHostRunner(f.deps);assert.equal((await r.run(f.task)).status,'pass');assert.equal(existsSync(join(f.folder,'.git')),false);}finally{f.clean();}});
+test('coordinator assigns, reviews and retries one member once',async()=>{const f=fixture();try{f.task.coordinator={role:'lead',cli:'claude',model:'sonnet',prompt:'coordinate'};const r=createHostRunner(f.deps);assert.equal((await r.run(f.task)).status,'pass');assert.equal(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').length,5);}finally{f.clean();}});
+test('restart ends only the recorded process and resumes the saved thread',async()=>{const f=fixture();try{f.task.agents[0].prompt='WAIT';const first=createHostRunner(f.deps),done=first.run(f.task);while(!existsSync(join(f.folder,'child.pid')))await new Promise(resolve=>setTimeout(resolve,20));const session=first.status(f.task.id).agents[0].session;const stateFile=join(f.deps.data,'host-runs',f.task.id+'.json');const saved=JSON.parse(readFileSync(stateFile,'utf8'));delete saved.owner;writeFileSync(stateFile,JSON.stringify(saved));const recovered=createHostRunner(f.deps);assert.equal((await done).status,'failed');f.task.agents[0].prompt='edit';assert.equal((await recovered.run(f.task,true)).status,'pass');assert.equal(recovered.status(f.task.id).agents[0].session,session);}finally{f.clean();}});
+test('runtime starts more than 100 requests and retains recent retry keys',async()=>{
+  const f=fixture();const runtime=new RuntimeManager({providers:[{id:'codex',name:'Codex',file:process.execPath,args:[]}],usageLimits:{spawn:()=>{throw Error();}},spawn:()=>{let exit=()=>{},done=false;return {write(){},resize(){},kill(){if(!done){done=true;exit();}},onData(){return {dispose(){}};},onExit(fn){exit=()=>fn({exitCode:0});return {dispose(){}};}};}});
+  try{await runtime.initialize();for(let i=0;i<105;i++){const key='host-cache-key-'+String(i).padStart(5,'0');const input={provider:'codex' as const,cwd:f.folder,deskId:0,key};const info=await runtime.launch(input);assert.equal((await runtime.launch(input)).id,info.id);runtime.stop(info.id);}
+    const cache=runtime['launches'];assert.equal(cache.size,100);assert.equal(cache.has('host-cache-key-00000'),false);assert.equal(cache.has('host-cache-key-00104'),true);
+  }finally{runtime.close();await runtime.cleanup();f.clean();}
+});
+for(const cli of ['claude','codex'] as const)test(`real ${cli}: edit, stop, resume`,{skip:process.env.HOST_RUNNER_PROBE!=='1',timeout:120000},async()=>{
+  const f=fixture();let r:ReturnType<typeof createHostRunner>|undefined;
+  try{
+    f.task.agents=[{role:'writer',cli,model:cli==='claude'?'claude-haiku-5-5':'gpt-6.1-sol',effort:'low',prompt:'Write exactly hello to result.txt in this working folder. Do not read other files. Finish immediately.'}];
+    r=createHostRunner({data:f.deps.data,folder:f.folder});
+    let result=await r.run(f.task);
+    if(result.status==='failed'&&cli==='claude'){
+      // A failed session is never silently restarted with another model.
+      f.task.id='host-sonnet';f.task.agents[0].model='sonnet';result=await r.run(f.task);
+    }
+    assert.equal(result.status,'pass',result.reason??'Expected successful completion');
+    assert.equal(readFileSync(join(f.folder,'result.txt'),'utf8').trim(),'hello');
+    f.task.followUp='Run node -e "setTimeout(()=>{},30000)" and wait for it to finish. Do nothing else.';
+    const pending=r.run(f.task,true);
+    while(!r.status(f.task.id).agents[0]?.pid)await new Promise(resolve=>setTimeout(resolve,20));
+    await new Promise(resolve=>setTimeout(resolve,2000));
+    const pid=r.status(f.task.id).agents[0].pid;await r.stop(f.task.id);assert.equal((await pending).status,'stopped');
+    if(pid)assert.throws(()=>process.kill(pid,0));
+    f.task.followUp='Append one newline to result.txt and finish immediately. Do nothing else.';
+    assert.equal((await r.run(f.task,true)).status,'pass');
+    const records=readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    const cost=records.reduce((n,v)=>n+(v.usd??0),0);assert.ok(cost<0.25,'Probe exceeded its half of the budget');
+  }finally{if(r)await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
