@@ -1,0 +1,30 @@
+:is([data-screen=team],[data-screen=run]){min-width:0;overflow-wrap:anywhere}
+.tm-crumb{display:flex;align-items:center;gap:4px;margin:0 0 18px -10px;color:var(--mute);flex-wrap:wrap;min-width:0}
+.tm-crumb button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm-crumb>span:last-child{padding-left:6px;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:14px 0 20px}
+.tm-presets button{border:1px solid var(--line);padding:11px 12px;border-radius:10px}
+.tm-presets [aria-pressed=true]{border-color:var(--on);background:var(--onbg)}
+.tm-presets b{display:block}
+.tm-set{border:0;margin:0;padding:0;min-width:0}
+
+.tm-scroll{overflow-x:auto;padding:4px 2px 14px;min-width:0}
+.tm-tree{display:flex;flex-direction:column;align-items:center;width:max-content;min-width:100%}
+.tm-stem{width:1px;height:20px;background:var(--mute)}
+.tm-teams{display:flex;align-items:flex-start}
+.tm-col{position:relative;padding:20px 9px 0}
+.tm-col:before{content:"";position:absolute;top:0;left:0;right:0;height:1px;background:var(--mute)}
+.tm-col:first-child:before{left:50%}.tm-col:last-child:before{right:50%}.tm-col:only-child:before{display:none}
+.tm-col:after{content:"";position:absolute;top:0;left:50%;width:1px;height:20px;background:var(--mute)}
+.tm-box{width:262px;border:1px dashed var(--mute);border-radius:12px;padding:12px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-content:start;overflow-wrap:anywhere}
+.tm-box.on{border:2px solid var(--on)}
+.tm-node{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.tm-topnode{width:262px}
+.tm-head{display:flex;align-items:center;gap:6px;min-width:0}
+.tm-head .tm-grow{flex:1;min-width:0}
+.tm-head button{flex:none}
+.tm-add{justify-self:start}
+.tm-foot{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.tm-lines{display:block}
+.tm-lines>span{display:block;margin-bottom:8px}
+.tm-notes{display:grid;gap:4px;margin-top:10px}
