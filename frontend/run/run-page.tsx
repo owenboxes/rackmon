@@ -4,6 +4,7 @@ import type {GoalView, TaskView} from '../../shared/app-api.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
+import {repeatsStatus} from '../project/logic.js';
 import {AGENT_NAMES, roleLabel} from '../team/logic.js';
 import {Tree} from '../team/tree.js';
 import {Button, Failed, Money, Status, Time} from '../ui/index.js';
@@ -80,7 +81,7 @@ function Work({projectId, goal, view, names, reload}:
     {goal.limit && <div className="note" role="status">{goal.status === 'stopped' ? t.limitStop : t.limitWait}
       {goal.limit.resetsAt !== null && <> · {t.resets} <Time at={goal.limit.resetsAt} /></>}</div>}
     {goal.queued && <div className="note" role="status">{queued(goal.queued)}</div>}
-    {goal.reason && <div className={'prewrap ' + (goal.status === 'failed' ? 'err' : 'note')}>{goal.reason}</div>}
+    {goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className={'prewrap ' + (goal.status === 'failed' ? 'err' : 'note')}>{goal.reason}</div>}
     {goal.status === 'failed' && <div className="bar"><span>{t.failedNext}</span>
       <Button kind="sec" onClick={() => navigate({view: 'project', project: projectId})}>{t.toProject}</Button></div>}
     {goal.status === 'unchecked' && <div className="note">{t.uncheckedNext}</div>}

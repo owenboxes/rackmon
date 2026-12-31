@@ -34,6 +34,8 @@ export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:
    return team(project);
   },
   subscribe(listener:(event:AppEvent)=>void){announce=listener;},
+  // Only projects already opened can be running something; counting opens none.
+  activityCount(){return [...teams.values()].reduce((sum,item)=>sum+item.api.activityCount(),0);},
   async request(req:IncomingMessage,res:ServerResponse,path:string,params:URLSearchParams,token:string){
    if(path!=='/api/projects'&&!path.startsWith('/api/projects/'))return false;
    const respond=(status:number,value:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};

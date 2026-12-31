@@ -440,6 +440,11 @@ export class TeamRunner {
       };
       rmSync(file+'.stop', {force: true});
       const files = this.deps.files(task);
+      // The first run builds the Linux tools in sandboxes of their own: before the team takes memory, or the two can
+      // never fit together. Any other failure shows again at install and is reported there.
+      let tooling = '';
+      await this.deps.tools.check().catch(error => {if (/^Linux 도구 준비 대기 중/.test(error?.message)) tooling = error.message;});
+      if (tooling) {state.status = 'waiting'; state.reason = tooling; persist(); return state;}
       const reservation = await admission.reserve({tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
         name: state.name, cpus: task.size?.cpus, memoryGB: task.size?.memoryGB}, memoryReader(this.dir));
       if (!reservation.ok) {

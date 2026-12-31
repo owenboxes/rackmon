@@ -62,6 +62,23 @@ test('AGY runs hidden shell-free turns with one stdin JSON line and validated re
   assert.equal(chat.snapshot().resumed,true);
 });
 
+for(const Turn of [CodexDeskTurn,AgyDeskTurn])test(`${Turn.name} passes the access arguments on the first and on resumed turns`,()=>{
+  const flag=Turn===CodexDeskTurn?'--dangerously-bypass-approvals-and-sandbox':'--dangerously-skip-permissions';
+  const calls:Parameters<ChatSpawn>[]=[],children:ReturnType<typeof fakeChild>[]=[];
+  const chat=new Turn({file:process.execPath,cwd:process.cwd(),env:{},args:[flag],modelArgs:Turn===CodexDeskTurn?['-m','gpt-6.1-sol']:['--model','gemini-4-neon-medium'],
+    spawn:(...call)=>{calls.push(call);const child=fakeChild();children.push(child);return child;}});
+  chat.send('first',firstKey);
+  children[0].line(Turn===CodexDeskTurn?{type:'thread.started',thread_id:threadId}:{event:'init',conversation_id:threadId});
+  children[0].line(Turn===CodexDeskTurn?{type:'turn.completed'}:{event:'result',result:{status:'SUCCESS',conversation_id:threadId}});
+  children[0].emit('close',0);
+  chat.send('second',secondKey);
+  if(Turn===CodexDeskTurn){
+    assert.deepEqual(calls[0][1],['exec','--json',flag,'-m','gpt-6.1-sol','-']);
+    assert.deepEqual(calls[1][1],['exec','resume','--json',flag,'-m','gpt-6.1-sol',threadId,'-']);
+  }else for(const call of calls)assert.equal(call[1].filter(arg=>arg===flag).length,1);
+  chat.stop();
+});
+
 test('AGY accepts a result UUID and ignores invalid or unrelated conversation IDs',()=>{
   for(const source of ['init','result','step_update'])for(const id of [threadId,'--continue',threadId+'\n',null]){
     const {chat,calls,children}=fixture(undefined,undefined,AgyDeskTurn);

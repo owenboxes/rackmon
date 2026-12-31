@@ -300,7 +300,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
     box: {async create() {step('create'); return 'box'}, async start() {step('boot')}, async stop() {step('off')},
       async remove() {step('remove')}, async status() {return 'stopped' as const}},
-    tools: {async install() {step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {return Buffer.alloc(0)}},
+    tools: {async install() {step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {if (fault === 'tools-wait') throw Error('Linux 도구 준비 대기 중입니다. 메모리 부족'); return Buffer.alloc(0)}},
     files: (source: {owns: string[]; base: string}) => ({
       async put() {step('put'); seen.push({call: 'put', owns: source.owns, base: source.base})},
       diff(patch: Buffer) {return {files: ['a'], diff: 'diff of ' + patch}},
@@ -394,6 +394,16 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
+
+test('the Linux tools are built before the team takes memory, and the team waits when even that does not fit', async t => {
+  const f = fixture(t); f.fault('tools-wait');
+  const state = await f.runner.run(f.task);
+  assert.equal(state.status, 'waiting');
+  assert.match(state.reason!, /메모리 부족/);
+  assert.deepEqual(f.events.filter(e => e === 'reserve' || e === 'create'), []);
+  f.fault('');
+  assert.equal((await f.restart().run(f.task, true)).status, 'pass');
+});
 
 test('startup unwinds every failed phase and reports admission wait', async t => {
   for (const phase of ['create', 'boot', 'mark', 'tools', 'put', 'guard', 'launch', 'wait']) {

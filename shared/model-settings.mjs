@@ -7,7 +7,7 @@ export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
 export const APP_DEFAULTS = Object.freeze({ version: 1, effort: 'medium', headerMode: 'fixed' });
 export const DEFAULT_MODELS = Object.freeze({
-  claude: 'claude-opus-5-5', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium',
+  claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium',
 });
 
 export const DEFAULT_BY_WORK_TYPE = Object.freeze({
@@ -37,6 +37,10 @@ export const CATALOG = Object.freeze([
   ...['fable', 'opus', 'sonnet'].map((modelId) => ({
     provider: 'claude', modelId, label: `${modelId[0].toUpperCase()}${modelId.slice(1)} (별칭)`, efforts: EFFORTS, source: 'claude --help 별칭·effort 목록',
   })),
+  ...[
+    { provider: 'claude', modelId: 'claude-opus-5-6', label: 'Opus 5.6 · claude-opus-5-6' },
+    { provider: 'claude', modelId: 'claude-sonnet-5-6', label: 'Sonnet 5.6 · claude-sonnet-5-6' },
+  ].map((entry) => ({ ...entry, efforts: EFFORTS, source: '설치본 확인 2026-12-31(claude -p 응답)' })),
   ...[
     { provider: 'claude', modelId: 'claude-fable-5-2', label: 'Fable 5.2 · claude-fable-5-2', efforts: EFFORTS },
     { provider: 'claude', modelId: 'claude-opus-5-5', label: 'Opus 5.5 · claude-opus-5-5', efforts: EFFORTS },

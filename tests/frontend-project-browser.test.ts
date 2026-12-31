@@ -71,7 +71,7 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   assert.equal(await page.getByRole('heading', {name: '확인이 필요해요'}).count(), 0);
   // Composer shows folder and top coordinator model in English
   await sees(page, /폴더:\s*shop/);
-  await sees(page, 'Opus 5.5');
+  await sees(page, 'Opus 5.6');
   // Waiting reason in one line & unchecked is not green
   await sees(page, '먼저 맡긴 작업이 같은 파일을 고치고 있습니다.');
   const uncheckedRow = page.locator('.prj-rowb', {hasText: 'nocheck 목표'});
@@ -236,17 +236,38 @@ test('needs-user scenario: dirty folder notice, question, hash-bound approval af
   // 3) Held finished result: UNSAVED_FILES keeps it held, then succeeds
   const hCard = page.locator('[data-decision=hold]');
   await hCard.getByText('web/header.ts').waitFor();
-  let unsavedOnce = true;
-  await page.route('**/api/projects/*/git', route => {
-    if (unsavedOnce) {
-      unsavedOnce = false;
-      return route.fulfill({status: 409, json: {error: '저장하지 않은 파일이 남아 있습니다.', code: 'UNSAVED_FILES'}});
-    }
-    return route.continue();
+  // As the real server does it: the work is "running" while it tries to merge, so the card goes away and comes back
+  // before the refusal arrives. The card that comes back still has to say why.
+  let merging = false, unsavedOnce = true;
+  await page.route('**/api/projects/*/goals', async route => {
+    if (!merging || route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch(), body = await response.json();
+    for (const goal of body.goals) if (goal.hold) Object.assign(goal, {status: 'running', hold: null});
+    return route.fulfill({response, json: body});
+  });
+  // Any change of a goal makes the page read the list again.
+  const announce = () => page.evaluate(async project => {
+    const {token} = await (await fetch('/api/bootstrap')).json();
+    const base = `/api/projects/${encodeURIComponent(project)}`, headers = {'x-agent-world-token': token, 'content-type': 'application/json'};
+    const {org} = await (await fetch(base + '/org', {headers})).json();
+    const made = await fetch(base + '/goals', {method: 'POST', headers, body: JSON.stringify({tenant: org.tenants[0].id, text: '다른 작업'})});
+    if (!made.ok) throw Error('goal ' + made.status);
+  }, FAKE_PROJECT);
+  await page.route('**/api/projects/*/git', async route => {
+    if (!unsavedOnce) return route.continue();
+    unsavedOnce = false;
+    merging = true;
+    await announce();
+    await hCard.waitFor({state: 'detached'});
+    merging = false;
+    await announce();
+    await hCard.waitFor();
+    await route.fulfill({status: 409, json: {error: '저장하지 않은 파일이 남아 있습니다.', code: 'UNSAVED_FILES'}});
   });
   await hCard.getByRole('button', {name: '저장한 뒤 합치기'}).click();
   await hCard.locator('[role=alert]').waitFor();
   await page.unroute('**/api/projects/*/git');
+  await page.unroute('**/api/projects/*/goals');
   await hCard.getByRole('button', {name: '저장한 뒤 합치기'}).click();
   await hCard.waitFor({state: 'detached'});
   // All decisions cleared -> section disappears

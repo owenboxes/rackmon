@@ -21,6 +21,7 @@ import {HeaderConversations} from './header-conversations.js';
 import {ConversationStoreError,type RenameOptions,type ConversationEdit,type ConversationCheck} from './conversation-store.js';
 import {isConversationUUID,conversationLinked,type Conversation} from '../shared/conversations.js';
 import {AgyDeskTurn,CodexDeskTurn} from './desk-turn.js';
+import {CHAT_ARGS,CHAT_RULE} from './top-agent.js';
 import {HeaderRotation} from './header-rotation.js';
 import {UsageLimits,type UsageLimitsSpawn} from './usage-limits.js';
 import {Onboarding,type AuthSpawn} from './onboarding.js';
@@ -752,8 +753,8 @@ export class RuntimeManager {
       if(desk.header||!desk.projectCwd||(desk.provider!=='claude-code'&&desk.provider!=='codex'&&desk.provider!=='antigravity'))continue;
       let runId=this.deskChatRunIds.get(desk.id);
       if(!runId){runId=randomUUID();this.deskChatRunIds.set(desk.id,runId);}
-      const entry=desk.terminalId?this.entries.get(desk.terminalId):undefined,chat=entry?.deskChat?.snapshot();
-      desk.chat={runId,state:!chat?'idle':chat.state==='exited'?'stopped':'running',busy:chat?.state==='busy',items:chat?.items??[],reason:chat?.reason??'',...(chat?.failure?{failure:chat.failure}:{})};
+      const entry=desk.terminalId?this.entries.get(desk.terminalId):undefined,chat=entry?.deskChat?.snapshot(),turns=entry?.deskChat;
+      desk.chat={runId,state:!chat?'idle':chat.state==='exited'?'stopped':'running',busy:chat?.state==='busy'||!!turns&&'closing' in turns&&turns.closing,items:chat?.items??[],reason:chat?.reason??'',...(chat?.failure?{failure:chat.failure}:{})};
       if(chat&&entry?.persistPersonal&&isPersonalDesk(desk,this.projects)){
         const conversationId=entry.conversationId??(entry.personalSessionId?this.headerConversations?.personalId(entry.info.provider,entry.personalSessionId):undefined);
         if(conversationId&&this.headerConversations?.personalDeskId(conversationId)===desk.id)desk.conversationId=conversationId;
@@ -1024,7 +1025,8 @@ export class RuntimeManager {
     const personal=input.chat==='desk';
     this.preparedTarget(input);
     const personalDesk=personal?this.deskChatTarget(input.deskId,input.runId):undefined;
-    const id=personal?input.runId!:randomUUID(),args=personal?[]:[...provider.args],env=childEnvironment();
+    // A chat without a project is a plain conversation: it never gets the access of a terminal session.
+    const id=personal?input.runId!:randomUUID(),args=personal?[...CHAT_ARGS[provider.id]]:[...provider.args],env=childEnvironment();
     launchId=id;
     const claudeSessionId=provider.id==='claude-code'?(input.resumeSessionId||randomUUID()):undefined;
     if(claudeSessionId&&!input.chat)args.push(input.resumeSessionId?'--resume':'--session-id',claudeSessionId);
@@ -1099,9 +1101,9 @@ export class RuntimeManager {
         // HeaderChat supplies a work type; personal chats must use only the agent's effort.
         const modelSettings={policy:{...policy,headerClaude:{mode:'fixed'}}};
         chat=provider.id==='codex'
-          ?new CodexDeskTurn({file:provider.file,cwd,env,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
+          ?new CodexDeskTurn({file:provider.file,cwd,env,args,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
           :provider.id==='antigravity'
-          ?new AgyDeskTurn({file:provider.file,cwd,env,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
+          ?new AgyDeskTurn({file:provider.file,cwd,env,args,rule:CHAT_RULE,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
           :new HeaderChat({file:provider.file,args,cwd,desk:personalDesk,sessionId:claudeSessionId!,env,spawn:this.options.chatSpawn,personal:true,persistSession:!!this.headerConversations&&input.persistPersonal===true,resume:!!input.resumeSessionId,modelSettings});
       }else if(input.chat){
         const modelSettings=policyFile?{
@@ -1224,7 +1226,7 @@ export class RuntimeManager {
         if(state==='exited')invalidateRun();else info.activity=state;
         this.changed();
       });
-      chat.events.once('process-ended',()=>{info.state='exited';entry.events.emit('exit',null);this.changed();void this.returnPersonalDesk(input.deskId,id);});
+      chat.events.once('process-ended',()=>{info.state='exited';this.disposeApproval(id);entry.events.emit('exit',null);this.changed();void this.returnPersonalDesk(input.deskId,id);});
     }else if(chat instanceof HeaderChat){
       info.kind='chat';info.activity='idle';this.chats.set(id,chat);
       this.headerConversations?.attach(input.deskId,chat);

@@ -54,14 +54,34 @@ process.once('exit', () => {for (const child of live) killTree(child);});
 const installed = async (cli: Cli) => (await (await import('./runtime.js')).discoverProviders())
   .find(p => p.id === (cli === 'claude' ? 'claude-code' : 'antigravity'))?.file ?? null;
 
+/** No built-in tool but the listed ones, no MCP server and none of the user's settings, hooks or skills. */
+const claudeTextArgs = (tools: string) => ['--tools', tools, '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+  '--setting-sources', '', '--safe-mode', '--disable-slash-commands'];
+const agyTextArgs = ['--settings', strict, '--no-server', '--disable-slash-commands'];
+// Codex tools cannot be removed (E-21), so its sandbox stops writes. -c, because resume takes no --sandbox.
+// The user's config and rules can run things outside the sandbox (MCP servers, allow rules), so they are left out.
+const codexOff = ['apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access',
+  'in_app_browser', 'image_generation', 'hooks', 'multi_agent'];
+
+export const CHAT_RULE = '이 대화는 글로만 답합니다. 파일을 만들거나 바꾸거나 명령을 실행해 달라는 요청을 받으면 시도하지 말고 ' +
+  '"파일을 바꾸는 일은 Work에서 해 주세요."라고 한 줄로 답하세요. 사용자가 다른 언어를 쓰면 그 언어로 답하세요.';
+/** Chat is a plain conversation: these are all the access arguments it gets, on a first and on a resumed turn.
+ *  If a CLI refuses one, the turn fails and says so; there is no second try with more access.
+ *  Antigravity has no argument for a rule of the app, so its turn carries CHAT_RULE with the text. */
+export const CHAT_ARGS: Readonly<Record<'claude-code' | 'codex' | 'antigravity', readonly string[]>> = {
+  'claude-code': [...claudeTextArgs('WebSearch'), '--allowedTools', 'WebSearch', '--permission-mode', 'dontAsk', '--append-system-prompt', CHAT_RULE],
+  codex: ['-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
+    ...codexOff.flatMap(feature => ['--disable', feature]), '-c', 'developer_instructions=' + JSON.stringify(CHAT_RULE)],
+  antigravity: agyTextArgs,
+};
+
 function claudeArgs(model: string, schema: object, effort?: string) {
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, ...(effort ? ['--effort', effort] : []), '--tools', '', '--strict-mcp-config',
-    '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--safe-mode', '--disable-slash-commands',
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, ...(effort ? ['--effort', effort] : []), ...claudeTextArgs(''),
     '--no-session-persistence', '--permission-mode', 'dontAsk', '--json-schema', JSON.stringify(schema)];
 }
 
 function agyArgs(model: string, prompt: string, schema: object, effort = 'medium') {
-  return ['--output-format', 'json', '--settings', strict, '--no-server', '--disable-slash-commands', '--model', model,
+  return ['--output-format', 'json', ...agyTextArgs, '--model', model,
     ...(/-(low|medium|high|xhigh)$/.test(model) ? [] : ['--effort', effort]),
     '--json-schema', JSON.stringify(schema), '-p', prompt + rules];
 }

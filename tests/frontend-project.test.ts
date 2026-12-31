@@ -198,19 +198,20 @@ test('pendingDecisions collects questions, container approvals and holds, never 
   ]);
 });
 
-test('canStartGoal blocks missing folder, missing team, and container-without-git, but never dirty folder or host-only without git', () => {
+test('canStartGoal blocks missing folder, missing team and a folder without git for every team, but never a dirty folder', () => {
   const org = sampleOrg();
   assert.deepEqual(canStartGoal(sampleProject(), org), {ok: true});
   assert.deepEqual(canStartGoal(sampleProject({git: {state: 'ready', branch: 'main', dirty: true}}), org), {ok: true});
   assert.deepEqual(canStartGoal(sampleProject({git: {state: 'missing'}}), org), {ok: false, reason: 'missing-folder'});
   assert.deepEqual(canStartGoal(sampleProject({team: {teams: 0, agents: 0, containerTeams: 0}}), null), {ok: false, reason: 'no-team'});
   assert.deepEqual(canStartGoal(sampleProject({git: {state: 'none'}}), org), {ok: false, reason: 'not-git'});
-  // Host-only team without git is allowed
+  // The server refuses host teams without a commit too.
   const hostOrg: AppOrg = {
     version: 1,
     tenants: [{...org.tenants[0]!, teams: [org.tenants[0]!.teams[1]!]}],
   };
-  assert.deepEqual(canStartGoal(sampleProject({git: {state: 'none'}, team: {teams: 1, agents: 1, containerTeams: 0}}), hostOrg), {ok: true});
+  for (const state of ['none', 'empty'] as const)
+    assert.deepEqual(canStartGoal(sampleProject({git: {state}, team: {teams: 1, agents: 1, containerTeams: 0}}), hostOrg), {ok: false, reason: 'not-git'});
 });
 
 test('progress never counts unchecked as done and reasons stay concise', () => {
@@ -260,6 +261,11 @@ test('display helpers format folder, model, limits summary and roi totals', () =
     next: {claude: {model: 'claude-opus-5-5'} as never, codex: {model: 'gpt-6.1-sol'} as never, antigravity: {model: 'cli'} as never, header: {} as never},
   }, 'CLI 기본 모델'), 'Opus 5.5');
   assert.equal(topModelLabel(null, undefined, 'CLI 기본 모델'), null);
+  // The top coordinator's own model wins over the app-wide one.
+  const chosen = structuredClone(org);
+  chosen.tenants[0]!.topCoordinator.model = 'claude-fable-5-2';
+  assert.equal(topModelLabel(chosen, {policy: {version: 1, agents: {claude: {model: 'claude-haiku-5-5'}}}, next: {claude: {model: 'claude-haiku-5-5'}},
+    catalog: [{provider: 'claude', modelId: 'claude-fable-5-2', label: 'Fable 5.2 · claude-fable-5-2', efforts: null, source: ''}]} as never, '기본'), 'Fable 5.2');
 
   const labels = {
     none: '미설정', usageOnly: '사용량만 기록', perTaskUsd: (v: string) => `작업당 ${v}`,

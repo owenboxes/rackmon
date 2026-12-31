@@ -293,6 +293,8 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
     },
     // Running, queued, landing or waiting for the user: the folder must stay where it is.
     async busy(){return running.size>0||!!goals?.active();},
+    // Live executions in this process only. A task that a goal is running is already counted with its goal.
+    activityCount(){const own=goals?.activity();return (own?.goals??0)+[...running.keys()].filter(key=>!own?.tasks.has(key)).length;},
     subscribe(listener: Announce) {announce = listener;},
     async request(req: IncomingMessage, res: ServerResponse, path: string, params: URLSearchParams, token: string) {
       if (goals && await goals.request(req, res, path, token)) return true;

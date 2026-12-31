@@ -30,6 +30,12 @@ export const roleNames = (org: AppOrg | null): Map<string, string> => new Map((o
 export const ordersFor = (goal: GoalView, role: string): OrderView[] =>
   [...goal.orders, ...goal.tasks.flatMap(t => t.orders)].filter(o => o.role === role).sort((a, b) => a.at.localeCompare(b.at));
 
+/** Sentences of backend/coordinator.ts for an order it keeps and hands over later. A test holds them to the server's. */
+const LATER = ['다음 차례에 전달합니다.', '다음에 부를 때 전달합니다.'];
+export const isQueued = (reason: string | null) => reason !== null && LATER.includes(reason);
+export const orderState = (order: Pick<OrderView, 'delivered' | 'reason'>, goal: GoalStatus): 'delivered' | 'queued' | 'undelivered' =>
+  order.delivered ? 'delivered' : isQueued(order.reason) && isActive(goal) ? 'queued' : 'undelivered';
+
 export function agentKind(status: AgentStatus, task: TaskStatus): StatusKind {
   if (status === 'working') return 'work';
   if (status === 'waiting') return 'wait';

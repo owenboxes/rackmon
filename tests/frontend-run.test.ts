@@ -1,9 +1,10 @@
 // Work graph logic against the fake server's goals.
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {AGENT_STATUSES, TASK_STATUSES, type GoalView, type TaskView} from '../shared/app-api.js';
 import {createClient} from '../frontend/core/client.js';
-import {agentKind, canChangeModel, canDecide, graph, isActive, ordersFor, roleNames} from '../frontend/run/logic.js';
+import {agentKind, canChangeModel, canDecide, graph, isActive, isQueued, orderState, ordersFor, roleNames} from '../frontend/run/logic.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
 async function load(t: TestContext, scenario: Scenario) {
@@ -29,6 +30,20 @@ test('the graph still draws when the team was removed or the settings cannot be 
   const view = graph(goal, null);
   assert.deepEqual(view.top, {id: null, agent: null});
   assert.deepEqual(view.teams.map(x => [x.id, x.name, x.container]), [['team:app', 'app', true], ['team:server', 'server', true], ['team:data', 'data', true]]);
+});
+
+test('an order the server keeps for later is queued while the work goes on, not failed', () => {
+  const server = readFileSync(new URL('../backend/coordinator.ts', import.meta.url), 'utf8');
+  for (const reason of ['다음 차례에 전달합니다.', '다음에 부를 때 전달합니다.']) {
+    assert.ok(server.includes(`'${reason}'`), 'the screen matches the server sentence: ' + reason);
+    assert.equal(isQueued(reason), true);
+    assert.equal(orderState({delivered: false, reason}, 'running'), 'queued');
+    // Once the work has ended there is no next turn.
+    for (const ended of ['done', 'unchecked', 'failed', 'stopped'] as const) assert.equal(orderState({delivered: false, reason}, ended), 'undelivered');
+  }
+  assert.equal(orderState({delivered: false, reason: '지금 실행 중이 아닙니다.'}, 'running'), 'undelivered');
+  assert.equal(orderState({delivered: true, reason: null}, 'done'), 'delivered');
+  assert.equal(isQueued(null), false);
 });
 
 test('orders to one role are gathered from every task and the goal, oldest first', () => {

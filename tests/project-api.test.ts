@@ -32,3 +32,16 @@ test('project routes isolate org, goals and settings, authenticate and close laz
   assert.deepEqual(await readdir(join(dir,'a')),[]);assert.deepEqual(await readdir(join(dir,'b')),[]);
  }finally{await projects.close();runtime.close();await runtime.cleanup();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});}
 });
+
+test('activity sums the projects already opened and opens none to count',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-project-activity-')),app=join(dir,'app');await mkdir(app);
+ const runtime=new RuntimeManager({layoutFile:join(app,'layout.json'),providers:[],onboarding:{gate:false}});await runtime.initialize();
+ t.after(async()=>{runtime.close();await runtime.cleanup();await rm(dir,{recursive:true,force:true});});
+ const counts=[2,3];let made=0;
+ const projects=createProjectApi(runtime,app,(()=>{const count=counts[made++]!;return {activityCount:()=>count,subscribeGoals(){},busy:async()=>false,close:async()=>{}};}) as never);
+ for(const name of ['a','b','c']){const repo=join(dir,name);await mkdir(repo);await runtime.addProject({name,rootCwd:repo});}
+ assert.equal(projects.activityCount(),0);assert.equal(made,0);
+ const [a,b]=runtime.projectList();projects.forProject(a!);projects.forProject(b!);
+ assert.equal(projects.activityCount(),5);assert.equal(made,2);
+ await projects.close();
+});

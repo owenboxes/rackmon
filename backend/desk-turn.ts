@@ -15,7 +15,9 @@ const toolSummary=(text:string)=>redactTerminal(text).replace(/[\r\n]/g,' ').sli
 const resumeText=(failure:NonNullable<ChatSnapshot['failure']>)=>failure==='SESSION_NOT_FOUND'?'저장된 대화를 찾을 수 없어 이어가지 못했어요.':'이어가기에 실패했어요. CLI 연결·로그인 상태를 확인해 주세요.';
 const changedIdText='대화 ID가 달라져 이어갈 수 없어요. 대화를 중지한 뒤 새로 시작해 주세요.';
 const missingIdText='현재 대화 ID를 확인할 수 없어 이어갈 수 없어요.';
-type TurnOptions={file:string;cwd:string;env:Record<string,string>;spawn?:ChatSpawn;modelArgs?:string[];sessionId?:string};
+/** args: the access arguments of the chat. They stay apart from the model ones, which change.
+ *  rule: an instruction sent ahead of the typed text, for a CLI with no argument for one. */
+type TurnOptions={file:string;cwd:string;env:Record<string,string>;spawn?:ChatSpawn;args?:readonly string[];rule?:string;modelArgs?:string[];sessionId?:string};
 
 class DeskModel {
   private pending?:ResolvedSettings;
@@ -89,6 +91,8 @@ export class CodexDeskTurn {
   }
 
   get exitedState(){return this.state==='exited';}
+  /** The reply is in but the process has not closed, so the next message cannot go yet. */
+  get closing(){return this.state==='idle'&&!!this.child;}
 
   snapshot():ChatSnapshot{
     return {items:structuredClone(this.items),state:this.state,reason:this.reason,resumed:this.resumed,...(this.failure?{failure:this.failure}:{})};
@@ -136,8 +140,8 @@ export class CodexDeskTurn {
     let rejected=false,started=false,acted=false;
     const {file,cwd,env}=this.options;
     const threadId=this.threadId;
-    const modelArgs=this.options.modelArgs??[];
-    const args=threadId?['exec','resume','--json',...modelArgs,threadId,'-']:['exec','--json',...modelArgs,'-'];
+    const modelArgs=this.options.modelArgs??[],access=this.options.args??[];
+    const args=threadId?['exec','resume','--json',...access,...modelArgs,threadId,'-']:['exec','--json',...access,...modelArgs,'-'];
     let child:ChatProcess;
     try{
       child=(this.options.spawn??spawn)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
@@ -239,9 +243,8 @@ export class CodexDeskTurn {
         if(this.resumePending)this.failure=code===1&&stderr.includes('no rollout found for thread id')?'SESSION_NOT_FOUND':'RESUME_FAILED';
         fail('Codex 프로세스가 응답을 마치지 못했어요.',false,true);
       }else{
-        const waiting=this.resumeTimer!==undefined;
         this.child=undefined;this.clearResumeTimer();stderr='';this.resumePending=false;
-        if(waiting)this.change('idle');
+        this.change('idle');
         if(!this.threadId){this.blockedReason=missingIdText;this.fail(missingIdText);}
       }
     };
@@ -327,6 +330,8 @@ export class AgyDeskTurn {
   }
 
   get exitedState(){return this.state==='exited';}
+  /** The reply is in but the process has not closed, so the next message cannot go yet. */
+  get closing(){return this.state==='idle'&&!!this.child;}
 
   snapshot():ChatSnapshot{
     return {items:structuredClone(this.items),state:this.state,reason:this.reason,resumed:this.resumed,...(this.failure?{failure:this.failure}:{})};
@@ -374,7 +379,7 @@ export class AgyDeskTurn {
     let rejected=false,started=false,acted=false;
     const {file,cwd,env}=this.options,conversationId=this.conversationId;
     const args=['--input-format','stream-json','--output-format','stream-json','--print-timeout','600s',
-      ...(this.options.modelArgs??[]),...(conversationId?['--conversation',conversationId]:[]),'-p='];
+      ...(this.options.args??[]),...(this.options.modelArgs??[]),...(conversationId?['--conversation',conversationId]:[]),'-p='];
     let child:ChatProcess;
     try{
       child=(this.options.spawn??spawn)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
@@ -484,9 +489,8 @@ export class AgyDeskTurn {
         if(this.resumePending)this.failure=code===1&&notFound&&!response?'SESSION_NOT_FOUND':'RESUME_FAILED';
         fail('AGY 프로세스가 응답을 마치지 못했어요.'+(error?' '+error:''),false,true);
       }else{
-        const waiting=this.resumeTimer!==undefined;
         this.child=undefined;this.clearResumeTimer();stderr='';this.resumePending=false;
-        if(waiting)this.change('idle');
+        this.change('idle');
         if(!this.conversationId){this.blockedReason=missingIdText;this.fail(missingIdText);}
       }
     };
@@ -500,7 +504,8 @@ export class AgyDeskTurn {
     if(stdin instanceof EventEmitter)stdin.on('error',()=>fail('AGY 입력 연결이 종료됐어요.'));
     try{
       if(!('end' in stdin)||typeof stdin.end!=='function')throw Error();
-      stdin.write(JSON.stringify({event:'user',message:{content:text}})+'\n');
+      const {rule}=this.options;
+      stdin.write(JSON.stringify({event:'user',message:{content:rule?rule+'\n\n'+text:text}})+'\n');
       if(active())stdin.end();
     }catch{fail('AGY 입력 연결이 종료됐어요.');}
   }
