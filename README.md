@@ -21,7 +21,9 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 | Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다 |
 | Work | 프로젝트마다 목표를 맡깁니다. 여러 작업을 동시에 실행하고, 겹치는 작업은 기다리게 합니다 |
 | 팀 구성하기 | 프리셋에서 시작해 팀, 에이전트, 모델, 컨테이너 사용 여부를 정합니다 |
-| 작업 그래프 | 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+| 진행 화면 | 렉이나 그래프로 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+| 남은 사용량 | AI와 계정마다 5시간·주간 한도가 얼마나 남았는지 보여 줍니다 |
+| 업데이트 | 새 버전이 나오면 알리고, 누르면 앱 안에서 받아 설치합니다 |
 
 ## 설계에서 신경 쓴 점
 
@@ -45,7 +47,8 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 
 - **컨테이너 없는 팀은 AI CLI를 권한 확인을 건너뛰는 옵션으로 실행합니다**(`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`). AI가 사용자 계정 권한으로 파일과 명령을 다룹니다. 중요한 파일이 있는 PC에서는 컨테이너 팀을 쓰세요.
 - Chat에서 파일 쓰기는 막지만, Codex는 PC의 파일을 읽을 수 있습니다.
-- Windows에서만 개발하고 시험했습니다. 설치 파일에는 서명이 없어 처음 실행할 때 Windows가 경고할 수 있습니다.
+- Windows에서만 개발하고 시험했습니다. 설치 파일에는 서명이 없어 처음 실행할 때 Windows가 경고할 수 있습니다. 업데이트 파일은 해시로만 확인합니다.
+- 앱은 하루에 한 번 GitHub에서 새 버전이 있는지 확인합니다. 설정에서 끌 수 있고, 사용자나 PC를 구별하는 값은 보내지 않습니다.
 - 알려진 약점은 [`docs/BUGS.md`](docs/BUGS.md)에 모두 적어 두었습니다.
 
 ## 시작하기
@@ -63,7 +66,7 @@ npm start            # http://127.0.0.1:4310
 ```bash
 cd desktop
 npm ci
-npm run package      # release/Rakmo-0.4.0-Setup.exe
+npm run package      # release/Rakmo-<버전>-Setup.exe
 ```
 
 시험:
