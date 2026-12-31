@@ -35,6 +35,8 @@ async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'd
   t.after(() => context.close());
   context.setDefaultTimeout(30_000);
   await context.addInitScript(value => {if (!localStorage.getItem('agent-world.lang')) localStorage.setItem('agent-world.lang', value);}, lang);
+  // These original scenarios exercise the graph; rack behavior is covered separately.
+  await context.addInitScript(() => localStorage.setItem('agent-world.team-view', 'graph'));
   const page = await context.newPage(), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => {if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());});

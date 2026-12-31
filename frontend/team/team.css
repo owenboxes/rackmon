@@ -7,6 +7,36 @@
 .tm-presets [aria-pressed=true]{border-color:var(--on);background:var(--onbg)}
 .tm-presets b{display:block}
 .tm-set{border:0;margin:0;padding:0;min-width:0}
+.tm-page-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.tm-view{display:inline-flex;flex:none;border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
+.tm-view button{padding:5px 10px;font-size:12px;border-radius:5px}
+.tm-view [aria-pressed=true]{background:var(--onbg);color:var(--on)}
+.tm-team-info,.tm-members,.tm-limits{display:grid;gap:8px;min-width:0;align-content:start}
+.tm-limits{color:var(--mute);font-size:12px;overflow-wrap:anywhere}
+.tm-limits:empty{display:none}
+.tm-limits b{font-weight:500}
+[data-layout=rack] .tm-scroll{overflow:visible;padding:12px 18px;background:var(--field);border-radius:12px;position:relative}
+[data-layout=rack] .tm-scroll:before,[data-layout=rack] .tm-scroll:after{content:"";position:absolute;top:22px;bottom:22px;width:3px;border-radius:2px;background:repeating-linear-gradient(var(--line) 0 5px,transparent 5px 22px)}
+[data-layout=rack] .tm-scroll:before{left:7px}[data-layout=rack] .tm-scroll:after{right:7px}
+[data-layout=rack] .tm-tree{width:100%;gap:10px;align-items:stretch;min-width:0}
+[data-layout=rack] .tm-stem,[data-layout=rack] .tm-col:before,[data-layout=rack] .tm-col:after{display:none}
+[data-layout=rack] .tm-teams{display:grid;gap:10px;width:100%;min-width:0}
+.aw [data-layout=rack] .tm-col{padding:0;min-width:0;width:100%}
+.aw [data-layout=rack] .tm-box{width:100%;min-width:0;display:grid;grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px;border-radius:8px;background:var(--card);border-width:1px}
+.aw [data-layout=rack] .tm-topnode{width:100%;max-width:none;border-radius:8px}
+[data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:center}
+[data-layout=rack] .tm-members{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:start}
+[data-layout=rack] .tm-node{min-width:0;border:1px solid var(--line);border-radius:7px}
+.tm-ai{display:none}
+[data-screen=team][data-layout=rack] .tm-head>.tm-ai{flex:none}
+[data-layout=rack] .tm-ai{border-radius:50%;width:22px;height:22px;display:grid;place-items:center;background:var(--onbg);color:var(--on);font-size:11px;font-weight:600}
+.tm-top-info,.tm-top-choice{display:grid;gap:7px;min-width:0}
+.aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px}
+[data-layout=rack] .tm-top-choice{grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);align-items:center}
+[data-layout=rack] .tm-top-choice>.tm-more{grid-column:2/-1}
+[data-layout=rack] .tm-box>.err,[data-layout=rack] .tm-box>.mute,[data-layout=rack] .tm-box>.tm-add{grid-column:1/-1}
+@media(max-width:1200px){.aw [data-layout=rack] .tm-box,.aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-limits{display:flex;flex-wrap:wrap}}
+@media(max-width:779px){[data-layout=rack] .tm-scroll{padding:8px 12px}[data-layout=rack] .tm-scroll:before{left:4px}[data-layout=rack] .tm-scroll:after{right:4px}[data-layout=rack] .tm-members,[data-layout=rack] .tm-top-choice{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-top-choice>.tm-more{grid-column:auto}}
 
 .tm-scroll{overflow-x:auto;padding:4px 2px 14px;min-width:0}
 .tm-tree{display:flex;flex-direction:column;align-items:center;width:max-content;min-width:100%}
@@ -66,4 +96,14 @@
   [data-screen=team] .tm-node select{font-size:16px;padding:9px 10px}
   .tm-foot button{flex:1 1 120px;text-align:center}
   .tm-add{width:100%;text-align:center}
+}
+
+[data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:5px;padding:8px;align-content:start}
+[data-screen=team][data-layout=rack] .tm-members>.tm-node>.tm-head{gap:6px}
+[data-screen=team][data-layout=rack] .tm-node .tm-more{padding:4px 6px}
+[data-screen=team][data-layout=rack] .tm-box{gap:10px;padding:10px}
+.aw [data-layout=rack] .tm-col:before,.aw [data-layout=rack] .tm-col:after{display:none}
+@media(max-width:779px){
+  [data-screen=team][data-layout=rack] :is(button,input:not([role=switch]),select,.sw){min-height:44px}
+  [data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:6px}
 }
