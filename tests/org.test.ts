@@ -100,7 +100,8 @@ test('collects independent errors and never throws for JSON', () => {
   assert.equal(validateOrg({version: 0, tenants: null, extra: 0}).errors.length, 3);
   fc.assert(fc.property(fc.jsonValue(), value => {
     for (const input of [value, {version: 1, tenants: [value], accounts: [value]},
-      {version: 1, tenants: [{teams: [{members: [value], owns: [value], coordinator: value}]}]}]) {
+      {version: 1, tenants: [{teams: [{members: [value], owns: [value], coordinator: value}]}]},
+      {version: 1, tenants: [{teams: [{container: value, members: [value], owns: [value]}]}]}]) {
       const result = validateOrg(input);
       assert.equal(result.ok, !result.errors.length);
     }
@@ -113,7 +114,7 @@ test('ownership is tenant-local while identifiers are global', () => {
   other.id = 'tenant:two';
   other.topCoordinator.id = 'role:two';
   other.teams = [{...other.teams[1], id: 'team:two',
-    coordinator: {...other.teams[1].coordinator, id: 'role:two-lead'}}];
+    coordinator: {...other.teams[1].coordinator!, id: 'role:two-lead'}}];
   org.tenants.push(other);
   assert.equal(validateOrg(org).ok, true);
   other.id = org.tenants[0].id;
@@ -282,4 +283,151 @@ test('installHook needs the own coordinator, the top beyond own files, and the u
   delete org.tenants[0].teams[0].approvals;
   org.tenants[0].preset = 'strict';
   assert.equal(requiredApprover(org, hook).level, 'human');
+});
+
+test('missing container matches container: true byte-for-byte on existing fixtures', () => {
+  const legacy = example();
+  const explicit = structuredClone(legacy);
+  explicit.tenants[0].teams[0].container = true;
+  assert.equal(JSON.stringify(validateOrg(legacy)), JSON.stringify(validateOrg(explicit)));
+  assert.equal(JSON.stringify(relationsOf(legacy)), JSON.stringify(relationsOf(explicit)));
+  assert.equal(JSON.stringify(effectiveLimits(legacy, 'team:web')), JSON.stringify(effectiveLimits(explicit, 'team:web')));
+  for (const c of [change, {...change, risk: 'mid' as const}, {...change, action: 'installHook' as const}]) {
+    assert.equal(JSON.stringify(requiredApprover(legacy, c)), JSON.stringify(requiredApprover(explicit, c)));
+  }
+});
+
+test('container flag and optional coordinator rules and refusals', () => {
+  const hostOrg = (teamPatch: Record<string, unknown> = {}): Org => {
+    const org = example();
+    org.tenants[0].teams.push({
+      id: 'team:host', name: '호스트', owns: ['docs/'], container: false,
+      members: [{id: 'role:host-dev', kind: 'worker', agent: 'claude'}],
+      ...teamPatch,
+    });
+    return org;
+  };
+
+  // Valid host teams: without coordinator (claude or codex worker, optional antigravity advisor) and with coordinator.
+  assert.deepEqual(validateOrg(hostOrg()), {ok: true, errors: [], warnings: []});
+  assert.deepEqual(validateOrg(hostOrg({
+    members: [{id: 'role:host-codex', kind: 'worker', agent: 'codex'}],
+  })), {ok: true, errors: [], warnings: []});
+  assert.deepEqual(validateOrg(hostOrg({
+    members: [
+      {id: 'role:host-dev', kind: 'worker', agent: 'claude'},
+      {id: 'role:host-adv', kind: 'advisor', agent: 'antigravity'},
+    ],
+  })), {ok: true, errors: [], warnings: []});
+  assert.deepEqual(validateOrg(hostOrg({
+    coordinator: {id: 'role:host-lead', kind: 'team-coordinator', agent: 'codex'},
+    members: [],
+  })), {ok: true, errors: [], warnings: []});
+
+  // Non-boolean container is rejected at its own path.
+  for (const bad of [null, 0, 1, 'false', 'true', {}, []]) {
+    const org = example();
+    (org.tenants[0].teams[0] as unknown as Record<string, unknown>).container = bad;
+    const res = validateOrg(org);
+    assert.equal(res.ok, false, String(bad));
+    assert.deepEqual(res.errors.map(e => e.path), ['tenants.0.teams.0.container']);
+    assert.match(res.errors[0].message, /[가-힣]/);
+  }
+
+  // Container team (explicit true or omitted) requires coordinator.
+  for (const container of [undefined, true]) {
+    const org = example();
+    if (container !== undefined) org.tenants[0].teams[0].container = container;
+    delete org.tenants[0].teams[0].coordinator;
+    const res = validateOrg(org);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.errors.map(e => e.path), ['tenants.0.teams.0.coordinator']);
+    assert.match(res.errors[0].message, /[가-힣]/);
+  }
+
+  // Host team coordinator, when present, follows the same rules (no null, no antigravity, must be team-coordinator).
+  for (const [coordinator, expectedPath] of [
+    [null, 'tenants.0.teams.1.coordinator'],
+    [{id: 'role:host-lead', kind: 'team-coordinator', agent: 'antigravity'}, 'tenants.0.teams.1.coordinator.agent'],
+    [{id: 'role:host-lead', kind: 'worker', agent: 'claude'}, 'tenants.0.teams.1.coordinator.kind'],
+  ] as const) {
+    const res = validateOrg(hostOrg({coordinator}));
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.errors.map(e => e.path), [expectedPath]);
+    assert.match(res.errors[0].message, /[가-힣]/);
+  }
+
+  // Host team without coordinator requires at least one claude or codex worker; advisors alone or empty fail.
+  for (const members of [
+    [],
+    [{id: 'role:host-adv', kind: 'advisor', agent: 'antigravity'}],
+    [{id: 'role:host-adv', kind: 'advisor', agent: 'claude'}],
+  ]) {
+    const res = validateOrg(hostOrg({members}));
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.errors.map(e => e.path), ['tenants.0.teams.1.members']);
+    assert.match(res.errors[0].message, /[가-힣]/);
+  }
+  const agyWorker = validateOrg(hostOrg({
+    members: [{id: 'role:host-w', kind: 'worker', agent: 'antigravity'}],
+  }));
+  assert.equal(agyWorker.ok, false);
+  assert.ok(agyWorker.errors.some(e => e.path === 'tenants.0.teams.1.members.0.agent'));
+});
+
+test('relationsOf omits coordinator triple only when a team has no coordinator', () => {
+  const org = example();
+  org.tenants[0].teams.push({
+    id: 'team:host', name: '호스트', owns: ['docs/'], container: false,
+    members: [
+      {id: 'role:host-dev', kind: 'worker', agent: 'claude'},
+      {id: 'role:host-adv', kind: 'advisor', agent: 'antigravity'},
+    ],
+  });
+  assert.deepEqual(relationsOf(org), [
+    ['tenant:demo', 'topCoordinator', 'role:demo-top'],
+    ['tenant:demo', 'hasTeam', 'team:web'],
+    ['team:web', 'coordinator', 'role:web-lead'],
+    ['team:web', 'hasMember', 'role:web-dev'],
+    ['team:web', 'owns', 'src/web/'],
+    ['tenant:demo', 'hasTeam', 'team:host'],
+    ['team:host', 'hasMember', 'role:host-dev'],
+    ['team:host', 'hasMember', 'role:host-adv'],
+    ['team:host', 'owns', 'docs/'],
+  ]);
+});
+
+test('requiredApprover promotes team level to top whenever an affected team has no coordinator', () => {
+  const org = example();
+  org.tenants[0].teams.push({
+    id: 'team:host', name: '호스트', owns: ['docs/'], container: false,
+    members: [{id: 'role:host-dev', kind: 'worker', agent: 'claude'}],
+  });
+  org.tenants[0].teams.push({
+    id: 'team:host-led', name: '호스트리드', owns: ['notes/'], container: false,
+    coordinator: {id: 'role:notes-lead', kind: 'team-coordinator', agent: 'claude'},
+    members: [],
+  });
+
+  const hostEdit: Change = {authorTeam: 'team:host', action: 'edit', risk: 'low', reversible: true, paths: ['docs/a.md']};
+  // peer stays peer under balanced
+  assert.deepEqual(requiredApprover(org, hostEdit), {level: 'peer', teamIds: []});
+  // ownMid (balanced -> team) promotes to top
+  assert.deepEqual(requiredApprover(org, {...hostEdit, risk: 'mid'}), {level: 'top', teamIds: []});
+  // installHook on own files (balanced -> team) promotes to top
+  assert.deepEqual(requiredApprover(org, {...hostEdit, action: 'installHook'}), {level: 'top', teamIds: []});
+  // cross-team from coordinator-less team promotes to top
+  assert.deepEqual(requiredApprover(org, {...hostEdit, paths: ['docs/a.md', 'src/web/a.ts']}), {level: 'top', teamIds: []});
+  // cross-team from container team touching coordinator-less team also promotes to top
+  assert.deepEqual(requiredApprover(org, {...change, paths: ['src/web/a.ts', 'docs/a.md']}), {level: 'top', teamIds: []});
+  // host team WITH a coordinator keeps team level
+  assert.deepEqual(
+    requiredApprover(org, {authorTeam: 'team:host-led', action: 'edit', risk: 'mid', reversible: true, paths: ['notes/a.md']}),
+    {level: 'team', teamIds: ['team:host-led']},
+  );
+  // strict ownLow (normally team) promotes to top; human/high stay safe
+  org.tenants[0].preset = 'strict';
+  assert.deepEqual(requiredApprover(org, hostEdit), {level: 'top', teamIds: []});
+  assert.deepEqual(requiredApprover(org, {...hostEdit, risk: 'high'}), {level: 'human', teamIds: []});
+  assert.deepEqual(requiredApprover(org, {...hostEdit, reversible: false}), {level: 'human', teamIds: []});
 });

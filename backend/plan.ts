@@ -252,7 +252,8 @@ export function checkPlan(
         if (rawTask.agents.length > MAX_AGENTS) error(`${tp}.agents`, '에이전트는 최대 5명까지 가능합니다.');
         if (team) {
           const subLimit = effectiveLimits(org, team.id).agents.value;
-          if (subLimit !== null && rawTask.agents.length - 1 > subLimit) {
+          const memberCount = team.coordinator ? rawTask.agents.length - 1 : rawTask.agents.length;
+          if (subLimit !== null && memberCount > subLimit) {
             error(`${tp}.agents`, '팀의 에이전트 수 제한을 넘었습니다.');
           }
         }
@@ -273,7 +274,7 @@ export function checkPlan(
             else seenRoles.add(role);
 
             if (team && !duplicate) {
-              if (j === 0) {
+              if (j === 0 && team.coordinator) {
                 if (role !== team.coordinator.id) {
                   error(`${ap}.role`, '첫 번째 에이전트는 팀 코디네이터여야 합니다.');
                 }
