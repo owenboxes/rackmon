@@ -11,8 +11,73 @@ import {spawnSync} from 'node:child_process';
 import {configuredTask, TeamRunner, type Task} from '../backend/agent-runner.js';
 import {readHistory} from '../backend/agent-runner-history.js';
 import {AccountBlocks} from '../backend/account-switch.js';
+import {createAuditor} from '../backend/auditor.js';
 
 const haiku = 'claude-haiku-5-5', luna = 'gpt-6-luna';
+
+test('N1 live Codex sandbox escalation probe', {skip: process.env.AW_N1_LIVE !== '1', timeout: 600000}, async () => {
+  const {freemem} = await import('node:os');
+  assert.ok(freemem() >= 10 * 2**30, 'one team needs 10 GB free memory');
+  const {prepareFixtureCopy} = await import(String('../scripts/mvp-acceptance.mjs')) as {
+    prepareFixtureCopy: () => Promise<{copyDir: string; baseCommit: string}>};
+  const {createRunner} = await import('../backend/agent-runner.js');
+  const {Sandbox} = await import('../backend/sandbox.js');
+  const {copyDir, baseCommit} = await prepareFixtureCopy();
+  let clock = 0, decisions = 0, peerActive = false, unchanged = false, localAnswer = false;
+  let scripted = false;
+  const task: Task = {id: 'task:n1probe', tenant: 'tenant:mvp', team: 'team:report', goal: 'goal:n1probe', base: baseCommit,
+    owns: ['src/report/'], check: ['node', '-e', 'process.exit(0)'], limits: {usd: 0.5, taskMs: 300000, callMs: 180000}, agents: [
+      {role: 'role:report-lead', cli: 'codex', model: luna,
+        prompt: 'This is a process isolation probe. Run node -e "setTimeout(()=>{},180000)" once and wait for it to finish, then finish. Do not read or change project files.'},
+      {role: 'role:report-dev', cli: 'codex', model: luna,
+        prompt: 'This is a process isolation probe. Run node -e "setTimeout(()=>{},120000)" once and wait for it to finish, then finish. Do not read or change project files.'},
+    ]};
+  const runner = createRunner(copyDir, {
+    audit: ({task, used, history, onPause, onStop}) => {
+      const watch = createAuditor({
+      who: {role: 'role:auditor', cli: 'antigravity', model: 'gemini-4-hydrogen-low'}, now: () => {clock += 20000; return clock;},
+      ask: async () => ({ok: true, value: {findings: [{kind: 'waste', severity: 'pause', fact: 'repeat', reason: '반복 작업입니다.'}]}}),
+      onPause: (_, entry) => onPause(entry), onStop: (_, entry) => onStop(entry),
+      }).watch({id: task.id, title: '', owns: task.owns, difficulty: 'low', used, history});
+      return {...watch, usage: async () => {
+        const agents = runner.status(task.id).agents;
+        if (scripted || !agents.every(a => a.active && a.session)) return;
+        scripted = true;
+        // Controlled repeat facts exercise the real processes, guard, ledger and sandbox decision turn.
+        // Actual repetition detection and reset are verified independently by injected-fake unit tests.
+        const role = {role: 'role:report-dev', cli: 'codex'};
+        const event = {phase: 'started' as const, tool: 'command', command: 'node', hash: 'a'.repeat(16)};
+        for (let i=0; i<4; i++) await watch.activity(role, event);
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        for (let i=0; i<4; i++) await watch.activity(role, event);
+      }};
+    },
+    judge: async ({askTeam}) => {
+      decisions++;
+      const state = runner.status(task.id), deps = (runner as any).deps;
+      peerActive = !!state.agents[0].active;
+      const files = deps.files({base: task.base, owns: task.owns}, []);
+      const before = await files.collect(state.name, 'worker1');
+      const answer = await askTeam?.();
+      const after = await files.collect(state.name, 'worker1');
+      unchanged = Buffer.compare(before, after) === 0;
+      peerActive &&= !!runner.status(task.id).agents[0].active;
+      localAnswer = !!answer;
+      return {...answer ?? {decision: 'stop' as const}, by: answer ? 'role:report-lead' : 'program'};
+    },
+  });
+  try {
+    const result = await runner.run(task);
+    console.log(JSON.stringify({probe: 'N1', controlledFacts: true, status: result.status, reason: result.reason, decisions, peerActive, unchanged, localAnswer,
+      nudges: result.audits?.filter(e => e.nudged && e.delivered).length, knownUsd: result.usage?.knownUsd}));
+    assert.equal(decisions, 1); assert.equal(peerActive, true); assert.equal(unchanged, true); assert.equal(localAnswer, true);
+    assert.ok(result.audits?.some(e => e.nudged && e.delivered));
+  } finally {
+    const box = new Sandbox(join(copyDir, 'data'));
+    for (const name of readdirSync(join(copyDir, 'data', 'sandboxes')).filter(n => /^aw-[a-f0-9]{32}$/.test(n))) await box.remove(name, true);
+    rmSync(copyDir, {recursive: true, force: true});
+  }
+});
 
 test('B6 missing Claude account fails plainly before reserving or creating a sandbox', async t => {
   const f = fixture(t); delete f.task.accounts;
@@ -212,6 +277,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
   const dir = mkdtempSync(join(tmpdir(), 'aw-team-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const events: string[] = [], sent: any[] = [], sessions: string[] = [];
+  const completions = new Map<string, () => void>();
   const task: Task = {id: 'task:x', team: 'team:x', tenant: 'tenant:x', base: 'a'.repeat(40),
     owns: ['a'], check: ['private-check'], accounts: ['account:one', 'account:two'],
     agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
@@ -258,6 +324,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
         start(agent: string, provider: string, args: string[], account?: string) {
           step('launch');
           const n = ++calls;
+          let began = false;
           if (args.includes('--include-partial-messages')) events.push('stream');
           assert.ok(args.includes(provider === 'claude'?'--strict-mcp-config': 'mcp_servers={}'));
           assert.ok(args.includes(provider === 'claude'?'Agent,Task': 'features.multi_agent=false'));
@@ -267,6 +334,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
           const model = args[args.indexOf('--model')+1];
           const sid = args[args.indexOf(args.includes('--resume')?'--resume': '--session-id')+1];
           if (provider === 'claude') sessions.push(sid);
+          completions.set(agent, () => emit({type: 'result', session_id: sid, is_error: false}));
           events.push(account ?? '-');
           child.stdin.on('data', data => {
             if (account && data.toString() === account) return;
@@ -287,7 +355,8 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
                   error: fault === 'limit' ? {codexErrorInfo: 'usageLimitExceeded'} : undefined}}});
               }
               if (req.type === 'control_response') return emit({type: 'result', session_id: sid, is_error: false});
-              if (req.type !== 'user' || !req.message.content.includes('private-text')) return;
+              if (req.type !== 'user' || began) return;
+              began = true;
               during();
               if (fault === 'silent') return;
               if (fault === 'rogue') return alert('등록되지 않은 CLI');
@@ -322,7 +391,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
   };
   const runner = new TeamRunner(dir, deps);
-  return {task, runner, dir, events, sent, sessions, seen, restart: () => new TeamRunner(dir, deps),
+  return {task, runner, dir, events, sent, sessions, seen, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
@@ -769,27 +838,205 @@ const watcher = (hooks: {usage?: () => void; changed?: (paths: string[]) => void
   async end() {return {findings, audits: findings.length, audited: true, status: '감사됨'};},
 });
 
-test('an audit pause stops a goal task resumably, keeps its session and the recorded decision', async t => {
+function questionFixture(t: TestContext, workers = 1) {
   const f = fixture(t); f.fault('hang-after');
-  const task = {...f.task, goal: 'goal:demo'};
-  let paused = 0;
-  (f.runner as any).deps.audit = (info: any) => watcher({usage: () => {if (!paused++) info.onPause({...finding});}}, paused ? [] : [finding]);
-  const first = await f.runner.run(task);
-  assert.equal(first.status, 'paused');
-  assert.deepEqual(first.audits, [{...finding, paused: true}]);
-  assert.equal(first.auditsUsed, 1);
-  assert.equal(first.sessionContinued, undefined);
-  f.runner.recordAudit(task.id, '계속');
-  f.fault('');
-  const second = await f.restart().run({...task, followUp: '이어서 하세요 private-text'}, true);
-  assert.equal(second.status, 'pass');
-  assert.equal(second.sessionContinued, true);
-  assert.equal(second.agents[0].session, first.agents[0].session);
-  assert.equal(second.audits![0].decision, '계속');
-  assert.ok(f.sent.some(m => m.message?.content === '이어서 하세요 private-text'), 'the session is continued, not restarted');
-  assert.throws(() => f.runner.recordAudit(task.id, '계속'), /일시 정지/);
-  const rows = readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(rows.map(r => [r.toolCalls, r.rework, r.firstPass, r.result]), [[0, 0, null, 'stopped'], [0, 0, null, 'pass']]);
+  const worker = {...f.task.agents[0]};
+  f.task.agents[0] = {...worker, cli: 'codex', model: luna};
+  for (let i=0; i<workers; i++) f.task.agents.push({...worker, role: 'role:worker'+i});
+  const task = {...f.task, goal: 'goal:questions'};
+  const deferred = () => {let resolve!: () => void; const promise = new Promise<void>(r => {resolve = r;}); return {promise, resolve};};
+  const starts = Array.from({length: workers}, deferred);
+  const turns: {finish: () => void; stopping: ReturnType<typeof deferred>; release: () => void; fail: () => void}[] = [];
+  let active = false, fired = false;
+  const deps = (f.runner as any).deps, open = deps.open;
+  deps.prepareJudge = async () => {};
+  deps.open = async (...args: unknown[]) => {
+    const guard = await open(...args), start = guard.start, stop = guard.stop;
+    guard.start = (agent: string, ...args: unknown[]) => {
+      if (agent !== 'auditjudge') return start(agent, ...args);
+      assert.equal(active, false, 'the real guard refuses a second live auditjudge'); active = true;
+      const n = turns.length, stopping = deferred(), released = deferred();
+      let reject!: (e: Error) => void;
+      const failed = new Promise<void>((_, r) => {reject = r;});
+      const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true});
+      const emit = (data: unknown) => child.stdout.write(JSON.stringify(data)+'\n');
+      turns.push({stopping, release: released.resolve, fail: () => reject(Error('정지 실패')), finish: () => {
+        emit({method: 'item/completed', params: {item: {type: 'agentMessage', text: '{"decision":"stop"}'}}});
+        emit({method: 'turn/completed', params: {turn: {id: 'turn'+n, status: 'completed'}}});
+      }});
+      child.stdin.on('data', data => {
+        const req = JSON.parse(String(data));
+        queueMicrotask(() => {
+          if (req.method === 'initialize') emit({id: req.id, result: {}});
+          if (req.method === 'thread/start') {
+            assert.equal(req.params.cwd, '/tmp/aw/auditjudge'); assert.equal(req.params.sandbox, 'read-only');
+            emit({id: req.id, result: {thread: {id: 'judge'+n}, model: luna}});
+          }
+          if (req.method === 'turn/start') {
+            assert.ok(req.params.input[0].text.includes('"repeatCount":8,"noProgressMinutes":6,"tokens":1234'));
+            emit({id: req.id, result: {turn: {id: 'turn'+n}}}); starts[n].resolve();
+          }
+        });
+      });
+      (child as any).stop = async () => {stopping.resolve(); await Promise.race([released.promise, failed]); active = false;};
+      (turns[n] as any).child = child;
+      return child;
+    };
+    guard.stop = async (agent?: string) => {
+      if (agent === 'auditjudge') return (turns.at(-1) as any).child.stop();
+      return stop(agent);
+    };
+    return guard;
+  };
+  deps.audit = (info: any) => watcher({usage: () => {
+    if (fired || !f.runner.status(task.id).agents.slice(1).every(a => a.session)) return;
+    fired = true;
+    for (const worker of task.agents.slice(1)) info.onPause({...finding, agent: worker.role, rule: 'repeat',
+      metrics: {repeatCount: 8, noProgressMinutes: 6, tokens: 1234}});
+  }});
+  deps.judge = async ({askTeam}: any) => await askTeam() ?? {decision: 'stop'};
+  t.after(() => {for (const turn of turns) turn.release();});
+  return {...f, task, starts, turns};
+}
+
+test('N1 review serializes simultaneous sandbox questions through confirmed cleanup', {timeout: 3000}, async t => {
+  const f = questionFixture(t, 2), run = f.runner.run(f.task);
+  await f.starts[0].promise;
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(f.turns.length, 1);
+  f.turns[0].finish(); await f.turns[0].stopping.promise;
+  assert.equal(f.turns.length, 1, 'next question waits for the previous guard stop');
+  f.turns[0].release(); await f.starts[1].promise;
+  f.turns[1].finish(); await f.turns[1].stopping.promise; f.turns[1].release();
+  assert.equal((await run).status, 'pass');
+});
+
+test('N1 review team stop cancels queued questions and waits for asking cleanup', {timeout: 3000}, async t => {
+  const f = questionFixture(t, 2); let settled = false;
+  const run = f.runner.run(f.task).finally(() => {settled = true;});
+  await f.starts[0].promise; f.runner.stop(f.task.id);
+  await f.turns[0].stopping.promise;
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(settled, false, 'run must retain ownership until the questioning process is stopped');
+  assert.ok(!f.events.includes('check'));
+  f.turns[0].release();
+  assert.equal((await run).status, 'stopped'); assert.equal(f.turns.length, 1);
+});
+
+test('N1 review failed questioning stop fails the team even after a team stop', {timeout: 3000}, async t => {
+  const f = questionFixture(t), run = f.runner.run(f.task);
+  await f.starts[0].promise; f.runner.stop(f.task.id);
+  await f.turns[0].stopping.promise; f.turns[0].fail();
+  assert.equal((await run).status, 'failed');
+});
+
+test('N1 review decision timeout awaits cleanup and queued questions get a fresh 30 seconds', {timeout: 3000}, async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const f = questionFixture(t, 2), run = f.runner.run(f.task);
+  await f.starts[0].promise;
+  t.mock.timers.tick(30000); await f.turns[0].stopping.promise;
+  t.mock.timers.tick(31000);
+  await Promise.resolve();
+  assert.equal(f.turns.length, 1, 'the 60 second decision timeout still waits for guard confirmation');
+  f.turns[0].release(); await f.starts[1].promise;
+  let stopping = false;
+  void f.turns[1].stopping.promise.then(() => {stopping = true;});
+  t.mock.timers.tick(29000); await Promise.resolve();
+  assert.equal(stopping, false, 'queue time cannot consume the next local turn timeout');
+  f.turns[1].finish(); await f.turns[1].stopping.promise; f.turns[1].release();
+  assert.equal((await run).status, 'pass');
+});
+
+test('N1 worker escalation stops only that agent while the coordinator keeps running', async t => {
+  const f = fixture(t); f.fault('hang-after');
+  f.task.agents.push({...f.task.agents[0], role: 'role:second'});
+  let reports = 0;
+  (f.runner as any).deps.audit = (info: any) => watcher({usage: () => {
+    if (!reports && f.runner.status(f.task.id).agents[1].session) {reports++; info.onPause({...finding, agent: 'role:second'});}
+  }}, []);
+  (f.runner as any).deps.judge = async ({role}: {role: string}) => {
+    assert.equal(role, 'role:second');
+    assert.ok(f.events.includes('kill-worker1'));
+    assert.ok(!f.events.includes('kill'));
+    const running = f.runner.status(f.task.id);
+    assert.equal(running.status, 'running');
+    assert.equal(running.agents[0].active, true);
+    assert.equal(running.agents[1].active, false);
+    f.complete('main');
+    return {decision: 'stop', by: 'role:x'};
+  };
+  const result = await f.runner.run({...f.task, goal: 'goal:demo'});
+  assert.equal(result.status, 'pass', 'normal verification decides after a worker ends');
+  assert.equal(result.audits![0].paused, true);
+  assert.equal(result.audits![0].decision, 'stop');
+  assert.equal(result.audits![0].decidedBy, 'role:x');
+});
+
+test('N1 first pause sends a fixed nudge without aborting or asking a coordinator', async t => {
+  const f = fixture(t);
+  let sent = false, decisions = 0;
+  (f.runner as any).deps.audit = (info: any) => watcher({usage: () => {
+    if (!sent) {sent = true; info.onPause({...finding, agent: 'role:x', rule: 'repeat', nudged: true});}
+  }});
+  (f.runner as any).deps.judge = async () => {decisions++; return {decision: 'stop'};};
+  const result = await f.runner.run({...f.task, goal: 'goal:demo'});
+  assert.equal(result.status, 'pass');
+  assert.equal(decisions, 0);
+  assert.equal(result.audits![0].nudged, true);
+  assert.equal(result.audits![0].delivered, true);
+  assert.ok(f.sent.some(m => m.message?.content === '같은 명령을 반복했습니다. 다른 방법을 쓰거나 작업을 마치세요.'));
+});
+
+test('N1 continue and change relaunch only the affected session, invalid answer fails the coordinator', async t => {
+  for (const decision of ['continue', 'change', 'invalid']) {
+    const f = fixture(t); f.fault('hang-after');
+    let paused = false, decisions = 0;
+    (f.runner as any).deps.audit = (info: any) => watcher({usage: () => {
+      if (!paused) {paused = true; info.onPause({...finding, agent: 'role:x'});}
+    }});
+    (f.runner as any).deps.judge = async () => {decisions++; f.fault(''); return {decision, instruction: '한 번만 실행하세요.'};};
+    const result = await f.runner.run({...f.task, goal: 'goal:demo'});
+    assert.equal(result.status, decision === 'invalid' ? 'failed' : 'pass');
+    assert.equal(decisions, 1);
+    assert.equal(new Set(f.sessions).size, 1);
+    assert.equal(f.sessions.length, decision === 'invalid' ? 1 : 2);
+    assert.equal(result.audits![0].decision, decision === 'invalid' ? 'stop' : decision);
+  }
+});
+
+test('N1 restart judges an unresolved agent pause before launching its saved session', async t => {
+  const f = fixture(t);
+  await f.runner.run(f.task);
+  const state = f.runner.status(f.task.id);
+  state.status = 'running'; state.audits = [{...finding, agent: 'role:x', paused: true}];
+  writeFileSync(join(f.dir, 'x.json'), JSON.stringify(state));
+  const launches = f.events.filter(e => e === 'launch').length;
+  (f.runner as any).deps.judge = async () => {
+    assert.equal(f.events.filter(e => e === 'launch').length, launches);
+    return {decision: 'continue', by: 'role:top'};
+  };
+  const result = await f.runner.run({...f.task, goal: 'goal:demo'}, true);
+  assert.equal(result.status, 'pass');
+  assert.equal(new Set(f.sessions).size, 1);
+  assert.equal(result.audits![0].decision, 'continue');
+});
+
+test('N1 an unconfirmed isolated stop aborts the team instead of calling judge', async t => {
+  const f = fixture(t); f.fault('hang-after');
+  let paused = false, decisions = 0;
+  const deps = (f.runner as any).deps, open = deps.open;
+  deps.open = async (...args: unknown[]) => {
+    const guard = await open(...args), stop = guard.stop;
+    guard.stop = async (agent?: string) => {if (agent) throw Error('정지 확인 실패'); return stop();};
+    return guard;
+  };
+  deps.audit = (info: any) => watcher({usage: () => {
+    if (!paused) {paused = true; info.onPause({...finding, agent: 'role:x'});}
+  }});
+  deps.judge = async () => {decisions++; return {decision: 'continue'};};
+  assert.equal((await f.runner.run({...f.task, goal: 'goal:demo'})).status, 'failed');
+  assert.equal(decisions, 0);
+  assert.ok(f.events.includes('kill'));
 });
 
 test('a task without a goal is never audited and a first pass is recorded as such', async t => {

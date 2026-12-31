@@ -135,6 +135,9 @@ type Options = {
   allow: () => boolean;
   launch: (args: string[]) => ReturnType<Launch>;
   warning: (send: () => void) => void;
+  message?: (send: (text: string) => Promise<boolean>) => void;
+  answer?: (text: string) => void;
+  readOnly?: boolean;
   limit?: (resetAt?: number) => void;
   loginFailed?: () => void;
   activity?: (event: Activity) => void;
@@ -181,9 +184,13 @@ export function runCli(o: Options) {
   return new Promise<boolean>(resolve => {
     let ended = false, buffer = '', session = o.session ?? (claude ? o.initial : undefined), model = o.model, turn = '', ready = false;
     let resetAt: number | undefined;
+    let messageId = 100;
+    const messages = new Map<number, (ok: boolean) => void>();
     const finish = (ok = false) => {
       if (ended) return;
       ended = true;
+      for (const done of messages.values()) done(false);
+      messages.clear();
       o.signal.removeEventListener('abort', abort);
       child.stdin.end();
       resolve(ok && ready);
@@ -264,6 +271,9 @@ export function runCli(o: Options) {
       }
     }
     function receiveCodex(m: Row) {
+      if (typeof m.id === 'number' && messages.has(m.id)) {
+        messages.get(m.id)!(!m.error); messages.delete(m.id); return;
+      }
       const p = row(m.params), result = row(m.result);
       if (m.error && m.id !== 4) {
         if (row(row(m.error).data).codexErrorInfo === 'usageLimitExceeded') o.limit?.(resetAt);
@@ -297,7 +307,8 @@ export function runCli(o: Options) {
       if (m.id === 1) {
         send({method: 'initialized', params: {}});
         send({id: 2, method: session?'thread/resume': 'thread/start', params: {...(session?{threadId: session}: {}),
-          model, approvalPolicy: 'never', sandbox: 'danger-full-access', config: {'features.multi_agent': false, mcp_servers: {}}}});
+          model, approvalPolicy: 'never', sandbox: o.readOnly ? 'read-only' : 'danger-full-access',
+          ...(o.workFolder ? {cwd: o.workFolder} : {}), config: {'features.multi_agent': false, mcp_servers: {}}}});
       } else if (m.id === 2) {
         identify(row(result.thread).id, result.model);
         send({id: 3, method: 'turn/start', params: {threadId: session, model: o.model, effort: 'low', input: input(o.prompt)}});
@@ -315,6 +326,8 @@ export function runCli(o: Options) {
         const outcome = row(p.turn);
         if (outcome.id === turn && outcome.status === 'failed' && row(outcome.error).codexErrorInfo === 'usageLimitExceeded') o.limit?.(resetAt);
         finish(!!turn && outcome.id === turn && outcome.status === 'completed');
+      } else if (m.method === 'item/completed' && row(p.item).type === 'agentMessage' && typeof row(p.item).text === 'string') {
+        o.answer?.(row(p.item).text as string);
       } else if (m.method && m.id !== undefined) send({id: m.id, error: {code: -32601, message: '지원하지 않습니다.'}});
     }
     child.once('error', abort).once('close', abort);
@@ -337,6 +350,16 @@ export function runCli(o: Options) {
     if (o.signal.aborted) return abort();
     o.warning(() => claude ? user(save) : turn && send({id: 4, method: 'turn/steer',
       params: {threadId: session, expectedTurnId: turn, input: input(save)}}));
+    o.message?.(text => {
+      if (ended || !ready || (!claude && !turn)) return Promise.resolve(false);
+      if (claude) {user(text); return Promise.resolve(true);}
+      return new Promise<boolean>(resolve => {
+        const id = ++messageId;
+        const timer = setTimeout(() => {messages.delete(id); resolve(false);}, 5000);
+        messages.set(id, ok => {clearTimeout(timer); resolve(ok);});
+        send({id, method: 'turn/steer', params: {threadId: session, expectedTurnId: turn, input: input(text)}});
+      });
+    });
     if (claude) {
       send({type: 'control_request', request_id: randomUUID(), request: {subtype: 'initialize',
         hooks: {PreToolUse: [{hookCallbackIds: ['budget']}]}}});

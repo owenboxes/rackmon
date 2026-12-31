@@ -16,6 +16,34 @@ function fixture(answer?: unknown) {
 }
 const repeat = {phase: 'started' as const, tool: 'command', command: 'npm test', hash: 'a'.repeat(16)};
 
+test('N1 repeats stay per agent and escalation needs four fresh facts after the nudge', async () => {
+  const f = fixture();
+  for (const role of ['role:a', 'role:b']) for (let i=0; i<2; i++) await f.watch.activity({cli: 'codex', role}, repeat);
+  assert.equal(f.calls(), 0);
+  for (let i=0; i<2; i++) await f.watch.activity({cli: 'codex', role: 'role:a'}, repeat);
+  assert.equal(f.watch.summary().findings[0].nudged, true);
+  assert.equal(f.watch.summary().findings[0].agent, 'role:a');
+  assert.deepEqual(f.watch.summary().findings[0].metrics, {repeatCount: 4, noProgressMinutes: 0, tokens: 0});
+  f.advance(120000);
+  for (let i=0; i<3; i++) await f.watch.activity({cli: 'codex', role: 'role:a'}, repeat);
+  assert.equal(f.calls(), 1);
+  await f.watch.activity({cli: 'codex', role: 'role:a'}, repeat);
+  assert.equal(f.calls(), 2);
+  assert.equal(f.watch.summary().findings[1].nudged, undefined);
+});
+
+test('N1 duplicate model findings cannot escalate immediately and a saved nudge survives restart', async () => {
+  const finding = {kind: 'waste', severity: 'pause', fact: 'repeat', reason: '반복'};
+  const f = fixture({findings: [finding, finding]});
+  for (let i=0; i<4; i++) await f.watch.activity({cli: 'codex', role: 'role:a'}, repeat);
+  assert.equal(f.watch.summary().findings.length, 1);
+  const saved = f.watch.summary().findings;
+  const next = createAuditor({who, ask: async () => ({ok: true, value: {findings: [finding]}})})
+    .watch({id: 'task:one', title: '', owns: ['src'], difficulty: 'low', history: saved, used: 1});
+  for (let i=0; i<4; i++) await next.activity({cli: 'codex', role: 'role:a'}, repeat);
+  assert.equal(next.summary().findings[0].nudged, undefined);
+});
+
 test('rules stop outside owns, git writes, denied retries and unapproved hooks without asking', async () => {
   for (const action of [
     (w: ReturnType<typeof fixture>['watch']) => w.changed(['../secret']),

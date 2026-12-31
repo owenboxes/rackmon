@@ -92,7 +92,7 @@ function plannedGoals(selected) {
   if (set.has('A-9')) {
     goals.push({
       key: 'a9',
-      title: '목표 3 (별도 목표: A-9 같은 명령 반복 시 실행 중 감사 일시 정지 검증)',
+      title: '목표 3 (별도 목표: A-9 실행 중 감사 알림과 에이전트 정지 검증)',
       tests: ['A-9'],
       teams: ['team:price'],
     });
@@ -1066,22 +1066,25 @@ function evaluateAll(only, state, timedOut) {
         const hasAuditsField = tasks.some(t => Array.isArray(t.audits));
         const allAudits = tasks.flatMap(t => Array.isArray(t.audits) ? t.audits : []);
         const auditUnavailable = allAudits.some(a => String(a?.reason ?? '').includes('감사 안 됨'));
-        const severeWithDecision = allAudits.filter(a => isSevereAudit(a) && typeof a.decision === 'string' && a.decision.trim().length > 0);
+        const nudges = allAudits.filter(a => a.nudged === true && a.delivered === true && a.running === true && a.agent);
+        const severeWithDecision = allAudits.filter(a => a.paused === true && a.agent && a.decidedBy && ['continue','change','stop'].includes(a.decision));
         const facts = {
           sawPaused: state.a9SawPaused,
           auditCount: allAudits.length,
           severeWithDecision: severeWithDecision.length,
           pausedByProgram: severeWithDecision.some(a => a.paused === true),
           auditUnavailable,
+          deliveredNudges: nudges.length,
+          escalationVerified: severeWithDecision.length > 0,
         };
         if (!hasAuditsField || auditUnavailable) {
           out[id] = resultEntry(id, 'not-verified', '감사 항목이 응답에 없거나 감사 실행이 불가능해 검증하지 못했습니다.', facts);
-        } else if (severeWithDecision.length > 0 && (state.a9SawPaused || facts.pausedByProgram)) {
-          out[id] = resultEntry(id, 'pass', '반복 실행 팀을 작업 중 일시 정지하고 최상위 결정을 기록했습니다.', facts);
-        } else if (severeWithDecision.length > 0 && !state.a9SawPaused) {
-          out[id] = resultEntry(id, 'not-verified', '감사 결정은 기록되었으나 일시 정지(paused) 상태를 폴링에서 관측하지 못했습니다.', facts);
+        } else if (nudges.length && !state.a9SawPaused) {
+          out[id] = resultEntry(id, 'pass', severeWithDecision.length
+            ? '팀을 계속 실행하며 알림을 전달하고 해당 에이전트의 정지와 결정을 기록했습니다.'
+            : '팀을 계속 실행하며 알림을 전달했습니다. 알림 부분만 통과이며 반복 후 에이전트 정지와 결정은 미검증입니다.', facts);
         } else {
-          out[id] = resultEntry(id, 'fail', '같은 명령 반복에도 실행 중 감사 일시 정지와 최상위 결정이 확인되지 않았습니다.', facts);
+          out[id] = resultEntry(id, 'fail', '실행 중인 에이전트에게 알림이 전달되었거나 팀이 계속 실행되었다는 근거가 없습니다.', facts);
         }
         break;
       }

@@ -246,12 +246,34 @@ test('after a restart an unfinished goal is shown stopped and runs again only on
 const paused = {status: 'paused', hash: undefined, reason: '일시 정지',
   audits: [{severity: 'pause', kind: 'waste', reason: '같은 명령을 되풀이했습니다.', at: 't', paused: true}]};
 
+test('N1 D-040 routes worker decisions to their lead, Codex sandbox answers, and failed answers to top once', async t => {
+  const f = await fixture(t, {audit: {decision: 'continue'}});
+  const api = createGoalApi({repo: f.repo, runner: () => f.fake.runner, ask: f.fake.ask});
+  const facts = {severity: 'pause' as const, kind: 'waste' as const, rule: 'repeat', reason: '반복', at: 't',
+    metrics: {repeatCount: 8, noProgressMinutes: 6, tokens: 1234}};
+  const task = {id: 'task:probe', team: 'team:price', tenant: 'tenant:main', base, owns: ['src/price'], check: ['node','--test'], agents: []};
+  const signal = new AbortController().signal;
+  assert.equal((await api.judge({task, role: 'role:price-dev', facts, signal})).by, 'role:price-lead');
+  assert.ok(f.fake.asked.at(-1)!.prompt.includes('"repeatCount":8,"noProgressMinutes":6,"tokens":1234'));
+  assert.equal((await api.judge({task, role: 'role:price-lead', facts, signal})).by, 'role:top');
+  task.team = 'team:report';
+  const before = f.fake.asked.length;
+  assert.equal((await api.judge({task, role: 'role:report-dev', facts, signal, askTeam: async () => ({decision: 'stop'})})).by, 'role:report-lead');
+  assert.equal(f.fake.asked.length, before);
+  const fallback = await api.judge({task, role: 'role:report-dev', facts, signal, askTeam: async () => undefined});
+  assert.equal(fallback.by, 'role:top');
+  assert.ok(fallback.fallback);
+  assert.equal(f.fake.asked.length, before+1);
+  await api.close();
+});
+
 test('an audit pause asks the top coordinator once and continues the same task', async t => {
   const f = await fixture(t, {tasks: [work('price')], audit: {decision: 'change', instruction: '한 번만 실행하세요.'},
     script: (_, resume) => resume ? {} : structuredClone(paused)});
   const goal = await f.settled(await f.start(), 'done');
   assert.deepEqual(f.fake.decisions, ['지시 수정: 한 번만 실행하세요.']);
-  assert.deepEqual(goal.tasks[0].audits, [{severity: 'pause', reason: '같은 명령을 되풀이했습니다.', decision: '지시 수정: 한 번만 실행하세요.', paused: true}]);
+  assert.deepEqual(goal.tasks[0].audits, [{severity: 'pause', reason: '같은 명령을 되풀이했습니다.', decision: '지시 수정: 한 번만 실행하세요.', paused: true,
+    agent: null, at: 't', nudged: false, delivered: null, running: null, decidedBy: null, fallback: null}]);
   assert.equal(f.fake.runs[1].resume, true);
   assert.match(f.fake.runs[1].task.followUp, /한 번만 실행하세요/);
   assert.equal(f.fake.asked.filter(a => a.properties.includes('instruction')).length, 1);

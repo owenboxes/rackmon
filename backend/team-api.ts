@@ -51,7 +51,7 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
   const orgFile = join(repo, 'data', 'org', 'org.json');
   // One runner per server: it holds the verified patches that the later approval step applies.
   let instance = injected, goals: GoalApi | undefined;
-  const runner = () => instance ??= createRunner(repo, {audit: goals?.audit});
+  const runner = () => instance ??= createRunner(repo, {audit: goals?.audit, judge: goals?.judge});
   goals = makeGoals?.({repo, runner: () => runner() as TeamRunner});
   // Keys are lower case because Windows file names ignore case.
   const running = new Map<string, Run>(), failures = new Map<string, {id: string; reason: string}>();
@@ -198,9 +198,12 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
     const summary = summarizeRuns(team.runs, hourly);
     const usd = Number(top.reduce((sum, r) => sum + (r.usd ?? 0), 0).toFixed(12));
     summary.costCoverage.minimumUsd += usd;
-    // A goal call never has a complete cost, so no price per success can be told with one.
-    if (top.length) {summary.costPerSuccess = null; summary.breakEvenMinutes = null;}
-    return {...summary, coordinator: {calls: top.length, usd, unknown: top.filter(r => r.usd === null).length}, skipped};
+    const successes = summary.success.samples * (summary.success.rate ?? 0);
+    const known = [...team.runs, ...top].some(r => r.usd !== null);
+    summary.costPerSuccess = successes && known ? summary.costCoverage.minimumUsd / successes : null;
+    summary.breakEvenMinutes = summary.costPerSuccess !== null && hourly ? summary.costPerSuccess / hourly * 60 : null;
+    const partial = [...team.runs, ...top].some(r => r.usd === null || r.quality !== 'complete');
+    return {...summary, partial, coordinator: {calls: top.length, usd, unknown: top.filter(r => r.usd === null).length}, skipped};
   }
 
   async function route(method: string, path: string, params: URLSearchParams, body: () => Promise<unknown>): Promise<[number, unknown]> {

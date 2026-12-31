@@ -241,6 +241,15 @@ test('ROI adds the top coordinator calls of goals to the cost, not to the tasks'
   assert.equal(Number(body.costCoverage.minimumUsd.toFixed(9)), 0.17);
   assert.deepEqual([body.samples, body.success.samples, body.success.rate, body.skipped], [2, 2, 0.5, 1]);
   assert.deepEqual(body.coordinator, {calls: 2, usd: 0.05, unknown: 0});
-  assert.deepEqual([body.costPerSuccess, body.breakEvenMinutes], [null, null], 'partial costs give no price per success');
+  assert.ok(Math.abs(body.costPerSuccess - 0.17) < 1e-9);
+  assert.ok(Math.abs(body.breakEvenMinutes - 1.02) < 1e-9);
+  assert.equal(body.partial, true);
+  await writeFile(join(repo, 'data', 'goals', 'demo.runs.jsonl'), record('run:goal_a', null, null, 'unknown'));
+  const partial = (await call('GET', '/api/roi?hourlyValue=10')).body;
+  assert.ok(Math.abs(partial.costPerSuccess - 0.12) < 1e-9);
+  assert.equal(partial.partial, true);
+  await writeFile(join(repo, 'data', 'teams', 'runs.jsonl'), record('run:one', 'task:one', null, 'pass'));
+  const unknown = (await call('GET', '/api/roi?hourlyValue=10')).body;
+  assert.deepEqual([unknown.costPerSuccess, unknown.breakEvenMinutes], [null, null]);
 });
 

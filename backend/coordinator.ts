@@ -13,7 +13,8 @@ import {effectiveLimits, type Org} from '../shared/org.mjs';
 
 export type Goal = {id: string; tenant: string; text: string; base: string; check: string[]; limits?: Task['limits']};
 export type GoalTask = Task;
-export type AuditRecord = {severity: string; kind?: string; reason: string; at?: string; paused?: boolean; decision?: string};
+export type AuditRecord = {severity: string; kind?: string; reason: string; at?: string; paused?: boolean; decision?: string;
+  agent?: string; nudged?: boolean; delivered?: boolean; running?: boolean; decidedBy?: string; fallback?: string};
 export type RunState = {status: 'running' | 'waiting' | 'paused' | 'failed' | 'stopped' | 'pass'; reason?: string; hash?: string;
   applied?: boolean; waitUntil?: number; usage?: {tokens?: number | null; usd?: number | null; knownUsd?: number};
   audits?: AuditRecord[]; sessionContinued?: boolean | null};
@@ -189,11 +190,11 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
   const chosenModels = async (): Promise<Models> => await models?.() ?? DEFAULT_MODELS;
 
   // Every model call made for a goal is counted and recorded, also the ones that failed.
-  async function measured(j: Job, who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void) {
+  async function measured(j: Job, who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void, invoke: Ask = ask) {
     const state = j.state;
     const started = Date.now(), startedAt = new Date(started).toISOString();
     let answer: Awaited<ReturnType<Ask>>;
-    try {answer = await ask(who, prompt, schema);}
+    try {answer = await invoke(who, prompt, schema);}
     catch {answer = {ok: false, reason: '최상위 코디네이터를 호출하지 못했습니다.'};}
     const reported = record(answer.ok ? answer.usage : undefined), usage = emptyUsage();
     for (const key of Object.keys(usage) as (keyof typeof usage)[]) if (count(reported[key])) usage[key] = reported[key];
@@ -214,9 +215,9 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
     return answer;
   }
   // For approvals, audits and lessons: the configured model, charged to the goal that is running.
-  const metered = async (who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void) => {
+  const metered = async (who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void, invoke: Ask = ask) => {
     const named = {...who, model: (await chosenModels())[who.cli]};
-    return job ? measured(job, named, prompt, schema, seen) : ask(named, prompt, schema);
+    return job ? measured(job, named, prompt, schema, seen, invoke) : invoke(named, prompt, schema);
   };
   // A refused result is not a success, whatever its check said. The verdict and what it cost join the task's records.
   async function refused(state: State, r: Row, calls: RunRecord[]) {

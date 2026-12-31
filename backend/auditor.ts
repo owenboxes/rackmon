@@ -2,14 +2,17 @@ import type {Ask} from './top-agent.js';
 import type {Activity} from './agent-runner-cli.js';
 import {activityPath} from './agent-runner-cli.js';
 
-export type AuditEntry = {severity: 'stop'|'pause'|'note'; kind: 'waste'|'unnecessary'|'forbidden'; reason: string; at: string; decision?: string};
+export type AuditEntry = {severity: 'stop'|'pause'|'note'; kind: 'waste'|'unnecessary'|'forbidden'; reason: string; at: string; decision?: string;
+  agent?: string; rule?: string; nudged?: boolean; delivered?: boolean; running?: boolean; paused?: boolean; decidedBy?: string; fallback?: string;
+  metrics?: {repeatCount: number; noProgressMinutes: number; tokens: number}};
 type Role = string | {cli: string; role?: string};
 // used: audits already spent on this task, so that the limit of 3 holds across resumes.
-type Task = {id: string; title: string; owns: string[]; difficulty: string|number; cli?: string; medianTokens?: number; used?: number};
+type Task = {id: string; title: string; owns: string[]; difficulty: string|number; cli?: string; medianTokens?: number; used?: number; history?: AuditEntry[]};
 type Approval = {action: string; status: string; files: string[]};
 type Fact = {id: string; kind: string; [key: string]: string|number|boolean|Record<string, number>|string[]};
 type Notify = (task: string, entry: AuditEntry) => void;
-type Options = {ask?: Ask; who: Parameters<Ask>[0]; now?: () => number|Date; onPause?: Notify; onStop?: Notify; onNote?: Notify};
+type Options = {ask?: Ask; who: Parameters<Ask>[0]; now?: () => number|Date; onPause?: Notify; onStop?: Notify; onNote?: Notify;
+  onAudit?: (task: string, used: number) => void};
 const clean = (text: string) => text
   .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[이메일]')
   .replace(/-----BEGIN[\s\S]*|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{8,}|AKIA[0-9A-Z]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+|Bearer\s+\S+|(?:token|api[_-]?key|password|secret)["']?\s*[:=]\s*\S+/gi, '[비밀]')
@@ -28,7 +31,7 @@ const schema = {type: 'object', additionalProperties: false, required: ['finding
 const record = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const finite = (n: number) => Number.isFinite(n) && n>=0;
 
-export function createAuditor({ask, who, now = Date.now, onPause, onStop, onNote}: Options) {
+function singleAuditor({ask, who, now = Date.now, onPause, onStop, onNote}: Options) {
   return {watch(task: Task) {
     const clock = () => Number(now());
     const started = clock();
@@ -37,13 +40,17 @@ export function createAuditor({ask, who, now = Date.now, onPause, onStop, onNote
     let lastExcluded = task.cli === 'antigravity';
     const counts = new Map<string, number>(), repeats = new Map<string, number>(), denies = new Map<string, number>();
     const files = new Set<string>(), approvals = new Set<string>(), entries: AuditEntry[] = [];
+    const nudges = new Set(task.history?.filter(e => e.nudged && e.rule).map(e => e.rule!));
     const owns = task.owns.map(p => p.replace(/\\/g, '/').replace(/\/+$/, '')).map(p => p === '.' ? '.' : activityPath(p))
       .filter((p): p is string => !!p);
     const owned = (file: string) => owns.some(own => own === '.' || file === own || file.startsWith(own+'/'));
-    const note = (severity: AuditEntry['severity'], kind: AuditEntry['kind'], reason: string) => {
-      const entry: AuditEntry = {severity, kind, reason: clean(reason), at: new Date(clock()).toISOString()};
+    const note = (severity: AuditEntry['severity'], kind: AuditEntry['kind'], reason: string, rule?: string, metrics?: AuditEntry['metrics']) => {
+      const first = severity === 'pause' && !!rule && !nudges.has(rule);
+      const entry: AuditEntry = {severity, kind, reason: clean(reason), at: new Date(clock()).toISOString(),
+        ...(rule ? {rule} : {}), ...(first ? {nudged: true} : {}), ...(metrics ? {metrics} : {})};
+      if (first) {nudges.add(rule!); madeProgress();}
       if (entries.length>=64) entries.shift(); entries.push(entry);
-      (severity === 'stop' ? onStop : severity === 'pause' ? onPause : onNote)?.(task.id, {...entry});
+      (severity === 'stop' ? onStop : severity === 'pause' ? onPause : onNote)?.(task.id, entry);
     };
     const stop = (rule: string) => {if (!stopped) {stopped = true; note('stop','forbidden', '규칙 '+rule+' 위반으로 작업을 중단했습니다.');}};
     const bump = (map: Map<string, number>, key: string) => {
@@ -70,13 +77,14 @@ export function createAuditor({ask, who, now = Date.now, onPause, onStop, onNote
       const repeated = Math.max(0,...repeats.values());
       if (repeated>=4) facts.push({id: 'repeat', kind: 'repeat', count: repeated});
       if (clock()-progress>=300000 && tokens>progressTokens) facts.push({id: 'stall', kind: 'stall', ms: clock()-progress, tokens: tokens-progressTokens});
-      if (finite(task.medianTokens ?? NaN) && task.medianTokens!>0 && tokens>3*task.medianTokens!)
-        facts.push({id: 'median', kind: 'median', tokens, median: task.medianTokens!});
+      if (finite(task.medianTokens ?? NaN) && task.medianTokens!>0 && tokens-progressTokens>3*task.medianTokens!)
+        facts.push({id: 'median', kind: 'median', tokens: tokens-progressTokens, median: task.medianTokens!});
       if (!facts.length) return Promise.resolve();
       facts.push({id: 'counts', kind: 'command-counts', counts: Object.fromEntries(counts)},
         {id: 'usage', kind: 'usage', tokens, usd, tokensPerMinute: tokens*60000/Math.max(1,clock()-started), noProgressMs: clock()-progress},
         {id: 'changes', kind: 'changed', files: [...files]}, {id: 'denials', kind: 'denied', counts: Object.fromEntries(denies)});
       const ids = new Set(facts.map(f => f.id));
+      const metrics = {repeatCount: repeated, noProgressMinutes: (clock()-progress)/60000, tokens: tokens-progressTokens};
       audits++; lastAudit = clock();
       pending = (async () => {
         try {
@@ -89,8 +97,12 @@ export function createAuditor({ask, who, now = Date.now, onPause, onStop, onNote
           const valid = findings.map(record);
           if (valid.some(f => !kinds.includes(String(f.kind)) || !['pause','note'].includes(String(f.severity)) || typeof f.fact !== 'string' || typeof f.reason !== 'string')) throw Error();
           audited = true;
-          if (!ended && !stopped) for (const f of valid) if (ids.has(f.fact as string))
-            note(f.severity as 'pause'|'note', f.kind as AuditEntry['kind'], f.reason as string);
+          const seen = new Set<string>();
+          if (!ended && !stopped) for (const f of valid) if (ids.has(f.fact as string) && !seen.has(f.fact as string)) {
+            seen.add(f.fact as string);
+            if (f.severity === 'pause' && !['repeat','stall','median'].includes(f.fact as string)) continue;
+            note(f.severity as 'pause'|'note', f.kind as AuditEntry['kind'], f.reason as string, f.fact as string, metrics);
+          }
         } catch {failed = true; if (!ended && !stopped) note('note', 'unnecessary', '감사 안 됨');}
       })().finally(() => {pending = undefined;});
       return pending;
@@ -126,6 +138,42 @@ export function createAuditor({ask, who, now = Date.now, onPause, onStop, onNote
       },
       async end() {await pending; ended = true; return summary();},
       summary,
+    };
+  }};
+}
+export function createAuditor(options: Options) {
+  return {watch(task: Task) {
+    let calls = task.used ?? 0;
+    const watches = new Map<string, ReturnType<ReturnType<typeof singleAuditor>['watch']>>();
+    const get = (role?: Role) => {
+      const agent = typeof role === 'object' ? role.role ?? role.cli : role ?? 'unknown';
+      let watch = watches.get(agent);
+      if (!watch) {
+        const notify = (callback?: Notify): Notify => (id, entry) => {entry.agent = agent; callback?.(id, entry);};
+        watch = singleAuditor({...options, ask: async (...args) => {
+          if (calls >= 3) return {ok: false, reason: '감사 한도'};
+          calls++; options.onAudit?.(task.id, calls);
+          return options.ask ? options.ask(...args) : {ok: false, reason: '감사 안 됨'};
+        }, onPause: notify(options.onPause), onStop: notify(options.onStop), onNote: notify(options.onNote)}).watch({...task,
+          history: task.history?.filter(e => e.agent === agent)});
+        watches.set(agent, watch);
+      }
+      return watch;
+    };
+    const summary = () => {
+      const rows = [...watches.values()].map(w => w.summary());
+      return {findings: rows.flatMap(r => r.findings), audits: calls, audited: rows.some(r => r.audited),
+        status: rows.some(r => r.status === '감사 안 됨') ? '감사 안 됨' : rows.some(r => r.audited) ? '감사됨' : '감사 불필요'};
+    };
+    return {
+      activity: (role: Role, event: Activity) => get(role).activity(role, event),
+      usage: (value: {tokens: number; usd: number}, role?: Role) => get(role).usage(value, role),
+      changed: (paths: string[], role?: Role) => {
+        if (role !== undefined) get(role).changed(paths);
+        else {get().changed(paths); for (const [id, w] of watches) if (id !== 'unknown') w.changed(paths);}
+      },
+      approval: (row: Approval) => {get().approval(row); for (const [id, w] of watches) if (id !== 'unknown') w.approval(row);},
+      summary, async end() {await Promise.all([...watches.values()].map(w => w.end())); return summary();},
     };
   }};
 }

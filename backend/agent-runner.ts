@@ -10,7 +10,7 @@ import {Sandbox, type Size} from './sandbox.js';
 import {CheckError, SandboxFiles} from './sandbox-files.js';
 import {SandboxTools} from './sandbox-tools.js';
 import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
-import {count, emptyUsage, type Usage} from '../shared/run-usage.mjs';
+import {count, emptyUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
 import {validateModelId} from '../shared/model-settings.mjs';
 import {effectiveLimits} from '../shared/org.mjs';
 import {readOrg} from './org-store.js';
@@ -55,8 +55,12 @@ type State = {
 };
 type Guard = Awaited<ReturnType<typeof openGuard>>;
 type Watch = ReturnType<Auditor['watch']>;
-export type Audit = (info: {task: Task; used: number; onPause: (entry: AuditEntry) => void; onStop: (entry: AuditEntry) => void}) =>
+export type Audit = (info: {task: Task; used: number; history: AuditEntry[]; onUsed: (used: number) => void;
+  onPause: (entry: AuditEntry) => void; onStop: (entry: AuditEntry) => void}) =>
   Watch | undefined | Promise<Watch | undefined>;
+export type Judge = (info: {task: Task; role: string; facts: AuditEntry; signal: AbortSignal;
+  askTeam?: () => Promise<{decision: 'continue'|'change'|'stop'; instruction?: string} | undefined>}) =>
+  Promise<{decision: 'continue'|'change'|'stop'; instruction?: string; by?: string; fallback?: string}>;
 type Deps = {
   accounts: () => Promise<string[]>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
@@ -74,6 +78,8 @@ type Deps = {
   history: (name: string) => Promise<History>;
   open: (name: string, hashes: CliHashes, alert: (reason: string) => void) => Promise<Guard>;
   audit?: Audit;
+  judge?: Judge;
+  prepareJudge?: (name: string) => Promise<void>;
   // Paths that differ from the base commit in one agent's folder.
   changed?: (name: string, agent: string) => Promise<string[]>;
 };
@@ -303,10 +309,15 @@ export class TeamRunner {
     const records: RunRecord[] = [];
     let guard: Guard | undefined, name = '', created = false, timer: NodeJS.Timeout | undefined, memory: NodeJS.Timeout | undefined;
     let stopped: Promise<void> | undefined, launchedAny = false;
-    let watch: Watch | undefined, pausedBy: AuditEntry | undefined, working = false, scanner: NodeJS.Timeout | undefined;
+    let watch: Watch | undefined, working = false, scanner: NodeJS.Timeout | undefined;
     const deadlines = new Map<string, number>();
     const controller = new AbortController();
     const warnings = new Map<string, () => void>();
+    const messages = new Map<string, (text: string) => Promise<boolean>>();
+    const children = new Map<string, AbortController>();
+    const escalations = new Map<string, AuditEntry>();
+    const instructions = new Map<string, string>();
+    let questions = Promise.resolve();
     const memoryPath = (n: string) => join(this.dir, n+'.memory');
     try {
       const previous: State | undefined = existsSync(file) ? read(file) : undefined;
@@ -466,29 +477,43 @@ export class TeamRunner {
           timer = setInterval(() => {try {check();} catch {halt('한도를 확인하지 못했습니다.');}}, 50);
           working = true;
           try {
-            watch = task.goal && this.deps.audit ? await this.deps.audit({task, used: state.auditsUsed ?? 0,
+            watch = task.goal && this.deps.audit ? await this.deps.audit({task, used: state.auditsUsed ?? 0, history: state.audits ?? [],
+              onUsed: used => {state.auditsUsed = used; persist();},
               onStop: () => halt('실행 중 감사에서 금지된 동작을 발견해 중단했습니다.', 'failed'),
               // A verdict that arrives after the agents finished pauses nothing.
               onPause: entry => {
                 if (!working || controller.signal.aborted) return;
-                pausedBy = entry;
-                halt('실행 중 감사에서 문제가 발견되어 일시 정지했습니다.', 'paused');
+                const role = entry.agent ?? task.agents[0].role;
+                (state.audits ??= []).push(entry);
+                if (entry.nudged) {
+                  entry.running = children.has(role);
+                  const text = entry.rule === 'repeat' ? '같은 명령을 반복했습니다. 다른 방법을 쓰거나 작업을 마치세요.'
+                    : entry.rule === 'stall' ? '진전 없이 작업이 이어지고 있습니다. 다른 방법을 쓰거나 작업을 마치세요.'
+                    : '비슷한 과제보다 토큰을 많이 썼습니다. 다른 방법을 쓰거나 작업을 마치세요.';
+                  entry.delivered = false;
+                  void messages.get(role)?.(text).then(ok => {entry.delivered = ok; persist();}).catch(() => {});
+                } else if (children.has(role)) {
+                  entry.paused = true; entry.agent = role;
+                  escalations.set(role, entry); children.get(role)!.abort();
+                }
+                persist();
               }}) : undefined;
           } catch {halt('실행 중 감사를 준비하지 못했습니다.');}
           if (watch && this.deps.changed) {
             // Files laid into the sandbox by the runner itself are not the agents' work.
             const seen = new Set<string>(overlay.flatMap(patch => (JSON.parse(patch.toString('utf8')) as unknown[]).slice(1)
               .map(row => (row as string[])[0])));
+            const seenByAgent = state.agents.map(() => new Set(seen));
             let scanning = false;
             scanner = setInterval(async () => {
               if (scanning || stopped) return;
               scanning = true;
               try {
                 for (let i = 0; i < state.agents.length; i++) {
-                  const found = (await this.deps.changed!(name, folder(i))).filter(path => !seen.has(path) && !/^\.(claude|codex)\//.test(path));
+                  const found = (await this.deps.changed!(name, folder(i))).filter(path => !seenByAgent[i].has(path) && !/^\.(claude|codex)\//.test(path));
                   if (!found.length || controller.signal.aborted) continue;
-                  for (const path of found) seen.add(path);
-                  watch!.changed(found);
+                  for (const path of found) seenByAgent[i].add(path);
+                  watch!.changed(found, {cli: state.agents[i].cli, role: state.agents[i].role});
                 }
               } catch { /* The checked patch is still compared with the task's files afterwards. */ }
               finally {scanning = false;}
@@ -514,6 +539,11 @@ export class TeamRunner {
               return true;
             };
             if (!reserve()) return false;
+            const childController = new AbortController();
+            children.set(a.role, childController);
+            const abortChild = () => childController.abort();
+            controller.signal.addEventListener('abort', abortChild, {once: true});
+            if (controller.signal.aborted) abortChild();
             deadlines.set(a.role, Date.now()+callMs);
             const calls = new Map<string, {usage: Usage;model: string}>();
             let launched = false, actual = model, ok = false, toolCalls = 0;
@@ -526,8 +556,8 @@ export class TeamRunner {
               const recordBlock = (block: Block) => pendingBlocks.push(blocks.block(block).catch(() => {
                 halt('계정 한도 기록을 저장하지 못했습니다. 파일을 확인한 뒤 재개하세요.');
               }));
-              ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: controller.signal,
-                prompt: task.followUp && a.session ? task.followUp : (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt,
+              ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: childController.signal,
+                prompt: instructions.get(a.role) ?? (task.followUp && a.session ? task.followUp : (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt),
                 workFolder: '/tmp/aw/'+agent,
                 activity: event => {
                   if (event.phase === 'started') toolCalls++;
@@ -565,6 +595,7 @@ export class TeamRunner {
                 loginFailed: () => {a.notice = 'Claude 로그인이 만료되었거나 거부되었습니다. 사용자가 계정 등록을 확인하세요.';},
                 window: (m, size) => {(state.windows ??= {})[hash(m)] = size;},
                 warning: send => warnings.set(a.role, send),
+                message: send => messages.set(a.role, send),
                 allow: reserve,
                 begin: (id, input) => {
                   const key = hash(id);
@@ -615,18 +646,24 @@ export class TeamRunner {
                   } else if (usage) ledger.complete(call, usage, Date.now());
                   if (usage) calls.set(id, {usage, model: m});
                   check(); persist();
-                  void watch?.usage({tokens: state.usage!.tokens, usd: state.usage!.knownUsd}, {cli: a.cli, role: a.role}).catch(() => {});
+                  const own = [...calls.values()];
+                  void watch?.usage({tokens: own.reduce((sum, c) => sum+(totalTokens(c.usage) ?? 0),0),
+                    usd: own.reduce((sum, c) => sum+(priceUsage(c.model, c.usage).usd ?? 0),0)}, {cli: a.cli, role: a.role}).catch(() => {});
                 },
               });
               await Promise.all(pendingBlocks);
               if (refused) {a.notice = '계정 한도에 도달했습니다.'; a.model = model; ok = false;}
             } finally {
               warnings.delete(a.role);
+              messages.delete(a.role);
+              children.delete(a.role);
+              controller.signal.removeEventListener('abort', abortChild);
               deadlines.delete(a.role);
-              if (controller.signal.aborted && a.cli === 'codex') ledger.stopCodex([a.role]);
+              if (childController.signal.aborted && a.cli === 'codex') ledger.stopCodex([a.role]);
               else if (pending) ledger.interrupt(pending);
-              if (launched) await guardNow.stop(agent);
+              if (launched) try {await guardNow.stop(agent);} catch {halt('에이전트 정지를 확인하지 못했습니다.', 'failed'); throw Error('에이전트 정지 실패');}
               a.active = false;
+              persist();
               check();
               for (const used of new Set(calls.size ? [...calls.values()].map(c => c.model) : [actual])) {
                 const data = [...calls.values()].filter(c => c.model === used);
@@ -657,9 +694,93 @@ export class TeamRunner {
             }
             const previousModel = a.model, retry = !!a.session;
             delete a.notice;
+            const decide = (entry: AuditEntry) => {
+              const decision = questions.then(async () => {
+              let answer: Awaited<ReturnType<Judge>> = {decision: 'stop'};
+              if (!controller.signal.aborted && this.deps.judge) {
+                const timed = new AbortController();
+                let asking: Promise<{decision: 'continue'|'change'|'stop'; instruction?: string} | undefined> | undefined;
+                const abort = () => timed.abort();
+                controller.signal.addEventListener('abort', abort, {once: true});
+                const timer = setTimeout(abort, 60000);
+                try {
+                  const runQuestion = async () => {
+                    const lead = state.agents[0];
+                    if (lead.cli !== 'codex' || !this.deps.prepareJudge || !guard || !check()) return;
+                    await this.deps.prepareJudge(name);
+                    if (timed.signal.aborted || !check()) return;
+                    const session: Session = {key: randomUUID(), role: 'role:auditjudge', aliases: {}};
+                    const call = {agent: session.role, session: session.key, model: lead.model, id: randomUUID()};
+                    if (!ledger.reserve(call, Date.now()).ok) {check(); return;}
+                    ledger.start(call, Date.now());
+                    state.past.push(session); persist();
+                    let text = '', measured: Snapshot | undefined, opened = false, ok = false;
+                    const startedAt = new Date().toISOString();
+                    const local = new AbortController(), localTimer = setTimeout(() => local.abort(), 30000);
+                    try {
+                      ok = await runCli({cli: 'codex', model: lead.model, initial: session.key, signal: AbortSignal.any([timed.signal, local.signal]),
+                        workFolder: '/tmp/aw/auditjudge', readOnly: true,
+                        prompt: '이 감사 중단만 결정하세요. 도구를 쓰거나 파일을 바꾸지 마세요. JSON 객체 하나만 답하세요: {"decision":"continue"}, {"decision":"change","instruction":"바꿀 지시"}, 또는 {"decision":"stop"}. 사실: '+JSON.stringify({role: a.role, rule: entry.rule, kind: entry.kind, metrics: entry.metrics}),
+                        launch: args => {const child = guard!.start('auditjudge', 'codex', args); opened = true; return child;},
+                        ready: id => {session.session = id; persist();}, answer: value => {text = value.slice(0, 4000);},
+                        allow: check, warning() {}, rate() {}, window() {}, begin() {}, finalUsage() {},
+                        measure: value => {if (value.total) {measured = value.total; session.total = measured;
+                          session.aliases[hash(value.id)] = call.id; ledger.cumulative(call, measured, Date.now()); check(); persist();}},
+                      });
+                    } finally {
+                      clearTimeout(localTimer);
+                      try {ledger.stopCodex([session.role]);} finally {
+                        if (opened) try {await guard!.stop('auditjudge');} catch {
+                          halt('에이전트 정지를 확인하지 못했습니다.', 'failed');
+                          state.status = 'failed'; state.reason = '에이전트 정지를 확인하지 못했습니다.'; persist();
+                        }
+                      }
+                      const usage = measured ? normalizeUsage('codex', [measured]) : emptyUsage();
+                      records.push({id: 'run:'+randomUUID(), task: task.id, tenant: task.tenant, team: task.team,
+                        performedBy: lead.role, agent: 'codex', model: lead.model, effort: 'low', step: 'review', startedAt,
+                        seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls: 0, ...usage, ...priceUsage(lead.model, usage, startedAt),
+                        result: 'unknown', quality: 'partial', firstPass: null, rework: null, tag: null, lessons: null});
+                    }
+                    if (!ok || timed.signal.aborted || local.signal.aborted) return;
+                    try {
+                      const value = JSON.parse(text);
+                      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['decision','instruction'].includes(k))) return;
+                      if (value.decision === 'continue' || value.decision === 'stop') return {decision: value.decision as 'continue'|'stop'};
+                      if (value.decision === 'change' && typeof value.instruction === 'string' && value.instruction.trim())
+                        return {decision: 'change' as const, instruction: value.instruction.slice(0, 2000)};
+                    } catch {}
+                  };
+                  const askTeam = () => asking ??= runQuestion().catch(() => undefined);
+                  answer = await Promise.race([this.deps.judge({task, role: a.role, facts: entry, signal: timed.signal, askTeam}),
+                    new Promise<never>((_, reject) => timed.signal.addEventListener('abort', () => reject(Error()), {once: true}))]);
+                } catch {} finally {
+                  clearTimeout(timer); timed.abort();
+                  await asking;
+                  controller.signal.removeEventListener('abort', abort);
+                }
+              }
+              if (!['continue','change'].includes(answer.decision) || (answer.decision === 'change' && !answer.instruction?.trim())) answer = {...answer, decision: 'stop'};
+              entry.decision = answer.decision; entry.decidedBy = answer.by ?? 'program'; entry.fallback = answer.fallback;
+              if (answer.decision === 'change') instructions.set(a.role, answer.instruction!);
+              else if (answer.decision === 'continue') instructions.set(a.role, '작업을 이어서 마치세요. 같은 일을 이유 없이 되풀이하지 마세요.');
+              persist();
+              return answer.decision !== 'stop';
+              });
+              questions = decision.then(() => {}, () => {});
+              return decision;
+            };
+            const pendingAudit = state.audits?.filter(e => e.agent === a.role && e.paused).at(-1);
+            if (pendingAudit?.decision === 'stop') return i !== 0;
+            if (pendingAudit && !pendingAudit.decision && !await decide(pendingAudit)) return i !== 0;
             for (;;) {
               const account = a.account;
               if (await attempt(a, i, next.model)) {a.model = next.model; return true;}
+              const entry = escalations.get(a.role);
+              if (entry && !controller.signal.aborted) {
+                escalations.delete(a.role);
+                if (await decide(entry)) continue;
+                return i !== 0;
+              }
               if (a.notice === '계정 한도에 도달했습니다.') {
                 if (!check() || !await accountDecision(a)) return false;
                 if (a.account !== account) {delete a.notice; continue;}
@@ -737,8 +858,7 @@ export class TeamRunner {
           try {
             const seen = await watch.end();
             state.auditsUsed = seen.audits;
-            state.audits = [...state.audits ?? [], ...seen.findings.map(entry =>
-              pausedBy && entry.at === pausedBy.at && entry.reason === pausedBy.reason ? {...entry, paused: true} : entry)].slice(-64);
+            state.audits = [...state.audits ?? [], ...seen.findings.filter(e => !state.audits?.some(a => a.at === e.at && a.agent === e.agent && a.reason === e.reason))].slice(-64);
           } catch { /* The team result does not depend on the audit summary. */ }
         }
         if (before.size) {
@@ -794,7 +914,7 @@ function toolSource(repo: string) {
   return fileURLToPath(new URL('..', import.meta.url));
 }
 
-export function createRunner(repo: string, {audit}: {audit?: Audit} = {}) {
+export function createRunner(repo: string, {audit, judge}: {audit?: Audit; judge?: Judge} = {}) {
   const data = join(repo, 'data'), box = new Sandbox(data), source = toolSource(repo);
   const tools = new SandboxTools(join(source, 'data', 'sandbox-tools'), box);
   let ready: Promise<string> | undefined;
@@ -823,7 +943,15 @@ export function createRunner(repo: string, {audit}: {audit?: Audit} = {}) {
     release: (name: string) => admission.release(name),
   };
   return new TeamRunner(join(data, 'teams'), {
-    admission, box, accounts: registeredAccounts, audit, changed,
+    admission, box, accounts: registeredAccounts, audit, judge, changed,
+    prepareJudge: name => new Promise<void>((resolve, reject) => {
+      const child = box.execRoot(name, ['/usr/bin/python3', '-IS', '-c',
+        "import os,pwd; from pathlib import Path; p=Path('/tmp/aw/auditjudge'); p.mkdir(mode=0o700,exist_ok=True); u=pwd.getpwnam('agent'); os.chown(p,u.pw_uid,u.pw_gid)"]);
+      const timer = setTimeout(() => {child.kill('SIGKILL'); reject(Error('감사 질문 폴더 준비 시간이 지났습니다.'));}, 5000);
+      child.stdin.on('error', () => {}); child.stdin.end(); child.stdout.resume(); child.stderr.resume();
+      child.once('error', error => {clearTimeout(timer); reject(error);});
+      child.once('close', code => {clearTimeout(timer); code === 0 ? resolve() : reject(Error('감사 질문 폴더를 준비하지 못했습니다.'));});
+    }),
     tools: {
       async install(name) {await prepare(); return tools.install(name);},
       async check() {await prepare(); return tools.check();},

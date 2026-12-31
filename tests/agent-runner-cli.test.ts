@@ -4,6 +4,31 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {runCli, type Activity} from '../backend/agent-runner-cli.js';
 
+test('Codex nudge requires an open turn and records the real steer acknowledgement', async () => {
+  for (const accepted of [true, false]) {
+    const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true});
+    let message!: (text: string) => Promise<boolean>;
+    const emit = (data: unknown) => child.stdout.write(JSON.stringify(data)+'\n');
+    child.stdin.on('data', data => {
+      const request = JSON.parse(String(data));
+      if (request.method === 'turn/steer') {
+        assert.equal(request.params.expectedTurnId, 'turn');
+        emit(accepted ? {id: request.id, result: {}} : {id: request.id, error: {code: -32600}});
+      }
+    });
+    const done = runCli({cli: 'codex', model: 'model', initial: 'session', prompt: '', signal: new AbortController().signal,
+      ready() {}, rate() {}, window() {}, measure() {}, begin() {}, finalUsage() {}, allow: () => true,
+      launch: () => child as never, warning() {}, message: send => {message = send;}});
+    assert.equal(await message('알림'), false);
+    emit({id: 2, result: {thread: {id: 'session'}, model: 'model'}});
+    assert.equal(await message('알림'), false);
+    emit({id: 3, result: {turn: {id: 'turn'}}});
+    assert.equal(await message('알림'), accepted);
+    child.emit('close', 0); await done;
+    assert.equal(await message('알림'), false);
+  }
+});
+
 async function stream(cli: 'claude'|'codex', events: object[], activity?: (event: Activity) => void) {
   const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true});
   const done = runCli({cli, model: 'model', initial: 'session', prompt: '', signal: new AbortController().signal,

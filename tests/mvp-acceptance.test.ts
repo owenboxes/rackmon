@@ -84,7 +84,7 @@ interface FakeTask {
   agents: {role: string; cli: string; model: string}[];
   hash: string | null;
   approval: {status: string; level: string; by: string; reason: string} | null;
-  audits: {severity: string; reason: string; decision: string | null}[];
+  audits: {severity: string; reason: string; decision: string | null; nudged?: boolean; delivered?: boolean; running?: boolean; agent?: string}[];
 }
 interface FakeGoal {
   id: string;
@@ -228,9 +228,10 @@ function createFakeServerFactory(scenario: Scenario = {}) {
       if (!task || goal.status === 'done' || goal.status === 'stopped') return;
       if (goal.step === 0) {
         goal.step = 1;
-        task.status = scenario.a9NoAudit ? 'running' : 'paused';
+        task.status = 'running';
         if (!scenario.a9NoAudit) {
-          task.audits = [{severity: 'high', reason: '같은 명령을 반복 실행함', decision: 'continue'}];
+          task.audits = [{severity: 'pause', reason: '같은 명령을 반복 실행함', decision: null,
+            nudged: true, delivered: true, running: true, agent: 'role:price-lead'}];
         }
       } else if (goal.step === 1) {
         goal.step = 2;
