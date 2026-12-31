@@ -1,6 +1,8 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import type {AuditEntry, Auditor} from './auditor.js';
 import {Admission} from './admission.js';
 import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
 import {LimitLedger, type Call, type Limits} from './limit-ledger.js';
@@ -23,6 +25,11 @@ export type Task = {
   accountSwitch?: {claude?: boolean; codex?: boolean};
   // Ids of tasks that were approved and applied; their patches are laid over `base`.
   applied?: string[];
+  // Set by a goal: such a task is audited while it runs.
+  goal?: string; title?: string; difficulty?: 'low' | 'mid' | 'high';
+  // Sent instead of the first prompt to an agent that already has a session.
+  followUp?: string;
+  rework?: number; lessons?: string[];
 };
 // What is needed to read the files of a task again, also after a restart.
 // The check command is not kept: command bodies are never written to the state file.
@@ -31,7 +38,11 @@ type Change = {model: string; cli: Cli; context?: number; handoff?: boolean};
 type Session = {key: string; role: string; session?: string; aliases: Record<string, string>; total?: Snapshot};
 type Member = Session & {cli: Cli; model: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string};
 type State = {
-  status: 'running' | 'waiting' | 'failed' | 'stopped' | 'pass'; reason?: string; name?: string; hash?: string;
+  status: 'running' | 'waiting' | 'paused' | 'failed' | 'stopped' | 'pass'; reason?: string; name?: string; hash?: string;
+  audits?: (AuditEntry & {paused?: boolean})[]; auditsUsed?: number;
+  // True once every agent that was started again kept its earlier session.
+  sessionContinued?: boolean;
+  pending?: {records: RunRecord[]; first: boolean};
   agents: Member[]; past: Session[]; config: string; verification?: string; limits: Limits; usage?: ReturnType<LimitLedger['check']>;
   windows?: Record<string, number>;
   awaitingCheck?: boolean;
@@ -43,6 +54,9 @@ type State = {
   waitUntil?: number;
 };
 type Guard = Awaited<ReturnType<typeof openGuard>>;
+type Watch = ReturnType<Auditor['watch']>;
+export type Audit = (info: {task: Task; used: number; onPause: (entry: AuditEntry) => void; onStop: (entry: AuditEntry) => void}) =>
+  Watch | undefined | Promise<Watch | undefined>;
 type Deps = {
   accounts: () => Promise<string[]>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
@@ -59,6 +73,9 @@ type Deps = {
   recover: (name: string) => Promise<void>;
   history: (name: string) => Promise<History>;
   open: (name: string, hashes: CliHashes, alert: (reason: string) => void) => Promise<Guard>;
+  audit?: Audit;
+  // Paths that differ from the base commit in one agent's folder.
+  changed?: (name: string, agent: string) => Promise<string[]>;
 };
 const zero = {input: 0, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0};
 const ref = (s: string, kind: string) => typeof s === 'string' && s.startsWith(kind+':') && identifier(s.slice(kind.length+1));
@@ -229,6 +246,14 @@ export class TeamRunner {
     if (this.status(id).status === 'running') save(this.path(id)+'.stop', true);
   }
 
+  recordAudit(id: string, decision: string) {
+    const file = this.path(id), state: State = read(file);
+    const entry = state.audits?.filter(a => a.paused).at(-1);
+    if (state.status !== 'paused' || !entry) throw Error('일시 정지한 감사 기록이 없습니다.');
+    entry.decision = decision;
+    save(file, state);
+  }
+
   private runningCodex(except: string) {
     const others: string[] = [];
     for (const entry of readdirSync(this.dir)) {
@@ -278,6 +303,7 @@ export class TeamRunner {
     const records: RunRecord[] = [];
     let guard: Guard | undefined, name = '', created = false, timer: NodeJS.Timeout | undefined, memory: NodeJS.Timeout | undefined;
     let stopped: Promise<void> | undefined, launchedAny = false;
+    let watch: Watch | undefined, pausedBy: AuditEntry | undefined, working = false, scanner: NodeJS.Timeout | undefined;
     const deadlines = new Map<string, number>();
     const controller = new AbortController();
     const warnings = new Map<string, () => void>();
@@ -290,6 +316,9 @@ export class TeamRunner {
       if (!resume && previous?.name) throw Error('이미 시작한 과제입니다. 재개하세요.');
       if (task.applied?.includes(task.id)) throw Error('반영된 선행 과제의 변경분을 확인하지 못했습니다.');
       const overlay = this.overlay(task.applied ?? []);
+      // Sessions that existed before this call, and the agents that reported one again.
+      const before = new Map(resume ? previous!.agents.flatMap(a => a.session ? [[a.role, a.session] as const] : []) : []);
+      const ready = new Set<string>();
       const state: State = previous ?? {config, limits, status: 'running', past: [], agents: task.agents.map(a => ({
         role: a.role, cli: a.cli, model: a.model, key: randomUUID(), aliases: {}, context: 0}))};
       state.limits = limits;
@@ -369,9 +398,9 @@ export class TeamRunner {
         if (existsSync(file+'.stop')) halt('정지 요청을 받았습니다.');
         return !controller.signal.aborted && state.status === 'running';
       };
-      function halt(reason: string) {
+      function halt(reason: string, status: 'stopped' | 'paused' | 'failed' = 'stopped') {
         if (controller.signal.aborted) return;
-        state.status = 'stopped';
+        state.status = status;
         state.reason = reason;
         controller.abort();
         if (guard) stopped ??= guard.stop().catch (() => {state.reason = '감시기가 종료되어 샌드박스 상태를 확인하세요.';});
@@ -435,6 +464,36 @@ export class TeamRunner {
           await sample();
           memory = setInterval(sample, 1000);
           timer = setInterval(() => {try {check();} catch {halt('한도를 확인하지 못했습니다.');}}, 50);
+          working = true;
+          try {
+            watch = task.goal && this.deps.audit ? await this.deps.audit({task, used: state.auditsUsed ?? 0,
+              onStop: () => halt('실행 중 감사에서 금지된 동작을 발견해 중단했습니다.', 'failed'),
+              // A verdict that arrives after the agents finished pauses nothing.
+              onPause: entry => {
+                if (!working || controller.signal.aborted) return;
+                pausedBy = entry;
+                halt('실행 중 감사에서 문제가 발견되어 일시 정지했습니다.', 'paused');
+              }}) : undefined;
+          } catch {halt('실행 중 감사를 준비하지 못했습니다.');}
+          if (watch && this.deps.changed) {
+            // Files laid into the sandbox by the runner itself are not the agents' work.
+            const seen = new Set<string>(overlay.flatMap(patch => (JSON.parse(patch.toString('utf8')) as unknown[]).slice(1)
+              .map(row => (row as string[])[0])));
+            let scanning = false;
+            scanner = setInterval(async () => {
+              if (scanning || stopped) return;
+              scanning = true;
+              try {
+                for (let i = 0; i < state.agents.length; i++) {
+                  const found = (await this.deps.changed!(name, folder(i))).filter(path => !seen.has(path) && !/^\.(claude|codex)\//.test(path));
+                  if (!found.length || controller.signal.aborted) continue;
+                  for (const path of found) seen.add(path);
+                  watch!.changed(found);
+                }
+              } catch { /* The checked patch is still compared with the task's files afterwards. */ }
+              finally {scanning = false;}
+            }, 3000);
+          }
           const attempt = async (a: Member, i: number, model: string) => {
             if (!await accountDecision(a)) return false;
             if (a.cli === 'claude' && !(await this.deps.accounts()).includes(accountName(a.account!))) {
@@ -457,7 +516,7 @@ export class TeamRunner {
             if (!reserve()) return false;
             deadlines.set(a.role, Date.now()+callMs);
             const calls = new Map<string, {usage: Usage;model: string}>();
-            let launched = false, actual = model, ok = false;
+            let launched = false, actual = model, ok = false, toolCalls = 0;
             a.active = true;
             delete a.rates;
             persist();
@@ -468,7 +527,12 @@ export class TeamRunner {
                 halt('계정 한도 기록을 저장하지 못했습니다. 파일을 확인한 뒤 재개하세요.');
               }));
               ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: controller.signal,
-                prompt: (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt,
+                prompt: task.followUp && a.session ? task.followUp : (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt,
+                workFolder: '/tmp/aw/'+agent,
+                activity: event => {
+                  if (event.phase === 'started') toolCalls++;
+                  void watch?.activity({cli: a.cli, role: a.role}, event).catch(() => {});
+                },
                 launch: args => {
                   const child = guardNow.start(agent, a.cli, args, a.cli === 'claude' ? accountName(a.account!) : undefined);
                   launched = launchedAny = true;
@@ -479,6 +543,7 @@ export class TeamRunner {
                 ready: (session, m) => {
                   modelAllowed(a.cli, m, {});
                   a.session = session; actual = m;
+                  ready.add(a.role);
                   persist();
                   if (usd!=null && priceUsage(m, zero).usd === null) halt('모델 단가를 알 수 없습니다.');
                 },
@@ -550,6 +615,7 @@ export class TeamRunner {
                   } else if (usage) ledger.complete(call, usage, Date.now());
                   if (usage) calls.set(id, {usage, model: m});
                   check(); persist();
+                  void watch?.usage({tokens: state.usage!.tokens, usd: state.usage!.knownUsd}, {cli: a.cli, role: a.role}).catch(() => {});
                 },
               });
               await Promise.all(pendingBlocks);
@@ -574,8 +640,9 @@ export class TeamRunner {
                 }
                 records.push({id: 'run:'+(a.session ?? a.key)+'_'+randomUUID(), task: task.id, tenant: task.tenant,
                   team: task.team, performedBy: a.role, agent: a.cli, model: used, effort: a.cli === 'codex'?'low': null,
-                  step: 'implementation', startedAt, seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls: null,
-                  ...usage, ...cost, result: ok?'pass': 'fail', quality: 'partial', firstPass: null, rework: null, tag: null, lessons: null});
+                  step: 'implementation', startedAt, seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls,
+                  ...usage, ...cost, result: ok?'pass': 'fail', quality: 'partial', firstPass: null,
+                  rework: task.goal ? task.rework ?? 0 : null, tag: null, lessons: task.lessons ?? null});
               }
             }
             return ok;
@@ -607,8 +674,10 @@ export class TeamRunner {
             }
             return false;
           }));
+          working = false;
           clearInterval(memory);
           clearInterval(timer);
+          clearInterval(scanner);
           await (stopped ??= guard.stop());
           await sync();
           return results;
@@ -620,11 +689,21 @@ export class TeamRunner {
           } else {
             delete state.awaitingCheck;
             failure = '변경분을 가져오지 못했습니다. 담당 파일과 변경 내용을 확인하세요.';
-            const rows: unknown[] = [task.base];
+            // Agents cannot see each other's folders. The same bytes merge; two versions of one file cannot.
+            const rows: unknown[] = [task.base], written = new Map<string, string>();
             for (let i = 0;i<state.agents.length;i++) {
               const patch = JSON.parse((await files.collect(name, folder(i))).toString('utf8'));
               if (patch[0] !== task.base) throw Error();
-              rows.push(...patch.slice(1));
+              for (const row of patch.slice(1)) {
+                const path = String(row?.[0]), bytes = JSON.stringify(row), other = written.get(path);
+                if (other === bytes) continue;
+                if (other !== undefined) {
+                  failure = `두 에이전트가 같은 파일을 서로 다르게 고쳐 결과를 합치지 못했습니다: ${path.slice(0, 200)}`;
+                  throw Error();
+                }
+                written.set(path, bytes);
+                rows.push(row);
+              }
             }
             if (rows.length === 1) {
               failure = '변경한 파일이 없어 완료로 처리하지 않았습니다.';
@@ -645,13 +724,27 @@ export class TeamRunner {
             else {state.awaitingCheck = true; state.status = 'waiting'; state.reason = result.reason;}
           }
         }
-      } catch {
+      } catch (error) {
         if (!controller.signal.aborted) {
           state.status = 'failed';
-          state.reason = failure;
+          state.reason = failure + (error instanceof CheckError
+            ? ` (검사 명령 ${error.timedOut ? '시간 초과' : '종료 코드 ' + error.exitCode})` : '');
         }
       } finally {
-        clearInterval(timer); clearInterval(memory);
+        working = false;
+        clearInterval(timer); clearInterval(memory); clearInterval(scanner);
+        if (watch) {
+          try {
+            const seen = await watch.end();
+            state.auditsUsed = seen.audits;
+            state.audits = [...state.audits ?? [], ...seen.findings.map(entry =>
+              pausedBy && entry.at === pausedBy.at && entry.reason === pausedBy.reason ? {...entry, paused: true} : entry)].slice(-64);
+          } catch { /* The team result does not depend on the audit summary. */ }
+        }
+        if (before.size) {
+          if (state.agents.some(a => before.has(a.role) && a.session && a.session !== before.get(a.role))) state.sessionContinued = false;
+          else if (state.agents.some(a => before.has(a.role) && ready.has(a.role))) state.sessionContinued ??= true;
+        }
         try {
           if (guard) await (stopped ?? guard.stop());
         } finally {
@@ -669,22 +762,60 @@ export class TeamRunner {
         state.usage = ledger.check(Date.now());
         persist();
       }
-      for (const r of records) {
-        if (controller.signal.aborted) {
-          r.result = 'stopped';
+      for (const r of records) if (controller.signal.aborted) {
+          // An attempt the audit ended as failed is a failure, not a pause or a user stop.
+          r.result = state.status === 'failed' ? 'fail' : 'stopped';
           if (r.usd === 0) {r.usd = null; r.usdSource = 'unknown';}
-        } else if (r.result === 'pass' && state.status !== 'pass') r.result = state.status === 'waiting'?'unknown': 'fail';
-        await appendRun(join(this.dir, 'runs.jsonl'), r);
+      }
+      // Agents finished but the check has no verdict yet: hold their records, so that none is saved without one.
+      const all = [...state.pending?.records ?? [], ...records];
+      const first = state.pending?.first ?? (!before.size && !task.rework);
+      if (state.status !== 'pass' && state.status !== 'failed' && (state.awaitingCheck || (state.pending && controller.signal.aborted))) {
+        if (all.length) {state.pending = {records: all, first}; persist();}
+      } else {
+        for (const r of all) {
+          if (r.result === 'pass' && state.status !== 'pass') r.result = state.status === 'waiting'?'unknown': 'fail';
+          // Known only for a task that was never stopped or sent back before; anything else stays unknown.
+          if (first) r.firstPass = r.result === 'pass' && state.status === 'pass' ? true : r.result === 'fail' ? false : null;
+          await appendRun(join(this.dir, 'runs.jsonl'), r);
+        }
+        if (state.pending) {delete state.pending; persist();}
       }
       return this.status(task.id);
     } finally {ledger.close();}
   }
 }
 
-export function createRunner(repo: string) {
-  const data = join(repo, 'data'), box = new Sandbox(data), tools = new SandboxTools(join(data, 'sandbox-tools'), box);
+// The Linux tools carry the project's own packages. A project without any uses the app's set.
+function toolSource(repo: string) {
+  try {
+    if (Object.keys(read(join(repo, 'package-lock.json')).packages ?? {}).some(Boolean)) return repo;
+  } catch { /* No usable lock file. */ }
+  return fileURLToPath(new URL('..', import.meta.url));
+}
+
+export function createRunner(repo: string, {audit}: {audit?: Audit} = {}) {
+  const data = join(repo, 'data'), box = new Sandbox(data), source = toolSource(repo);
+  const tools = new SandboxTools(join(source, 'data', 'sandbox-tools'), box);
   let ready: Promise<string> | undefined;
-  const prepare = () => ready ??= tools.prepare(repo).catch(error => {ready = undefined; throw error;});
+  const prepare = () => ready ??= tools.prepare(source).catch(error => {ready = undefined; throw error;});
+  // Read only listing inside the sandbox; names stay relative to the agent's folder.
+  const changed = (name: string, agent: string) => new Promise<string[]>((accept, reject) => {
+    const child = box.exec(name, ['git', '-C', '/tmp/aw/'+agent, '-c', 'core.fsmonitor=false', 'status', '--porcelain', '-z',
+      '--untracked-files=all', '--no-renames']);
+    let text = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
+    child.stderr.resume();
+    child.stdin.on('error', () => {});
+    child.stdin.end();
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {if (text.length < 1024*1024) text += chunk;});
+    child.once('error', error => {clearTimeout(timer); reject(error);});
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(Error('변경 목록을 읽지 못했습니다.'));
+      accept(text.split('\0').filter(Boolean).map(line => line.slice(3)));
+    });
+  });
   const admission = new Admission(data, name => box.status(name));
   const checks = {
     reserve: (request: Parameters<Admission['reserve']>[0]) => admission.reserve(request, memoryReader(join(data, 'teams'))),
@@ -692,7 +823,7 @@ export function createRunner(repo: string) {
     release: (name: string) => admission.release(name),
   };
   return new TeamRunner(join(data, 'teams'), {
-    admission, box, accounts: registeredAccounts,
+    admission, box, accounts: registeredAccounts, audit, changed,
     tools: {
       async install(name) {await prepare(); return tools.install(name);},
       async check() {await prepare(); return tools.check();},

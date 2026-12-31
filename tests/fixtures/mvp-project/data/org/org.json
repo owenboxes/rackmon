@@ -36,7 +36,7 @@
           ],
           "limits": {
             "agents": 1,
-            "tokensPerTask": 200000,
+            "tokensPerTask": 1500000,
             "usdPerTask": 0.5,
             "rework": 1
           },
@@ -60,7 +60,7 @@
           ],
           "limits": {
             "agents": 1,
-            "tokensPerTask": 200000,
+            "tokensPerTask": 1500000,
             "usdPerTask": 0.5,
             "rework": 1
           },

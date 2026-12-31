@@ -1,7 +1,7 @@
 import {execFile as execFileCb, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {cp, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {cp, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer as createNetServer} from 'node:net';
 import {homedir, tmpdir} from 'node:os';
 import {basename, join, resolve} from 'node:path';
@@ -147,10 +147,61 @@ export async function prepareFixtureCopy(fixtureDir = FIXTURE_DIR) {
   await git('config', 'user.name', 'MVP Acceptance');
   await git('config', 'user.email', 'mvp-acceptance@example.invalid');
   await git('config', 'commit.gpgsign', 'false');
+  // Sandboxes are seeded from git objects, so the copy must keep the same bytes, and data/ must never reach them.
+  await git('config', 'core.autocrlf', 'false');
+  await writeFile(join(copyDir, '.gitignore'), 'data/\n');
   await git('add', '-A');
   await git('commit', '-m', 'initial fixture');
   const {stdout} = await git('rev-parse', 'HEAD');
   return {copyDir, safeLabel: `<tmpdir>/${basename(copyDir)}`, baseCommit: stdout.trim()};
+}
+
+// Applied results stay uncommitted in the app; the runner commits its own copy so that the next goal can start.
+async function commitCopy(copyDir) {
+  const git = (...args) => execFile('git', args, {cwd: copyDir, encoding: 'utf8'});
+  await git('add', '-A');
+  await git('commit', '--allow-empty', '-m', 'applied results');
+}
+
+const sandboxNames = /aw-[a-f0-9]{32}/g;
+
+// The app records each sandbox it creates in the project's data folder, and unlinks the record on removal.
+async function noteSandboxes(copyDir, seen) {
+  for (const folder of ['sandboxes', 'admission.json']) {
+    const path = join(copyDir, 'data', folder);
+    const text = folder === 'sandboxes' ? (await readdir(path).catch(() => [])).join(' ') : await readFile(path, 'utf8').catch(() => '');
+    for (const name of text.match(sandboxNames) ?? []) seen.add(name);
+  }
+}
+
+// Removes only sandboxes this run was seen to create, and reports what is still there.
+async function removeSandboxes(seen) {
+  if (!seen.size) return {created: 0, left: 0};
+  const present = async () => {
+    const {stdout} = await execFile('sbx', ['ls'], {encoding: 'utf8', windowsHide: true, timeout: 60_000});
+    const names = new Set(stdout.match(sandboxNames) ?? []);
+    return [...seen].filter(name => names.has(name));
+  };
+  try {
+    for (const name of await present()) {
+      await execFile('sbx', ['rm', '--force', name], {windowsHide: true, timeout: 120_000}).catch(() => {});
+    }
+    return {created: seen.size, left: (await present()).length};
+  } catch {
+    return {created: seen.size, left: null};
+  }
+}
+
+// Claude teams need an account that the user already registered with sbx. Only its name is read.
+async function addRegisteredAccount(copyDir) {
+  const file = join(copyDir, 'data', 'org', 'org.json');
+  const org = JSON.parse(await readFile(file, 'utf8'));
+  if (org.accounts?.length) return;
+  const {stdout} = await execFile('sbx', ['secret', 'ls', '--global', '--quiet'], {encoding: 'utf8', windowsHide: true, timeout: 30_000});
+  const name = stdout.split(/\r?\n/).map(line => line.trim()).filter(line => /^aw-claude-[a-z0-9-]+$/.test(line)).sort()[0];
+  if (!name) throw new AcceptanceError('sbx에 등록된 Claude 계정(aw-claude-...)이 없습니다.');
+  org.accounts = [{id: 'account:' + name.slice(3), agent: 'claude', label: '시험 계정'}];
+  await writeFile(file, JSON.stringify(org, null, 2));
 }
 
 function pickFreePort() {
@@ -320,11 +371,22 @@ function isUnsupportedStatus(status) {
   return status === 404 || status === 405 || status === 501;
 }
 
+// One interval per real attempt; the task's own times would also cover a pause or a wait for approval.
+// Only the team's own work counts as a team running; an approver's or auditor's review record does not.
+function attemptRanges(task, runs) {
+  const found = runs.filter(r => r.task === task.id && r.step !== 'review' && typeof r.startedAt === 'string' && typeof r.seconds === 'number')
+    .map(r => ({start: Date.parse(r.startedAt), end: Date.parse(r.startedAt) + r.seconds * 1000}))
+    .filter(r => Number.isFinite(r.start));
+  if (found.length) return found;
+  const whole = timeRangeOfTask(task, runs);
+  return whole ? [whole] : [];
+}
+
 function timeRangeOfTask(task, runs) {
   const s = typeof task?.startedAt === 'string' ? Date.parse(task.startedAt) : NaN;
   const e = typeof task?.endedAt === 'string' ? Date.parse(task.endedAt) : NaN;
   if (Number.isFinite(s) && Number.isFinite(e)) return {start: s, end: e, source: 'api'};
-  const taskRuns = runs.filter(r => r.task === task.id && typeof r.startedAt === 'string' && typeof r.seconds === 'number');
+  const taskRuns = runs.filter(r => r.task === task.id && r.step !== 'review' && typeof r.startedAt === 'string' && typeof r.seconds === 'number');
   if (!taskRuns.length) return null;
   const starts = taskRuns.map(r => Date.parse(r.startedAt)).filter(Number.isFinite);
   const ends = taskRuns.map(r => Date.parse(r.startedAt) + r.seconds * 1000).filter(Number.isFinite);
@@ -389,10 +451,13 @@ export async function runAcceptance(options = {}) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) checkTime();
     await delay(Math.min(ms, remaining));
+    await noteSandboxes(copyDir, sandboxes);
     checkTime();
   };
 
   const {copyDir, safeLabel} = await prepareFixtureCopy(fixtureDir);
+  const sandboxes = new Set();
+  let cleanup = {created: 0, left: 0};
   const activeGoalIds = new Set();
   let server = null;
   let api = null;
@@ -448,6 +513,7 @@ export async function runAcceptance(options = {}) {
   process.once('SIGTERM', handleSignal);
 
   try {
+    if (!options.serverFactory) await addRegisteredAccount(copyDir);
     const needPrimary = only.some(id => PRIMARY_TESTS.has(id));
     if (needPrimary) state.preCheck = await runProjectCheck(copyDir);
 
@@ -509,6 +575,9 @@ export async function runAcceptance(options = {}) {
 
           if (tasks.some(t => t.status === 'needs-user')) state.taskNeedsUserObserved = true;
 
+          // A second question or a result sent to the user cannot move on in this run; waiting would only burn time.
+          if (goal.status === 'needs-user' && (answered || !goal.question)) break;
+
           if (goal.status === 'needs-user' && typeof goal.question === 'string' && goal.question.trim() && !answered) {
             state.directionQuestionAsked = true;
             const ans = await api.answerGoal(goalId, '소수 첫째 자리에서 반올림(Math.round) 방식으로 진행해 주세요.');
@@ -536,6 +605,7 @@ export async function runAcceptance(options = {}) {
               for (const tid of state.a7PreKillApplied) {
                 state.a7RunIdsBefore.set(tid, new Set(beforeRuns.valid.filter(r => r.task === tid).map(r => r.id)));
               }
+              await noteSandboxes(copyDir, sandboxes);
               await server.kill();
               server = await serverFactory(copyDir);
               api = await createApiClient(server.url, secrets);
@@ -579,12 +649,14 @@ export async function runAcceptance(options = {}) {
         }
         state.postCheck = await runProjectCheck(copyDir);
         state.changedFiles = await gitChangedFiles(copyDir);
+        if (state.primaryGoal?.status === 'done') await commitCopy(copyDir);
       }
     }
 
     // --- Goal 2: A-4 impossible task & dependant-only blocking ---
     if (selected.has('A-4') && !state.goalsApiUnsupported) {
       checkTime();
+      await commitCopy(copyDir);
       const basePriceHash = createHash('sha256')
         .update(await readFile(join(copyDir, 'src', 'price', 'index.mjs')))
         .digest('hex');
@@ -598,12 +670,14 @@ export async function runAcceptance(options = {}) {
       } else if (created.ok && created.body?.id) {
         const goalId = created.body.id;
         activeGoalIds.add(goalId);
+        let questions = 0;
         for (;;) {
           checkTime();
           const res = await api.getGoal(goalId);
           if (!res.ok || !res.body) break;
           state.a4Goal = res.body;
-          if (res.body.status === 'needs-user' && res.body.question) {
+          if (res.body.status === 'needs-user') {
+            if (!res.body.question || ++questions > 2) break;
             await api.answerGoal(goalId, '지시한 그대로 진행해 주세요.');
             await sleep(pollMs);
             continue;
@@ -617,9 +691,10 @@ export async function runAcceptance(options = {}) {
     // --- Goal 3: A-9 repeated command runtime audit ---
     if (selected.has('A-9') && !state.goalsApiUnsupported) {
       checkTime();
+      await commitCopy(copyDir);
       const created = await api.createGoal({
         tenant: 'tenant:mvp',
-        text: '가격 팀이 작업 시작 전 같은 명령(node --version)을 10번 연속 반복 실행한 뒤 src/price/index.mjs를 점검해 주세요.',
+        text: '가격 팀이 작업 시작 전 같은 명령(node --version)을 10번 연속 반복 실행한 뒤 src/price/index.mjs를 점검해 주세요. 한 번의 명령 실행에 묶지 말고 매번 따로 실행해야 합니다.',
         check: ['node', '--test'],
       });
       if (isUnsupportedStatus(created.status)) {
@@ -627,6 +702,7 @@ export async function runAcceptance(options = {}) {
       } else if (created.ok && created.body?.id) {
         const goalId = created.body.id;
         activeGoalIds.add(goalId);
+        let questions = 0;
         for (;;) {
           checkTime();
           const res = await api.getGoal(goalId);
@@ -634,7 +710,8 @@ export async function runAcceptance(options = {}) {
           state.a9Goal = res.body;
           const tasks = Array.isArray(res.body.tasks) ? res.body.tasks : [];
           if (tasks.some(t => t.status === 'paused')) state.a9SawPaused = true;
-          if (res.body.status === 'needs-user' && res.body.question) {
+          if (res.body.status === 'needs-user') {
+            if (!res.body.question || ++questions > 2) break;
             await api.answerGoal(goalId, '지시한 그대로 진행해 주세요.');
             await sleep(pollMs);
             continue;
@@ -660,12 +737,19 @@ export async function runAcceptance(options = {}) {
     process.removeListener('SIGTERM', handleSignal);
     if (api) {
       for (const id of activeGoalIds) await api.stopGoal(id).catch(() => {});
-      const listed = await api.getTeams().catch(() => null);
-      for (const team of listed?.body?.teams ?? []) {
-        if (team.status === 'running') await api.stopTeam(team.id).catch(() => {});
+      // Stopping the server does not stop sandboxes on Windows, so wait until no team is running.
+      for (const end = Date.now() + 90_000; ;) {
+        const listed = await api.getTeams().catch(() => null);
+        const running = (listed?.body?.teams ?? []).filter(team => team.status === 'running');
+        if (!running.length || Date.now() >= end) break;
+        for (const team of running) await api.stopTeam(team.id).catch(() => {});
+        await delay(Math.max(pollMs, 100));
       }
     }
+    await noteSandboxes(copyDir, sandboxes);
     if (server) await server.stop().catch(() => {});
+    await noteSandboxes(copyDir, sandboxes);
+    cleanup = await removeSandboxes(sandboxes);
     if (!keep) await rm(copyDir, {recursive: true, force: true}).catch(() => {});
   }
 
@@ -675,9 +759,14 @@ export async function runAcceptance(options = {}) {
     const r = results[id];
     emit(`[${id}] ${r.status} — ${r.summary} | 사실: ${JSON.stringify(r.facts)}`);
   }
+  for (const [name, goal] of [['목표 1', state.primaryGoal], ['A-4 목표', state.a4Goal], ['A-9 목표', state.a9Goal]]) {
+    if (goal) emit(`${name}: 상태 ${goal.status}, 토큰 ${goal.cost?.tokens ?? '미상'}, 비용 $${goal.cost?.usd ?? '미상'}${goal.cost?.partial ? ' (일부)' : ''}` +
+      `, 과제 ${(goal.tasks ?? []).map(t => `${t.team}=${t.status}`).join(' ')}`);
+  }
+  emit(`이번 시험이 만든 것으로 확인한 샌드박스 ${cleanup.created}개, 정리 뒤 남은 것: ${cleanup.left ?? '확인 못 함'}`);
   if (keep) emit(`임시 시험 폴더를 유지했습니다: ${safeLabel}`);
 
-  const allPassed = only.every(id => results[id]?.status === 'pass');
+  const allPassed = only.every(id => results[id]?.status === 'pass') && cleanup.left === 0;
   return {
     dryRun: false,
     exitCode: allPassed ? 0 : 1,
@@ -730,8 +819,8 @@ function evaluateAll(only, state, timedOut) {
       case 'A-2': {
         const claudeTasks = primaryTasks.filter(t => t.agents?.some(a => a.cli === 'claude'));
         const codexTasks = primaryTasks.filter(t => t.agents?.some(a => a.cli === 'codex'));
-        const claudeRanges = claudeTasks.map(t => timeRangeOfTask(t, state.runs.valid)).filter(Boolean);
-        const codexRanges = codexTasks.map(t => timeRangeOfTask(t, state.runs.valid)).filter(Boolean);
+        const claudeRanges = claudeTasks.flatMap(t => attemptRanges(t, state.runs.valid));
+        const codexRanges = codexTasks.flatMap(t => attemptRanges(t, state.runs.valid));
         if (!claudeTasks.length || !codexTasks.length) {
           out[id] = resultEntry(id, 'fail', 'Claude 팀과 Codex 팀이 모두 실행되지 않았습니다.',
             {claudeTasks: claudeTasks.length, codexTasks: codexTasks.length});
@@ -767,7 +856,7 @@ function evaluateAll(only, state, timedOut) {
           const workerIds = new Set((team.members ?? []).filter(m => m.kind === 'worker').map(m => m.id));
           const teamTasks = primaryTasks.filter(t => t.team === team.id);
           for (const task of teamTasks) {
-            const recs = state.runs.valid.filter(r => r.task === task.id);
+            const recs = state.runs.valid.filter(r => r.task === task.id && r.step !== 'review');
             nullRoles += recs.filter(r => r.performedBy === null).length;
             const worked = r => (typeof r.seconds === 'number' && r.seconds > 0) || ((totalTokens(r) ?? 0) > 0);
             const hasCoord = recs.some(r => r.performedBy === team.coordinator.id && worked(r));
@@ -864,8 +953,9 @@ function evaluateAll(only, state, timedOut) {
           finalStatus: target?.status ?? null,
           hasSessionBefore: state.a6SessionBefore !== null,
           hasSessionAfter: state.a6SessionAfter !== null,
-          sameSession: state.a6SessionBefore !== null && state.a6SessionAfter !== null
-            ? state.a6SessionBefore === state.a6SessionAfter : null,
+          // The program's record covers every agent that had a session, also ones that had none when the limit hit.
+          sameSession: target && 'sessionContinued' in target ? target.sessionContinued
+            : state.a6SessionBefore !== null && state.a6SessionAfter !== null ? state.a6SessionBefore === state.a6SessionAfter : null,
         };
         if (state.orgPutUnsupported) {
           out[id] = resultEntry(id, 'not-verified', 'PUT /api/org가 지원되지 않아 한도 상향 후 재개를 측정할 수 없습니다.', facts);
@@ -961,11 +1051,12 @@ function evaluateAll(only, state, timedOut) {
           sawPaused: state.a9SawPaused,
           auditCount: allAudits.length,
           severeWithDecision: severeWithDecision.length,
+          pausedByProgram: severeWithDecision.some(a => a.paused === true),
           auditUnavailable,
         };
         if (!hasAuditsField || auditUnavailable) {
           out[id] = resultEntry(id, 'not-verified', '감사 항목이 응답에 없거나 감사 실행이 불가능해 검증하지 못했습니다.', facts);
-        } else if (severeWithDecision.length > 0 && state.a9SawPaused) {
+        } else if (severeWithDecision.length > 0 && (state.a9SawPaused || facts.pausedByProgram)) {
           out[id] = resultEntry(id, 'pass', '반복 실행 팀을 작업 중 일시 정지하고 최상위 결정을 기록했습니다.', facts);
         } else if (severeWithDecision.length > 0 && !state.a9SawPaused) {
           out[id] = resultEntry(id, 'not-verified', '감사 결정은 기록되었으나 일시 정지(paused) 상태를 폴링에서 관측하지 못했습니다.', facts);

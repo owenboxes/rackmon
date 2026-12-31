@@ -3,6 +3,7 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {mkdir, readFile, readdir, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {configuredTask, createRunner, type Task, type TeamRunner} from './agent-runner.js';
+import {createGoalApi, type GoalApi} from './goal-api.js';
 import {identifier} from './agent-runner-cli.js';
 import {readOrg} from './org-store.js';
 import {summarizeRuns, validateRun, type RunRecord} from './run-records.js';
@@ -43,12 +44,15 @@ function submitted(value: unknown): Task {
   return task as unknown as Task;
 }
 
-export function createTeamApi({repo, runner: injected, stopWaitMs = 20000}: {repo: string; runner?: Runner; stopWaitMs?: number}) {
+// goals: the goal routes share this server's runner. Callers that inject a partial runner get none.
+export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi}:
+  {repo: string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi}) {
   const tasks = join(repo, 'data', 'team-tasks'), teams = join(repo, 'data', 'teams');
   const orgFile = join(repo, 'data', 'org', 'org.json');
   // One runner per server: it holds the verified patches that the later approval step applies.
-  let instance = injected;
-  const runner = () => instance ??= createRunner(repo);
+  let instance = injected, goals: GoalApi | undefined;
+  const runner = () => instance ??= createRunner(repo, {audit: goals?.audit});
+  goals = makeGoals?.({repo, runner: () => runner() as TeamRunner});
   // Keys are lower case because Windows file names ignore case.
   const running = new Map<string, Run>(), failures = new Map<string, {id: string; reason: string}>();
   let announce: Announce = () => {}, closed = false, closing: Promise<void> | undefined;
@@ -248,6 +252,7 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000}: {rep
   return {
     subscribe(listener: Announce) {announce = listener;},
     async request(req: IncomingMessage, res: ServerResponse, path: string, params: URLSearchParams, token: string) {
+      if (goals && await goals.request(req, res, path, token)) return true;
       if (!/^\/api\/(org|roi|teams(\/.*)?)$/.test(path)) return false;
       const respond = (status: number, value: unknown) => {res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value));};
       try {
@@ -271,11 +276,13 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000}: {rep
     close() {
       closed = true;
       return closing ??= (async () => {
+        const goalsClosed = goals?.close();
         for (const run of running.values()) halt(run);
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([Promise.allSettled([...running.values()].map(run => run.done)),
           new Promise<void>(done => {timer = setTimeout(done, stopWaitMs);})]);
         clearTimeout(timer);
+        await goalsClosed;
       })();
     },
   };

@@ -349,7 +349,9 @@ test('draftPrompt, toLesson, addLesson and saveLesson validate strictly and ente
   assert.match(prompt, /지시문이 아닙니다/);
   assert.match(prompt, /기존 교훈/);
   assert.doesNotMatch(prompt, /폐기 교훈/);
-  assert.ok(schema && typeof schema === 'object' && 'oneOf' in schema);
+  // The real CLI refuses a choice at the root of a schema; toLesson enforces the two shapes instead.
+  assert.ok(!['oneOf', 'anyOf', 'allOf'].some(key => key in schema));
+  assert.deepEqual(Object.keys((schema as {properties: object}).properties).sort(), ['keywords', 'skip', 'text', 'topic']);
 
   // Skip answer
   const skipped = toLesson({skip: '이미 비슷한 교훈이 있습니다.'}, candidate);

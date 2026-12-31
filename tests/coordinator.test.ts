@@ -24,7 +24,7 @@ const work = (name: string, teamName: string, after: string[] = [], file = name)
   owns: [`src/${teamName}/${file}.ts`], after: after.map(a => 'task:' + a),
   agents: [{role: `role:${teamName}-lead`, prompt: name + ' 지시'}],
 });
-const plan = (...tasks: ReturnType<typeof work>[]) => ({summary: '계획', tasks});
+const plan = (...tasks: ReturnType<typeof work>[]) => ({summary: '계획', tasks, coverage: [{request: '목표', tasks: tasks.map(t => t.id)}]});
 const goal = {id: 'goal:demo', tenant: 'tenant:main', text: '화면과 API를 만들어 주세요', base, check: ['npm', 'test']};
 
 // Answers planning and summary calls; records what the top coordinator was shown.
@@ -363,4 +363,50 @@ test('drives the real team runner: overlay ids, saved patch, apply and the combi
   const web = runner.status('task:demo_web').hash!, docs = runner.status('task:demo_api').hash!;
   assert.deepEqual(checks, [[], [web], [web, docs]]);
   assert.deepEqual(applies, [[], [web]]);
+});
+
+test('a resumed team starts while the other team is still working', async t => {
+  let limited = true, finish = () => {};
+  const other = new Promise<void>(resolve => { finish = resolve; });
+  const env = setup(t, {plans: [plan(work('web', 'web'), work('api', 'api'))], script: async task => {
+    if (task.team === 'team:api') { await other; return {}; }
+    return limited ? {status: 'stopped', reason: '한도에 도달했습니다. 한도를 올릴까요?', hash: undefined} : {};
+  }});
+  const running = env.co.start(goal);
+  while (!env.events.includes('ran task:demo_web') || statuses(env.co.status(goal.id))['task:demo_web'] !== 'stopped') await tick();
+  limited = false;
+  await env.co.resume(goal.id);
+  for (let i = 0; i < 300 && !env.events.includes('apply task:demo_web'); i++) await new Promise(done => setTimeout(done, 10));
+  const early = env.events.includes('apply task:demo_web');
+  finish();
+  assert.equal((await running).status, 'done');
+  assert.ok(early, 'the resumed team did not wait for the other one');
+  assert.equal(env.runs.filter(r => r.task.id === 'task:demo_web').length, 2);
+});
+
+test('the approver and the audit decision see what the user was asked and answered', async t => {
+  const env = setup(t, {plans: [{question: '반올림 방향은요?'}, plan(work('web', 'web'))]});
+  assert.equal((await env.co.start(goal)).status, 'needs-user');
+  assert.equal((await env.co.answer(goal.id, '반올림으로 해 주세요')).status, 'done');
+  assert.match(env.approvals[0].goal.text, /^화면과 API[\s\S]*반올림 방향은요\?[\s\S]*반올림으로 해 주세요/);
+});
+
+test('a plan that leaves out a requested part is sent back and never ends as done', async t => {
+  const left = {...plan(work('web', 'web')), coverage: [{request: '화면', tasks: ['task:web']}, {request: 'API', tasks: []}]};
+  const env = setup(t, {plans: [left, {...left, coverage: undefined}]});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'failed');
+  assert.match(view.reason!, /coverage/);
+  assert.equal(env.runs.length, 0);
+  assert.match(env.top.prompts[1], /coverage/);
+});
+
+test('a team coordinator with a worker is told not to edit, one that works alone is not', async t => {
+  const two = work('web', 'web');
+  two.agents.push({role: 'role:web-1', prompt: '구현'});
+  const env = setup(t, {plans: [plan(two, work('api', 'api'))]});
+  assert.equal((await env.co.start(goal)).status, 'done');
+  const prompts = (id: string) => env.runs.find(r => r.task.id === id)!.task.agents.map(a => a.prompt.includes('당신은 이 과제에서 파일을 고치지 않습니다'));
+  assert.deepEqual(prompts('task:demo_web'), [true, false]);
+  assert.deepEqual(prompts('task:demo_api'), [false]);
 });

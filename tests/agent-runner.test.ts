@@ -762,3 +762,111 @@ test('account records are not listed as tasks, and an unknown reset expires afte
 });
 
 function digest(bytes: Buffer) { return createHash('sha256').update(bytes).digest('hex'); }
+
+const finding = {severity: 'pause' as const, kind: 'waste' as const, reason: '같은 명령을 되풀이했습니다.', at: '2026-12-31T00:00:00.000Z'};
+const watcher = (hooks: {usage?: () => void; changed?: (paths: string[]) => void} = {}, findings: unknown[] = []) => ({
+  async activity() {}, async usage() {hooks.usage?.();}, changed: hooks.changed ?? (() => {}), approval() {}, summary: () => ({}),
+  async end() {return {findings, audits: findings.length, audited: true, status: '감사됨'};},
+});
+
+test('an audit pause stops a goal task resumably, keeps its session and the recorded decision', async t => {
+  const f = fixture(t); f.fault('hang-after');
+  const task = {...f.task, goal: 'goal:demo'};
+  let paused = 0;
+  (f.runner as any).deps.audit = (info: any) => watcher({usage: () => {if (!paused++) info.onPause({...finding});}}, paused ? [] : [finding]);
+  const first = await f.runner.run(task);
+  assert.equal(first.status, 'paused');
+  assert.deepEqual(first.audits, [{...finding, paused: true}]);
+  assert.equal(first.auditsUsed, 1);
+  assert.equal(first.sessionContinued, undefined);
+  f.runner.recordAudit(task.id, '계속');
+  f.fault('');
+  const second = await f.restart().run({...task, followUp: '이어서 하세요 private-text'}, true);
+  assert.equal(second.status, 'pass');
+  assert.equal(second.sessionContinued, true);
+  assert.equal(second.agents[0].session, first.agents[0].session);
+  assert.equal(second.audits![0].decision, '계속');
+  assert.ok(f.sent.some(m => m.message?.content === '이어서 하세요 private-text'), 'the session is continued, not restarted');
+  assert.throws(() => f.runner.recordAudit(task.id, '계속'), /일시 정지/);
+  const rows = readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(r => [r.toolCalls, r.rework, r.firstPass, r.result]), [[0, 0, null, 'stopped'], [0, 0, null, 'pass']]);
+});
+
+test('a task without a goal is never audited and a first pass is recorded as such', async t => {
+  const f = fixture(t);
+  let watched = 0;
+  (f.runner as any).deps.audit = () => {watched++; return watcher();};
+  assert.equal((await f.runner.run({...f.task, lessons: ['lesson:one']})).status, 'pass');
+  assert.equal(watched, 0);
+  const row = JSON.parse(readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim());
+  assert.deepEqual([row.firstPass, row.rework, row.lessons], [true, null, ['lesson:one']]);
+});
+
+test('a file changed outside the task while it runs fails the task at once', async t => {
+  const f = fixture(t); f.fault('hang-after');
+  const reported: string[][] = [];
+  Object.assign((f.runner as any).deps, {
+    changed: async () => ['.claude/settings.json', 'outside.txt'],
+    audit: (info: any) => watcher({changed: paths => {reported.push(paths); info.onStop({...finding, severity: 'stop'});}}),
+  });
+  const result = await f.runner.run({...f.task, goal: 'goal:demo'});
+  assert.equal(result.status, 'failed');
+  assert.match(result.reason!, /중단/);
+  assert.deepEqual(reported, [['outside.txt']], 'the CLI state folder is not the agent\'s work');
+  const row = JSON.parse(readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim());
+  assert.deepEqual([row.result, row.firstPass], ['fail', false], 'a task stopped as failed is recorded as a failure');
+});
+
+test('a task that only waited for memory still counts as a first attempt', async t => {
+  const f = fixture(t);
+  const admission = (f.runner as any).deps.admission, reserve = admission.reserve;
+  admission.reserve = async () => ({ok: false, reason: '메모리 부족'});
+  assert.equal((await f.runner.run(f.task)).status, 'waiting');
+  admission.reserve = reserve;
+  assert.equal((await f.runner.run(f.task, true)).status, 'pass');
+  assert.equal(JSON.parse(readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim()).firstPass, true);
+});
+
+test('two agents writing one file: the same bytes merge, different bytes fail and name the file', async t => {
+  for (const same of [true, false]) {
+    const f = fixture(t);
+    f.task.agents.push({role: 'role:y', cli: 'claude', model: haiku, prompt: 'private-text'});
+    const files = (f.runner as any).deps.files;
+    let collected = 0;
+    const merged: unknown[] = [];
+    (f.runner as any).deps.files = (...args: unknown[]) => ({...files(...args),
+      async collect() {return Buffer.from(JSON.stringify([f.task.base, ['a', '100644', same || !collected++ ? 'YQ==' : 'Yg==']]));},
+      async check(patch: Buffer) {
+        // Refuses what SandboxFiles refuses.
+        const rows = JSON.parse(String(patch)).slice(1);
+        if (new Set(rows.map((r: string[]) => r[0])).size !== rows.length) throw Error('경로가 중복됩니다.');
+        merged.push(...rows);
+        return {ok: true, hash: digest(patch)};
+      }});
+    const state = await f.runner.run(f.task);
+    assert.equal(state.status, same ? 'pass' : 'failed');
+    if (same) assert.equal(merged.length, 1);
+    else assert.match(state.reason!, /같은 파일을 서로 다르게 고쳐.*: a$/);
+  }
+});
+
+test('a failed final check says how the command ended', async t => {
+  const f = fixture(t); f.fault('red');
+  const state = await f.runner.run(f.task);
+  assert.equal(state.status, 'failed');
+  assert.match(state.reason!, /최종 검사를 통과하지 못했습니다.*종료 코드 1/);
+});
+
+test('a final check that had to wait records its verdict once, not unknown', async t => {
+  for (const red of [false, true]) {
+    const f = fixture(t); f.fault('busy');
+    const rows = () => existsSync(join(f.dir, 'runs.jsonl'))
+      ? readFileSync(join(f.dir, 'runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    assert.equal((await f.runner.run(f.task)).status, 'waiting');
+    assert.equal((await f.restart().run(f.task, true)).status, 'waiting');
+    assert.deepEqual(rows(), [], 'held until the check has a verdict');
+    f.fault(red ? 'red' : '');
+    assert.equal((await f.restart().run(f.task, true)).status, red ? 'failed' : 'pass');
+    assert.deepEqual(rows().map(r => [r.result, r.firstPass]), [[red ? 'fail' : 'pass', !red]]);
+  }
+});

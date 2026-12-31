@@ -108,33 +108,21 @@ const addToRows: (rows: LessonRow[], v: AddLessonArgs, isFile?: FileExists) => L
 const updateStore: <T>(file: string, change: (rows: LessonRow[]) => T) => Promise<T> = store.update;
 const LessonError: new (...args: unknown[]) => Error = store.LessonError;
 
+// One flat object: the real CLI refuses a choice at the root. toLesson allows only skip, or all three others.
 export const LESSON_DRAFT_SCHEMA = {
   type: 'object',
-  oneOf: [
-    {
-      type: 'object',
-      additionalProperties: false,
-      required: ['text', 'topic', 'keywords'],
-      properties: {
-        text: {type: 'string', minLength: 1, maxLength: 300},
-        topic: {type: 'string', minLength: 1, maxLength: 80},
-        keywords: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 6,
-          items: {type: 'string', minLength: 1, maxLength: 40},
-        },
-      },
+  additionalProperties: false,
+  properties: {
+    text: {type: 'string', minLength: 1, maxLength: 300},
+    topic: {type: 'string', minLength: 1, maxLength: 80},
+    keywords: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 6,
+      items: {type: 'string', minLength: 1, maxLength: 40},
     },
-    {
-      type: 'object',
-      additionalProperties: false,
-      required: ['skip'],
-      properties: {
-        skip: {type: 'string', minLength: 1, maxLength: 200},
-      },
-    },
-  ],
+    skip: {type: 'string', minLength: 1, maxLength: 200},
+  },
 } as const;
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -438,6 +426,7 @@ export function draftPrompt(candidate: Candidate, existing: readonly LessonRow[]
     '- 이메일, 개인 경로, 토큰, 비밀번호 등 개인·비밀 정보는 절대 넣지 않습니다.',
     '- 테스트, 검사, 한도, 권한, 승인, 감사 기록을 생략·우회·약화하는 내용은 금지합니다.',
     '- keywords는 쉼표 없는 짧은 검색어 1~6개 배열로 적습니다.',
+    '- 답은 text·topic·keywords 세 항목 또는 skip 한 항목 중 한 가지 모양만 씁니다. 섞지 않습니다.',
     '',
     '<<<측정 사실>>>',
     `유형: ${candidate.kind === 'success' ? '성공' : '실패'}`,
