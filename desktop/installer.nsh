@@ -57,6 +57,11 @@
     ${if} $previousExe != ""
       !insertmacro moveLoginEntry "${APP_ID}"
       !insertmacro moveLoginEntry "${LEGACY_LOGIN_NAME}"
+      ; The old uninstaller leaves its now-empty directory after a rename. Never remove user files.
+      Push $0
+      ${StdUtils.GetParentPath} $0 "$previousExe"
+      RMDir "$0"
+      Pop $0
     ${endif}
   !macroend
 !endif
