@@ -18,7 +18,7 @@ export function Glyph({id, name, logo, five, week, off, blocked, size}: {id: str
       {five > 0 && <circle {...arc} className="usage-value" data-level={level(five)} strokeDasharray={`${SPAN * five / 100} ${LENGTH}`} />}
     </>}
     {logo ? (['light', 'dark'] as const).map(theme => <image key={theme} className={'usage-logo-' + theme} href={logo[theme]}
-      x={20 - logo.size / 2} y={20 - logo.size / 2} width={logo.size} height={logo.size} />)
+      x={logo.x} y={logo.y} width={logo.size} height={logo.size} />)
       : <text className="usage-letter" data-off={off || undefined} x="20" y="25" textAnchor="middle">{aiLetter(id, name)}</text>}
     {/* A letter is struck through as drawn; a logo is never drawn over, so its slash sits below. */}
     {off && <path className="usage-slash" d={logo ? 'M16.5 38.5 23.5 32.5' : 'M12.5 27.5 27.5 12.5'} strokeWidth="1.8" strokeLinecap="round" />}

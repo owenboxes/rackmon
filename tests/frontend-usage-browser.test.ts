@@ -357,7 +357,7 @@ test('logos from the PC stand in place of the letters, in both themes, list, tit
     for (const place of ['list', 'bar']) {
       assert.equal(await page.locator(`.usage-${place} .usage-letter`).count(), 0);
       assert.deepEqual(await page.locator(`.usage-${place} image:visible`).evaluateAll(images => images.map(image =>
-        [image.getAttribute('href'), Number(image.getAttribute('width'))])), [15, 19, 15].map(size => [theme === 'dark' ? DARK : LIGHT, size]));
+        [image.getAttribute('href'), Number(image.getAttribute('width'))])), [14.5, 14.5, 14.5].map(size => [theme === 'dark' ? DARK : LIGHT, size]));
       // Inside the ring and above the dots, in the icon's own units.
       const marks = await page.locator(`.usage-${place} .usage-glyph`).evaluateAll(glyphs => glyphs.map(glyph => {
         const image = glyph.querySelector('image')!, pip = glyph.querySelector<SVGCircleElement>('.usage-pip')!;
@@ -411,4 +411,73 @@ test('a failed request, a broken picture or a foreign address leaves the letters
     if (letters.length === 2 && letters[0] === 'X')
       assert.equal(await icon(page, 'claude-code').locator('image:visible').getAttribute('href'), LIGHT);
   }
+});
+
+// Marks of a colour nothing else in the icon has, with more or less empty space around them.
+const magenta = (svg: string, ...rect: number[]) => {
+  const [x, y, width, height] = rect;
+  const data = 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" ${svg}>` +
+    (rect.length ? `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#f0f"/>` : '') + '</svg>').toString('base64');
+  return {light: data, dark: data};
+};
+
+/** The box of the mark as it is really painted, in the icon's 40 units: a copy of the icon is drawn 400px large. */
+async function painted(page: Page, ai: ProviderId) {
+  const glyph = (await icon(page, ai).locator('.usage-glyph').elementHandle())!;
+  await glyph.evaluate(svg => {
+    const copy = svg.cloneNode(true) as SVGElement;
+    copy.id = 'big';
+    copy.setAttribute('width', '400');
+    copy.setAttribute('height', '400');
+    copy.setAttribute('style', 'position:fixed;left:0;top:0;z-index:99;background:#000');
+    document.body.append(copy);
+  });
+  const png = (await page.locator('#big').screenshot({scale: 'css'})).toString('base64');
+  return page.evaluate(async png => {
+    document.getElementById('big')!.remove();
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 400;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const {data} = context.getImageData(0, 0, 400, 400);
+    let left = 400, top = 400, right = 0, bottom = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i]! > 180 && data[i + 1]! < 80 && data[i + 2]! > 180) {
+      const x = i / 4 % 400, y = Math.floor(i / 4 / 400);
+      left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+    }
+    return {left: left / 10, top: top / 10, right: right / 10, bottom: bottom / 10};
+  }, png);
+}
+
+test('a mark is drawn equally large whatever empty space its file has, clear of the ring and the dots', {skip}, async t => {
+  for (const [logos, shapes] of [
+    // The whole canvas without width and height; a 716px canvas filled to 49%; off centre on a canvas twice as wide as high.
+    [{'claude-code': magenta('viewBox="0 0 10 10"', 0, 0, 10, 10),
+      codex: magenta('width="716" height="716" viewBox="0 0 716 716"', 183, 183, 350, 350),
+      antigravity: magenta('width="200" height="100" viewBox="0 0 200 100"', 10, 10, 80, 40)},
+    {'claude-code': 1, codex: 1, antigravity: 2}],
+    // Half of each side empty, without width and height; a tall canvas.
+    [{'claude-code': magenta('viewBox="0 0 100 100"', 25, 25, 50, 50), codex: magenta('viewBox="0 0 50 100"', 5, 60, 20, 20)},
+    {'claude-code': 1, codex: 1}],
+  ] as const) {
+    const {page} = await open(t, {logos});
+    await page.locator('image').first().waitFor({state: 'attached'});
+    for (const [ai, ratio] of Object.entries(shapes) as [ProviderId, number][]) {
+      const box = await painted(page, ai), width = box.right - box.left, height = box.bottom - box.top, say = ai + JSON.stringify(box);
+      assert.ok(Math.abs(width - 14.5) < 0.6 && Math.abs(height - 14.5 / ratio) < 0.6, say);
+      assert.ok(Math.abs((box.left + box.right) / 2 - 20) < 0.5 && Math.abs((box.top + box.bottom) / 2 - 20) < 0.5, say);
+      // The ring's inner edge is 15 from the middle, the dots begin at 33.85.
+      assert.ok(Math.hypot(width / 2, height / 2) < 15 && box.bottom < 33.85, say);
+    }
+    await shot(page, 'logos-margins');
+  }
+});
+
+test('a picture with nothing on it leaves the letter', {skip}, async t => {
+  const {page} = await open(t, {logos: {'claude-code': magenta('viewBox="0 0 10 10"'), codex: PAIR}});
+  await page.locator('image').first().waitFor({state: 'attached'});
+  assert.deepEqual(await page.locator('.usage-list .usage-letter').allTextContents(), ['C', 'A']);
 });
