@@ -1,28 +1,98 @@
-# Agent World (backend & harness)
+# Agent World
 
-Claude Code, Codex, Antigravity(AGY) 세 CLI 에이전트를 한 환경에서 운영하기 위한 **로컬 백엔드**와, 에이전트가 서로를 견제하도록 만든 **작업 하네스**입니다.
+Claude Code, Codex, Antigravity를 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
 
-> 프런트엔드는 MVP 기준에 미치지 못해 이 저장소에 포함하지 않았습니다.
+*A Windows app that runs Claude Code, Codex and Antigravity as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
+
+![프로젝트 화면: 맡긴 일과 확인이 필요한 일](docs/images/project.png)
+
+| 팀 구성하기 | 작업 그래프 |
+|---|---|
+| ![팀 구성 화면](docs/images/team-builder.png) | ![작업 그래프 화면](docs/images/work-graph.png) |
+
+화면은 시험용 예시 데이터입니다.
+
+## 할 수 있는 일
+
+| 화면 | 내용 |
+|---|---|
+| Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다 |
+| Work | 프로젝트마다 목표를 맡깁니다. 여러 작업을 동시에 실행하고, 겹치는 작업은 기다리게 합니다 |
+| 팀 구성하기 | 프리셋에서 시작해 팀, 에이전트, 모델, 컨테이너 사용 여부를 정합니다 |
+| 작업 그래프 | 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+
+## 설계에서 신경 쓴 점
+
+- **결과를 만든 AI는 스스로 승인할 수 없습니다.** 승인은 결과의 해시에 묶여, 내용이 바뀌면 다시 받아야 합니다.
+- **한도는 앱이 직접 적용합니다.** AI에게 지켜 달라고 부탁하는 방식이 아닙니다.
+- **사용자의 파일을 덮어쓰지 않습니다.** 과제마다 작업 폴더를 나누고, 저장하지 않은 파일과 겹치면 결과를 보관합니다.
+- **모르는 것을 성공으로 표시하지 않습니다.** 검사하지 않은 결과는 "검사 안 함"으로, 모르는 비용은 "모름"으로 보여 줍니다.
+- **실패와 성공에서 교훈을 만들어** 관련 있는 다음 과제에 전달합니다.
+
+팀은 두 가지 방식으로 실행합니다.
+
+| 항목 | 컨테이너 팀 (Docker Sandboxes) | 컨테이너 없는 팀 (이 PC에서 바로) |
+|---|---|---|
+| 담당 밖 파일 | 막음 | 막지 못함. 합치기 전에 찾아 물어봄 |
+| 시간 한도 | 적용 | 적용 |
+| 토큰·비용 한도 | 적용 | 다음 차례를 막음. 한 차례 안에서는 넘을 수 있음 |
+| 합치기 전 승인 | 있음 | 팀마다 선택 |
+| PC의 다른 파일 | 샌드박스로 분리 | **보호하지 않음** |
 
 ## ⚠️ 먼저 읽어 주세요
 
-- 백엔드는 에이전트 CLI를 **권한 확인을 건너뛰는 옵션**으로 실행합니다(`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`, `backend/runtime.ts`). 에이전트는 사용자 계정 권한으로 파일과 명령을 다룰 수 있습니다. 격리된 환경에서, 잃어도 되는 작업 폴더로 시험하세요.
-- 하네스의 검사는 보안 샌드박스가 아닙니다. 위반을 막거나 드러내는 절차이며, 악의적인 실행을 차단한다고 보장하지 않습니다.
-- Windows에서 개발하고 시험했습니다. 다른 운영체제는 확인하지 않았습니다.
-- **수동 승인·선택 화면이 없습니다.** 사용자 승인은 데스크톱 클라이언트가 서명 기록을 만드는 구조인데 그 클라이언트는 포함하지 않았습니다. 수동 승인이 필요한 흐름을 끝까지 쓰려면 직접 클라이언트를 구현해야 합니다.
+- **컨테이너 없는 팀은 AI CLI를 권한 확인을 건너뛰는 옵션으로 실행합니다**(`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`). AI가 사용자 계정 권한으로 파일과 명령을 다룹니다. 중요한 파일이 있는 PC에서는 컨테이너 팀을 쓰세요.
+- Chat에서 파일 쓰기는 막지만, Codex는 PC의 파일을 읽을 수 있습니다.
+- Windows에서만 개발하고 시험했습니다. 설치 파일에는 서명이 없어 처음 실행할 때 Windows가 경고할 수 있습니다.
+- 알려진 약점은 [`docs/BUGS.md`](docs/BUGS.md)에 모두 적어 두었습니다.
 
-## 백엔드 기능
+## 시작하기
 
-| 영역 | 내용 | 주요 파일 |
-|---|---|---|
-| 로컬 서버 | `127.0.0.1` HTTP·SSE·WebSocket API, 요청 토큰 확인 | `backend/server.ts`, `workplace-api.ts` |
-| CLI 실행 | 세 CLI 탐지, PTY 실행·종료, 책상·프로젝트 단위 관리 | `backend/runtime.ts`, `creation.ts` |
-| 대화 | 헤더·개인 에이전트 대화, 세션 자동 교체, 대화 목록·지난 기록 | `header-chat.ts`, `desk-turn.ts`, `conversation-*.ts`, `session-history.ts` |
-| Supervisor 연동 | 과제 상태·진행·대시보드, 승인·선택 기록 | `supervisor-*.ts`, `user-approval.ts`, `user-choice.ts` |
-| 사용량 | 한도·토큰 집계, 작업 효율 비교 | `usage-*.ts`, `token-*.ts`, `task-performance.ts` |
-| 상태 수집 | 실행 단위 훅·상태줄 | `hooks/` |
+필요한 것: Windows 11, git, 로그인한 AI CLI(Claude Code, Codex, Antigravity 가운데 하나 이상). 컨테이너 팀을 쓰려면 Docker Sandboxes(`sbx`)와 빈 메모리 약 10GB(두 팀이면 약 14GB)가 더 필요합니다. 소스에서 실행하려면 Node.js 22.12 이상이 필요합니다.
 
-## 상호 견제 하네스
+```bash
+npm ci
+npm run build        # 화면 만들기
+npm start            # http://127.0.0.1:4310
+```
+
+설치 파일은 직접 만들 수 있습니다. 관리자 권한 없이 설치되고, Node.js를 따로 설치하지 않아도 앱이 실행됩니다. 다만 Node.js가 없으면 AI의 5시간·주간 사용량은 표시되지 않습니다.
+
+```bash
+cd desktop
+npm ci
+npm run package      # release/Agent-World-0.4.0-Setup.exe
+```
+
+시험:
+
+```bash
+npm run typecheck
+npm test
+node scripts/ui-acceptance.mjs    # 실제 모델 시험. --yes가 없으면 예상 비용만 보여 줌
+```
+
+PC가 바쁘면 시간에 민감한 시험이 가끔 실패할 수 있습니다.
+
+## 구조
+
+| 폴더 | 내용 |
+|---|---|
+| `frontend/` | React 화면. 한국어와 영어, 휴대폰 폭까지 지원 |
+| `backend/` | 로컬 서버, 코디네이터(`coordinator.ts`), 팀 실행(`agent-runner.ts`, `host-runner.ts`), 합치기(`landing.ts`), 승인, 감사, 교훈 |
+| `shared/` | 화면과 서버가 함께 쓰는 API 형식, 조직 설정 검사, 사용량 계산 |
+| `desktop/` | Electron 창, 알림 영역 실행, 설치 파일 |
+| `docs/` | 결정, 명세, 실제 시험 결과, 알려진 약점 |
+
+그림: [`docs/design/app-map.md`](docs/design/app-map.md) · 화면 명세: [`docs/specs/app-ui.md`](docs/specs/app-ui.md) · 결정과 이유: [`docs/DECISIONS.md`](docs/DECISIONS.md)
+
+## 확인한 것과 확인하지 못한 것
+
+가능하다고 짐작한 것과 실제로 시험한 것을 나눠 적습니다. 판정은 가능, 조건부, 불가, 미검증 네 가지만 쓰고, 조건부는 통과로 세지 않습니다. 전체 기록은 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)에 있습니다.
+
+## 개발에 쓴 상호 견제 하네스
+
+이 앱은 여러 AI에게 과제를 나눠 맡겨 만들었습니다. 그때 쓴 도구가 `supervisor-poc/`입니다.
 
 역할을 나눠 한 에이전트가 만들고, 검증하고, 승인하는 일을 혼자 하지 못하게 합니다.
 
@@ -51,56 +121,10 @@ Claude Code, Codex, Antigravity(AGY) 세 CLI 에이전트를 한 환경에서 �
 
 규칙 문서: [`OPERATING_RULES.md`](OPERATING_RULES.md), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md)
 
-## 계층형 멀티 에이전트 (0.3.0)
-
-목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 각자의 Docker Sandbox에서 동시에 일합니다. 새 샌드박스의 검사와 승인을 통과한 결과만 프로젝트에 반영합니다. **지금은 API만 있고 화면은 없습니다.**
-
-| 기능 | 내용 |
-|---|---|
-| 목표 처리 | 계획, 계획 검사, 팀 배정, 결과 합치기, 재시작 뒤 이어가기 (`backend/coordinator.ts`, `goal-api.ts`) |
-| 팀 실행 | 팀마다 샌드박스 하나, 하위 에이전트, 토큰·비용·시간 한도, 같은 세션으로 재개 (`backend/agent-runner.ts`) |
-| 승인 | 결과를 만든 AI는 승인할 수 없고, 승인은 결과의 해시에 묶임 (`backend/approval-flow.ts`) |
-| 실행 중 감사 | 반복, 담당 밖 변경, 금지된 명령을 찾아 멈춤 (`backend/auditor.ts`) |
-| 계정 전환 | 사용자 본인의 Claude 계정 사이에서 같은 세션으로 전환. 기본값은 꺼짐 (`backend/account-switch.ts`) |
-| 팀 설정 | 테넌트·팀·역할·한도·승인 단계를 JSON으로 정하고 잘못된 설정을 이유와 함께 거부 (`shared/org.mjs`, 예시 `config/org.example.json`) |
-| 실행 기록과 ROI | 성공률, 성공 1건당 비용, 손익분기 시간을 계산. 모르는 값은 "모름"으로 표시 (`shared/run-usage.mjs`) |
-| 교훈 | 근거가 있는 실패와 성공에서 교훈을 만들어 관련 과제에 전달 (`backend/lesson-flow.ts`) |
-
-그림: [`docs/design/app-map.md`](docs/design/app-map.md) · API: [`docs/specs/mvp.md`](docs/specs/mvp.md) 3절 · 알려진 약점: [`docs/BUGS.md`](docs/BUGS.md)
-
-목표 기능을 쓰려면 Windows, Docker Sandboxes(`sbx`), 등록된 계정, `data/org/org.json`이 필요합니다. 팀 두 개를 동시에 돌리려면 빈 메모리가 약 13.4GB 있어야 합니다. 앱은 git 커밋을 하지 않으므로 목표가 끝나면 직접 확인하고 커밋해야 다음 목표를 시작할 수 있습니다.
-
-`node scripts/mvp-acceptance.mjs`는 실제 모델로 합격 시험 9개를 돌리는 도구입니다. `--yes`를 붙이지 않으면 예상 비용만 보여줍니다.
-
-```bash
-node scripts/org.mjs check config/org.example.json
-node scripts/lessons.mjs index
-node scripts/records-check.mjs
-```
-
-시험으로 확인한 것과 되지 않은 것은 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)에, 결정과 이유는 [`docs/DECISIONS.md`](docs/DECISIONS.md)에 있습니다.
-
-## 시작하기
-
-Node.js 22.12 이상과, 사용할 CLI(Claude Code·Codex·AGY)의 설치·로그인이 필요합니다. 압축된 Codex 기록을 읽으려면 22.15 이상이 필요합니다.
-
-```bash
-npm ci
-npm start            # http://127.0.0.1:4310 (API만 제공, 화면 없음)
-npm run typecheck
-npm test
-npm run test:supervisor
-```
-
-Supervisor 명령:
-
 ```bash
 node supervisor-poc/dispatch.mjs list
-node supervisor-poc/dispatch.mjs check <spec.json>
-node supervisor-poc/dispatch.mjs new <spec.json>
+npm run test:supervisor
 ```
-
-병렬 실행 시험 일부는 타이밍에 따라 간헐적으로 실패할 수 있습니다.
 
 ## 라이선스
 

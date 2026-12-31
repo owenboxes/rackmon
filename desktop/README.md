@@ -17,7 +17,8 @@ they are not shipped in the runtime payload.
 The backend uses a separate bundled stock Node executable, not Electron's ABI.
 This preserves node-pty's stock Node prebuild and the meaning of process.execPath
 in backend child processes. A Windows Job Object contains the backend tree.
-No installer is run on the development PC. No publishing, signing or updater.
+The installer was run and removed once on the development PC (docs/FEASIBILITY.md E-30).
+No publishing, signing or updater.
 
 Sources: https://www.electronjs.org/docs/latest/tutorial/process-model,
 https://www.electronjs.org/docs/latest/glossary/,
