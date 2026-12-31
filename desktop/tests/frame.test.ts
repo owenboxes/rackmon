@@ -34,12 +34,15 @@ test('the Windows buttons have the colours of the screens, and both names agree'
  assert.deepEqual(overlay(false),{color:side.light,symbolColor:ink.light,height:40});
  assert.equal(PRODUCT,screens);
 });
-test('the start and failure pages share the look, drag by their bar and carry their words',()=>{
+test('the start and failure pages share the look, drag by their bar and carry their words',async()=>{
  const url=statusPage('실행 오류','다시 열어 주세요.\nQuit and reopen.'),html=decodeURIComponent(url.slice(url.indexOf(',')+1));
  assert.ok(url.startsWith('data:text/html;charset=utf-8,'));
  assert.ok(html.includes('<h1>실행 오류</h1>')&&html.includes('Quit and reopen.')&&html.includes(PRODUCT));
  assert.match(html,/header\{[^}]*height:40px[^}]*-webkit-app-region:drag/);
  assert.match(html,/color-scheme:light dark/);
+ // Its colours are the screens' own.
+ const css=await readFile('../frontend/base.css','utf8'),ours=new Set(css.match(/light-dark\(#[0-9a-f]+,#[0-9a-f]+\)/g));
+ for(const used of html.match(/light-dark\([^)]+\)/g)!)assert.ok(ours.has(used),used);
 });
 const screen={x:0,y:0,width:1920,height:1040},second={x:1920,y:0,width:1280,height:1000};
 test('the window comes back where it was, never off screen',()=>{

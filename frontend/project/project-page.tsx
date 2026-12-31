@@ -193,7 +193,7 @@ export function ProjectPage({projectId}: {projectId: string}) {
                 <span className="grow">
                   <span className="prj-wname" title={g.text}>{g.text}</span>
                   {progress && (
-                    <span className="prog" style={{display: 'block'}} aria-hidden="true">
+                    <span className={statusKind(g.status) === 'work' ? 'prog work' : 'prog'} style={{display: 'block'}} aria-hidden="true">
                       <i style={{width: `${progress.percent}%`}} />
                     </span>
                   )}

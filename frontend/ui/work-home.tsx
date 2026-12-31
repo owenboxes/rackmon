@@ -58,6 +58,6 @@ function Connections() {
   return <ul className="aw-ais" aria-label={t.ais}>{snapshot?.providers.map(p => {
     const state = aiState(p.available, auth.status[p.id]);
     return <li key={p.id} data-connection={p.id}>
-      <span className={'dot ' + (state === 'connected' ? 'done' : state === 'signedOut' ? 'wait' : '')} aria-hidden="true" />{AI_NAMES[p.id]} {t[state]}</li>;
+      <span className={'dot ' + (state === 'connected' ? 'ok' : state === 'signedOut' ? 'wait' : '')} aria-hidden="true" />{AI_NAMES[p.id]} {t[state]}</li>;
   })}</ul>;
 }

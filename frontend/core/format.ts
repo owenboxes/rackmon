@@ -12,9 +12,10 @@ export function relativeTime(at: string | number, now: number, lang: Lang): stri
 }
 export const money = (usd: number) => new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(usd);
 
-export type StatusKind = 'work' | 'done' | 'wait' | 'fail' | 'idle';
+/** 'ok' is a connection that works; no goal or task has it. */
+export type StatusKind = 'work' | 'done' | 'wait' | 'fail' | 'idle' | 'ok';
 const KINDS: Record<GoalStatus | TaskStatus, StatusKind> = {planning: 'work', running: 'work', landing: 'work', queued: 'idle',
-  pending: 'idle', stopped: 'idle', waiting: 'wait', paused: 'wait', 'needs-user': 'wait', unchecked: 'wait', checked: 'work',
+  pending: 'idle', stopped: 'idle', waiting: 'wait', paused: 'wait', 'needs-user': 'wait', unchecked: 'wait', checked: 'idle',
   blocked: 'fail', failed: 'fail', done: 'done', applied: 'done'};
-/** Only real success is green. */
+/** Only real success is 'done'. */
 export const statusKind = (status: GoalStatus | TaskStatus): StatusKind => KINDS[status];

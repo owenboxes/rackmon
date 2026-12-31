@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- The app icon's one source: the mock's small hierarchy mark on a tile that reads on dark and light. "npm run icon" makes icon.ico. -->
-  <rect width="16" height="16" rx="3.5" fill="#2456c7"/>
-  <g fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(8 8.2) scale(.9) translate(-8 -7.7)">
-    <circle cx="8" cy="3.6" r="2.1" fill="#fff"/>
-    <path d="M8 5.7V8M3.8 10.2V8h8.4v2.2"/>
-    <circle cx="3.8" cy="12" r="1.8"/>
-    <circle cx="12.2" cy="12" r="1.8"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#17191a"/><path d="M18.600 47.400a19 19 0 1 1 26.800 0" fill="none" stroke="#454c4f" stroke-width="5" stroke-linecap="round"/><path d="M18.600 47.400A19 19 0 0 1 41.500 17.500" fill="none" stroke="#5fe0c8" stroke-width="5" stroke-linecap="round"/><circle cx="32" cy="34" r="11" fill="#eceeee"/><path d="M33.500 31 37 25" stroke="#17191a" stroke-width="3.600" stroke-linecap="round"/></svg>

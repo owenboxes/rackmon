@@ -1,5 +1,5 @@
 @font-face{font-family:"Pretendard Variable";src:url(/PretendardVariable.woff2) format("woff2");font-weight:45 920;font-style:normal;font-display:swap}
-:root{color-scheme:light dark;--bg:light-dark(#fff,#212225);--side:light-dark(#f1f1f2,#191a1c);--card:light-dark(#f7f7f8,#292a2e);--field:light-dark(#fff,#2b2d31);--line:light-dark(#e0e0e3,#34363b);--ink:light-dark(#1d1e20,#ececee);--mute:light-dark(#63656c,#9fa1a8);--on:light-dark(#2456c7,#8fb4ff);--onbg:light-dark(#e6edfc,#26344f);--warn:light-dark(#8d5b00,#e9b765);--bad:light-dark(#b3392a,#f08a7c);--ok:light-dark(#2b7343,#83c79a);--btn:light-dark(#1d1e20,#ececee);--btnink:light-dark(#fff,#191a1c);--hover:light-dark(#e6e6e9,#2b2d31)}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1f2223);--side:light-dark(#eff1f1,#17191a);--card:light-dark(#f5f7f7,#282c2d);--field:light-dark(#fff,#2c3132);--line:light-dark(#d9dedf,#363b3d);--ink:light-dark(#1a1d1e,#eceeee);--mute:light-dark(#5f676a,#9da4a6);--on:light-dark(#0a7567,#5fe0c8);--onbg:light-dark(#d6efea,#1d3a36);--warn:light-dark(#8c5a00,#ecb75f);--bad:light-dark(#b3392a,#f08a7c);--ok:light-dark(#2b7343,#83c79a);--btn:light-dark(#1a1d1e,#eceeee);--btnink:light-dark(#fff,#17191a);--hover:light-dark(#e4e8e8,#2a2f30)}
 :root[data-theme=dark]{color-scheme:dark}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
@@ -73,16 +73,19 @@ h2{font-size:14px;margin:0 0 8px;font-weight:600}
 .st{font-size:12.5px;white-space:nowrap}
 .st:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mute);margin-right:6px}
 .st.work:before,.dot.work{background:var(--on)}
-.st.done:before,.dot.done{background:var(--ok)}
+/* Teal is running now, warn needs the user, finished is a hollow dot. Filled green is only "connected". */
+.st.done:before,.dot.done{background:none;box-shadow:inset 0 0 0 1.5px var(--mute)}
+.st.ok:before,.dot.ok{background:var(--ok)}
 .st.wait{color:var(--warn)}.st.wait:before,.dot.wait{background:var(--warn)}
 .st.fail{color:var(--bad)}.st.fail:before,.dot.fail{background:var(--bad)}
 .prog{height:4px;background:var(--line);border-radius:4px;margin-top:6px;max-width:260px}
-.prog i{display:block;height:100%;background:var(--on);border-radius:4px}
+.prog i{display:block;height:100%;background:var(--mute);border-radius:4px}
+.prog.work i{background:var(--on)}
 .ask{border:1px solid var(--warn);border-radius:12px;padding:14px;margin:14px 0}
 .sw{display:flex;align-items:center;gap:8px;cursor:pointer}
 .sw input{appearance:none;width:34px;height:20px;margin:0;border-radius:20px;background:var(--mute);position:relative;flex:none;cursor:pointer}
 .sw input:after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:var(--bg);top:3px;left:3px}
-.sw input:checked{background:var(--on)}.sw input:checked:after{left:17px}.sw input:disabled{opacity:.4}
+.sw input:checked{background:var(--btn)}.sw input:checked:after{left:17px}.sw input:disabled{opacity:.4}
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(520px,calc(100vw - 32px));-webkit-app-region:no-drag}
 dialog::backdrop{background:#0008}
 dialog label,.aw-make label{display:grid;gap:4px}
@@ -97,7 +100,7 @@ dialog p{margin:0}
 .aw-first p{margin:6px 0 0}
 .aw-make{border:1px solid var(--line);background:var(--card);border-radius:14px;padding:18px 20px}
 .aw-make-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.aw-make-head>.aw-icon{width:26px;height:26px;color:var(--on)}
+.aw-make-head>.aw-icon{width:26px;height:26px;color:var(--mute)}
 .aw-make-head>.grow{flex:1 1 220px}
 .aw-path{font:12.5px/1.5 Consolas,monospace;overflow-wrap:anywhere}
 .aw-already{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -119,13 +122,8 @@ dialog.aw-find{padding:8px;width:min(560px,calc(100vw - 32px));margin-top:12vh;m
 .aw-find li[aria-selected=true]{background:var(--hover)}
 .aw-find .row{padding:8px 9px}
 
-/* Other screens measure themselves against the window: the 40px title bar is not theirs. */
-@media(min-width:780px) and (min-height:501px){
-  .main .chat.talking{min-height:calc(100vh - 97px)}
-}
-@media(min-width:1001px) and (min-height:501px){
-  .main .rn-panel{max-height:calc(100vh - 80px)}
-}
+/* Where there is a title bar it says where you are and leads back; a screen's own breadcrumb is for phones. */
+.aw:has(>.aw-title) .tm-crumb{display:none}
 
 @media(max-width:779px),(max-height:500px){
   *{-webkit-tap-highlight-color:transparent}

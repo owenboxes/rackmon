@@ -13,6 +13,8 @@ import {APP_ID,PRODUCT} from './product.js';
 const local=process.env.LOCALAPPDATA;
 if(!local)throw Error('사용자 데이터 폴더를 찾을 수 없어요.');
 app.setPath('userData',join(local,'agent-world-desktop'));
+// Windows titles message boxes with this name; the data folder above keeps its own.
+app.setName(PRODUCT);
 // The same id as the installer's shortcuts, so the taskbar shows one app.
 app.setAppUserModelId(APP_ID);
 const locked=app.requestSingleInstanceLock();

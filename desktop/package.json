@@ -2,9 +2,9 @@
   "name": "agent-world-desktop",
   "version": "0.4.0",
   "private": true,
-  "description": "Agent World desktop",
+  "description": "Desktop app",
   "license": "MIT",
-  "author": "Agent World contributors",
+  "author": "contributors",
   "type": "module",
   "main": "build/main.cjs",
   "scripts": {

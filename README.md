@@ -1,8 +1,10 @@
-# Agent World
+# Rakmo
 
-Claude Code, Codex, Antigravity를 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
+Frontier Rack for Agents, Models & Ops
 
-*A Windows app that runs Claude Code, Codex and Antigravity as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
+Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
+
+*Rakmo is a Windows app that runs Claude Code, Codex and Antigravity as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
 
 ![프로젝트 화면: 맡긴 일과 확인이 필요한 일](docs/images/project.png)
 
@@ -61,7 +63,7 @@ npm start            # http://127.0.0.1:4310
 ```bash
 cd desktop
 npm ci
-npm run package      # release/Agent-World-0.4.0-Setup.exe
+npm run package      # release/Rakmo-0.4.0-Setup.exe
 ```
 
 시험:

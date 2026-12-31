@@ -11,6 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {_electron} from 'playwright-core';
 import {readyMessage} from '../policy.js';
 import {copyApp,isolatedEnv,inside,root} from './packaged.js';
+import {PRODUCT} from '../product.js';
 let runtime='',exe='',removeApp=async()=>{};
 // The user's real Start Menu: a test copy must neither add a shortcut there nor repoint one. The last test compares.
 const programs=join(process.env.APPDATA??'','Microsoft','Windows','Start Menu','Programs');
@@ -73,6 +74,8 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
   const ms=Math.round(performance.now()-start);
   assert.equal(await page.evaluate(()=>typeof (globalThis as {require?:unknown}).require),'undefined');
+  // Windows titles a message box without its own title (the quit question) with the app's name.
+  assert.equal(await electron.evaluate(({app})=>app.getName()),PRODUCT);
   const secure=await electron.evaluate(({BrowserWindow})=>{const web=BrowserWindow.getAllWindows()[0].webContents as unknown as {getLastWebPreferences():{sandbox:boolean;contextIsolation:boolean;nodeIntegration:boolean}};const p=web.getLastWebPreferences();return {sandbox:p.sandbox,contextIsolation:p.contextIsolation,nodeIntegration:p.nodeIntegration};});
   assert.deepEqual(secure,{sandbox:true,contextIsolation:true,nodeIntegration:false});
   const before=page.url();await page.evaluate(()=>{location.href='http://example.com';});await delay(300);assert.equal(page.url(),before);
@@ -214,13 +217,13 @@ test('the frame: its own title bar over a window that remembers its place and th
   await page.locator('.pick select').nth(1).selectOption('light');
   await page.getByRole('button',{name:'목록 접기'}).or(page.getByRole('button',{name:'Hide list'})).click();
   await delay(800);
-  const before=await windowState();assert.equal(before.theme,'light');assert.equal(before.background,'#f1f1f2');
+  const before=await windowState();assert.equal(before.theme,'light');assert.equal(before.background,'#eff1f1');
   const port=new URL(page.url()).port;
   await quit();
 
   page=await launch();
   const after=await windowState();
-  assert.deepEqual(after.bounds,before.bounds);assert.deepEqual([after.theme,after.background,after.maximized],['light','#f1f1f2',false]);
+  assert.deepEqual(after.bounds,before.bounds);assert.deepEqual([after.theme,after.background,after.maximized],['light','#eff1f1',false]);
   assert.equal(new URL(page.url()).port,port);
   await page.getByRole('button',{name:'목록 펼치기'}).or(page.getByRole('button',{name:'Show list'})).waitFor();
   await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].maximize());await delay(800);
