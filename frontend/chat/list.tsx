@@ -5,24 +5,21 @@ import {ApiFailure} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
 import {stopChat} from './logic.js';
 import {common} from '../i18n/common.js';
+import {Icon} from '../ui/icons.js';
 import {Button, Confirm, Empty, Failed, InlineName, RowMenu} from '../ui/index.js';
+import {SearchButton} from '../ui/search.js';
 import {words} from './words.js';
 
 const PAGE = 30;
 // First lines already read, so titles do not blink when the list comes back.
 const known: Record<string, string> = {};
 const asked = new Set<string>();
-export function ChatList() {
-  const {api, chats, route, navigate, newChat, snapshot} = useApp(), shared = useWords(common), t = useWords(words);
-  const [count, setCount] = useState(PAGE), [topics, setTopics] = useState<Record<string, string>>(known);
-  const [renaming, setRenaming] = useState<string | null>(null), [removingId, setRemoving] = useState<string | null>(null);
-  // Looked up each time, so a retry uses the list as it is now.
-  const removing = chats.items?.find(item => item.id === removingId);
-  const shown = chats.items?.slice(0, count) ?? [];
-  const current = route.view === 'chat' ? route.conversation : undefined;
+/** The first lines of the chats without a name of their own, for the list and the search. */
+export function useTopics(items: ConversationItem[] | undefined, count: number) {
+  const {api} = useApp(), [topics, setTopics] = useState<Record<string, string>>(known);
   useEffect(() => {
     void (async () => {
-      for (const item of shown) {
+      for (const item of items?.slice(0, count) ?? []) {
         const key = `${item.id}:${item.lastUsedAt}`;
         if (item.customName !== null || asked.has(key)) continue;
         asked.add(key);
@@ -32,7 +29,18 @@ export function ChatList() {
         } catch {asked.delete(key);}
       }
     })();
-  }, [chats.items, count]);
+  }, [items, count]);
+  // What another reader of the same lines already has shows at once.
+  return {...topics, ...known};
+}
+export function ChatList() {
+  const {api, chats, route, navigate, newChat, snapshot} = useApp(), shared = useWords(common), t = useWords(words);
+  const [count, setCount] = useState(PAGE), topics = useTopics(chats.items, count);
+  const [renaming, setRenaming] = useState<string | null>(null), [removingId, setRemoving] = useState<string | null>(null);
+  // Looked up each time, so a retry uses the list as it is now.
+  const removing = chats.items?.find(item => item.id === removingId);
+  const shown = chats.items?.slice(0, count) ?? [];
+  const current = route.view === 'chat' ? route.conversation : undefined;
   const title = (item: ConversationItem) => item.customName ?? topics[item.id] ?? t.untitled;
 
   // A refused change usually means the list is old, so it is read again either way.
@@ -56,13 +64,14 @@ export function ChatList() {
   const busy = !!removing && !!snapshot?.desks.some(d => d.conversationId === removing.id && d.chat?.busy);
 
   return <>
-    <Button onClick={newChat}>{shared.newChat}</Button>
+    <Button aria-label={shared.newChat} onClick={newChat}><Icon name="plus" /><span className="aw-label">{shared.newChat.replace('+ ', '')}</span></Button>
+    <SearchButton />
     <h4>{shared.recent}</h4>
     {chats.error !== undefined && <Failed error={chats.error} retry={() => void chats.reload()} />}
     {chats.items?.length === 0 && <Empty>{shared.noChats}</Empty>}
     {shown.map(item => renaming === item.id
       ? <InlineName key={item.id} label={t.rename} value={title(item)} save={value => rename(item, value)} onClose={() => setRenaming(null)} />
-      : <RowMenu key={item.id} name={title(item)} current={current === item.id} open={() => navigate({view: 'chat', conversation: item.id})}
+      : <RowMenu key={item.id} name={title(item)} icon={<Icon name="chat" />} current={current === item.id} open={() => navigate({view: 'chat', conversation: item.id})}
           actions={[{label: shared.rename, run: () => setRenaming(item.id)}, {label: shared.remove, run: () => setRemoving(item.id)}]} />)}
     {(chats.items?.length ?? 0) > count && <Button onClick={() => setCount(count + PAGE)}>{shared.more}</Button>}
     {removing && <Confirm title={t.deleteTitle} body={busy ? t.busyDelete : t.deleteBody(title(removing))} action={shared.remove}

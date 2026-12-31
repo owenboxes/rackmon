@@ -1,12 +1,13 @@
-:root{color-scheme:light dark;--bg:light-dark(#fff,#1b1b1a);--side:light-dark(#f6f5f2,#222221);--card:light-dark(#f8f7f4,#282827);--field:light-dark(#fff,#30302f);--line:light-dark(#dedcd5,#3a3a38);--ink:light-dark(#1d1c1a,#f1f0ec);--mute:light-dark(#62605a,#a9a79f);--on:light-dark(#2456c7,#8fb4ff);--onbg:light-dark(#e6edfc,#26344f);--warn:light-dark(#8d5b00,#e9b765);--bad:light-dark(#b3392a,#f08a7c);--ok:light-dark(#2b7343,#83c79a);--btn:light-dark(#1d1c1a,#f1f0ec);--btnink:light-dark(#fff,#1b1b1a);--hover:light-dark(#eceae4,#30302f)}
+@font-face{font-family:"Pretendard Variable";src:url(/PretendardVariable.woff2) format("woff2");font-weight:45 920;font-style:normal;font-display:swap}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#212225);--side:light-dark(#f1f1f2,#191a1c);--card:light-dark(#f7f7f8,#292a2e);--field:light-dark(#fff,#2b2d31);--line:light-dark(#e0e0e3,#34363b);--ink:light-dark(#1d1e20,#ececee);--mute:light-dark(#63656c,#9fa1a8);--on:light-dark(#2456c7,#8fb4ff);--onbg:light-dark(#e6edfc,#26344f);--warn:light-dark(#8d5b00,#e9b765);--bad:light-dark(#b3392a,#f08a7c);--ok:light-dark(#2b7343,#83c79a);--btn:light-dark(#1d1e20,#ececee);--btnink:light-dark(#fff,#191a1c);--hover:light-dark(#e6e6e9,#2b2d31)}
 :root[data-theme=dark]{color-scheme:dark}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body,#root{height:100%}
-body{margin:0;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif;background:var(--bg);color:var(--ink)}
+body{margin:0;font:13.5px/1.5 "Pretendard Variable","Segoe UI","Malgun Gothic",sans-serif;background:var(--bg);color:var(--ink)}
 button,input,select,textarea{font:inherit;color:inherit}
-button{background:none;border:0;border-radius:8px;padding:6px 10px;cursor:pointer;text-align:left}
+button{background:none;border:0;border-radius:7px;padding:6px 10px;cursor:pointer;text-align:left}
 button:hover{background:var(--hover)}
 :focus-visible{outline:2px solid var(--on);outline-offset:1px}
 button:disabled{opacity:.45;cursor:not-allowed}
@@ -17,38 +18,54 @@ textarea{resize:vertical}
 .mute{color:var(--mute)}.sm{font-size:12.5px}.note{color:var(--warn)}.err{color:var(--bad)}
 .prewrap{white-space:pre-wrap;overflow-wrap:anywhere}
 ::placeholder{color:var(--mute);opacity:1}
-h1{font-size:27px;line-height:1.25;margin:0 0 4px;font-weight:650}
-h2{font-size:15px;margin:0 0 8px;font-weight:600}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px;font-weight:640;letter-spacing:-.02em}
+h2{font-size:14px;margin:0 0 8px;font-weight:600}
+.aw-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 
-.aw{display:grid;grid-template-columns:236px minmax(0,1fr);height:100%}
-.side{background:var(--side);border-right:1px solid var(--line);padding:12px 10px;display:flex;flex-direction:column;gap:2px;min-width:0;overflow:auto}
+.aw{display:grid;grid-template-columns:248px minmax(0,1fr);grid-template-rows:40px minmax(0,1fr);height:100%;background:var(--side)}
+/* The window's title bar. env(titlebar-area-*) exists only where Windows draws its buttons over it; elsewhere the padding is 0. */
+.aw-title{grid-column:1/-1;display:flex;align-items:center;min-width:0;height:40px;padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw));color:var(--mute);user-select:none;-webkit-app-region:drag}
+.aw-title button{-webkit-app-region:no-drag}
+.aw-brand{width:248px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;color:var(--ink);font-weight:600;white-space:nowrap}
+.aw-ib{width:28px;height:28px;padding:0;flex:none;display:grid;place-items:center;color:var(--mute)}
+.aw-crumb{flex:1;min-width:0;display:flex;align-items:center;gap:5px;padding-left:12px;overflow:hidden;white-space:nowrap}
+.aw-crumb b{color:var(--ink);font-weight:550;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.aw-crumb button{padding:2px 5px;color:var(--mute);max-width:220px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.aw[data-list=closed] .aw-brand{width:auto;padding-right:6px;gap:8px}
+
+.side{background:var(--side);padding:4px 10px 10px;display:flex;flex-direction:column;gap:2px;min-width:0;min-height:0;overflow:auto}
 .side>*{flex:none}
-.side button{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.side .cur,.tabs [aria-current]{background:var(--field);font-weight:600}
-.side .cur,.tabs [aria-current]{box-shadow:inset 0 0 0 1px var(--line)}
-.side h4{font-size:12.5px;font-weight:400;color:var(--mute);margin:16px 10px 4px}
+.side button{width:100%;display:flex;align-items:center;gap:9px;padding:6px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side button>.aw-icon{color:var(--mute)}
+.aw-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side kbd{margin-left:auto;font-family:inherit;font-size:12px;color:var(--mute)}
+.side .cur{background:var(--hover);font-weight:550}
+.side h4{font-size:12px;font-weight:400;color:var(--mute);margin:14px 9px 4px}
 .side .group{display:flex;flex-direction:column;gap:2px}
-.side .row{padding:6px 10px}
-.side .failed{padding:4px 10px}
+.side .row{padding:6px 9px}
+.side .failed{padding:4px 9px}
 /* relative: the .hidden-text inside is clipped by the row and cannot widen the page */
-.side .nest{position:relative;padding-left:26px;color:var(--mute);text-align:left}
+.side .nest{position:relative;padding-left:21px;color:var(--mute);text-align:left}
+.side .nest .dot,.aw-jb .dot,.aw-ask .dot{margin:0 4px;flex:none}
 .side .end{margin-top:auto}
 .side .bar.tight{flex-wrap:nowrap;gap:0}
 .side .more{width:auto;flex:none;padding:6px 8px;color:var(--mute);overflow:visible}
 .side .actions{display:flex;padding-left:8px}
 .side .actions button{width:auto}
 .side form{padding:4px 2px 8px}
-.tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--bg);border-radius:10px;padding:3px;margin-bottom:10px}
-.tabs button{text-align:center}
+.side form button{width:auto}
+.tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--hover);border-radius:9px;padding:3px;margin-bottom:8px}
+.side .tabs button{justify-content:center;padding:5px;color:var(--mute)}
+.side .tabs [aria-current]{background:var(--bg);color:var(--ink);font-weight:600;box-shadow:0 1px 2px #0003}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mute);margin-right:7px;vertical-align:1px}
 .hidden-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
-.main{padding:20px 28px 32px;min-width:0;overflow:auto}
+.main{padding:20px 28px 32px;min-width:0;min-height:0;overflow:auto;background:var(--bg);border-top:1px solid var(--line);border-left:1px solid var(--line);border-radius:10px 0 0 0}
+.aw[data-list=closed] .main{grid-column:1/-1;border-left:0;border-radius:0}
 .narrow{max-width:620px}
 .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sp{flex:1}.grow{flex:1;min-width:0}
 .stack{display:grid;gap:10px}
-.list>*{border-bottom:1px solid var(--line)}
-.row{display:flex;align-items:center;gap:10px;padding:12px 0}.row.wrap{flex-wrap:wrap}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0}.row.wrap{flex-wrap:wrap}
 .pick{width:200px}
 .sect{margin-top:26px}
 .edit{padding:0 0 14px;display:grid;gap:8px}
@@ -66,14 +83,56 @@ h2{font-size:15px;margin:0 0 8px;font-weight:600}
 .sw input{appearance:none;width:34px;height:20px;margin:0;border-radius:20px;background:var(--mute);position:relative;flex:none;cursor:pointer}
 .sw input:after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:var(--bg);top:3px;left:3px}
 .sw input:checked{background:var(--on)}.sw input:checked:after{left:17px}.sw input:disabled{opacity:.4}
-dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(520px,calc(100vw - 32px))}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(520px,calc(100vw - 32px));-webkit-app-region:no-drag}
 dialog::backdrop{background:#0008}
-dialog label{display:grid;gap:4px}
+dialog label,.aw-make label{display:grid;gap:4px}
 dialog p{margin:0}
+
+/* Work home */
+.aw-home{max-width:600px;margin:0 auto;padding-top:8px;display:flex;flex-direction:column;gap:26px}
+.aw-home section{display:flex;flex-direction:column;gap:2px;min-width:0}
+.aw-home h2{margin:0 0 6px;font-size:13px}
+.aw-first{min-height:100%;justify-content:center;gap:22px;padding:0 0 30px}
+.aw-first>div:first-child{text-align:center}
+.aw-first p{margin:6px 0 0}
+.aw-make{border:1px solid var(--line);background:var(--card);border-radius:14px;padding:18px 20px}
+.aw-make-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.aw-make-head>.aw-icon{width:26px;height:26px;color:var(--on)}
+.aw-make-head>.grow{flex:1 1 220px}
+.aw-path{font:12.5px/1.5 Consolas,monospace;overflow-wrap:anywhere}
+.aw-already{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+/* Korean lines break between words, not inside them. */
+.aw-home,.aw-make{word-break:keep-all;overflow-wrap:anywhere}
+.aw-ais{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:center;gap:6px 22px;color:var(--mute);font-size:13px}
+.aw-ask,.aw-jb{display:flex;align-items:center;gap:10px;width:100%;min-width:0;text-align:left}
+.aw-ask{border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));border-radius:12px;padding:11px 14px 11px 10px;margin-bottom:6px}
+.aw-jb{padding:8px 8px;border-radius:9px}
+.aw-ask .grow>span,.aw-ask small,.aw-jb .grow>span,.aw-jb small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aw-ask small,.aw-jb small{color:var(--mute);font-size:12.5px}
+.aw-jb>.aw-icon{color:var(--mute)}
+
+/* Search */
+dialog.aw-find{padding:8px;width:min(560px,calc(100vw - 32px));margin-top:12vh;margin-bottom:auto}
+.aw-find ul{list-style:none;margin:6px 0 0;padding:0;max-height:min(360px,50vh);overflow:auto}
+.aw-find li{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:7px;cursor:pointer;min-width:0}
+.aw-find li .aw-label{flex:1}
+.aw-find li[aria-selected=true]{background:var(--hover)}
+.aw-find .row{padding:8px 9px}
+
+/* Other screens measure themselves against the window: the 40px title bar is not theirs. */
+@media(min-width:780px) and (min-height:501px){
+  .main .chat.talking{min-height:calc(100vh - 97px)}
+}
+@media(min-width:1001px) and (min-height:501px){
+  .main .rn-panel{max-height:calc(100vh - 80px)}
+}
+
 @media(max-width:779px),(max-height:500px){
   *{-webkit-tap-highlight-color:transparent}
   html,body,#root{height:100dvh;overflow-x:clip}
-  .aw{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100dvh;width:100%;overflow:hidden}
+  .aw-chat-wrap{min-height:100%;display:flex;flex-direction:column}
+  /* Phones only: a narrow desktop window keeps the desktop frame (data-desktop). :where adds no weight to the rules. */
+  :where(:root:not([data-desktop])) .aw{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100dvh;width:100%;overflow:hidden;background:var(--bg)}
   .aw-bar{display:flex;align-items:center;gap:10px;min-height:calc(52px + env(safe-area-inset-top));padding:env(safe-area-inset-top) calc(12px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left));background:var(--side);border-bottom:1px solid var(--line);min-width:0}
   .aw-menu{display:inline-flex;align-items:center;gap:6px;min-height:44px;min-width:44px;padding:8px 12px;font-weight:600;flex:none}
   .aw-bar-title{font-weight:600;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -82,25 +141,31 @@ dialog p{margin:0}
   .aw-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 4px 8px;border-bottom:1px solid var(--line);margin-bottom:8px}
   .aw-drawer-head b{white-space:nowrap;font-size:15px}
   .side .aw-drawer-close{width:auto;flex:none;min-width:44px;min-height:44px;padding:6px;display:inline-flex;align-items:center;justify-content:center;text-align:center}
-  .side button{min-height:44px}
-  .side .more{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:6px}
+  :where(:root:not([data-desktop])) .side button{min-height:44px}
+  :where(:root:not([data-desktop])) .side .more{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:6px}
+  :where(:root:not([data-desktop])) .side kbd{display:none}
   .side .actions{gap:4px;flex-wrap:wrap;padding:4px 0 4px 8px}
-  .side .actions button{min-height:44px;padding:8px 12px}
+  :where(:root:not([data-desktop])) .side .actions button{min-height:44px;padding:8px 12px}
   .main{padding:12px calc(12px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));overflow-y:auto;overflow-x:clip;-webkit-overflow-scrolling:touch}
-  .aw-chat-wrap{min-height:100%;display:flex;flex-direction:column}
-  button{min-height:44px;min-width:44px;padding:8px 12px}
+  :where(:root:not([data-desktop])) .main{border:0;border-radius:0}
+  :where(:root:not([data-desktop])) button{min-height:44px;min-width:44px;padding:8px 12px}
   button:active{background:var(--hover)}
-  .pri{padding:10px 16px}.pri:active{opacity:.82}
-  input:not([type=checkbox],[type=radio]),select,textarea{font-size:16px;min-height:44px;padding:9px 10px}
-  textarea{min-height:52px}
-  .sw{min-height:44px;padding:4px 0}
-  .sw input{width:44px;height:26px}
-  .sw input:after{width:20px;height:20px;top:3px;left:3px}
-  .sw input:checked:after{left:21px}
+  :where(:root:not([data-desktop])) .pri{padding:10px 16px}.pri:active{opacity:.82}
+  :where(:root:not([data-desktop])) input:not([type=checkbox],[type=radio]),:where(:root:not([data-desktop])) select,:where(:root:not([data-desktop])) textarea{font-size:16px;min-height:44px;padding:9px 10px}
+  :where(:root:not([data-desktop])) textarea{min-height:52px}
+  :where(:root:not([data-desktop])) .sw{min-height:44px;padding:4px 0}
+  :where(:root:not([data-desktop])) .sw input{width:44px;height:26px}
+  :where(:root:not([data-desktop])) .sw input:after{width:20px;height:20px;top:3px;left:3px}
+  :where(:root:not([data-desktop])) .sw input:checked:after{left:21px}
   h1{font-size:22px}
   .row{gap:8px;padding:10px 0;flex-wrap:wrap}
   .pick{width:min(200px,100%);flex:0 1 180px}
   dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
+  .aw-home{gap:20px;padding-top:0}
+  .aw-first{padding-bottom:12px}
+  .aw-make{padding:14px}
+  dialog.aw-find{margin-top:12px}
+  .aw-find li{min-height:44px}
   .aw-sheet-bar{position:fixed;top:0;left:0;right:0;z-index:41;display:flex;align-items:center;min-height:calc(52px + env(safe-area-inset-top));padding:env(safe-area-inset-top) calc(12px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left));background:var(--side);border-bottom:1px solid var(--line)}
   .aw-sheet-back{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:8px 12px;font-weight:600}
   .aw[data-sheet=open] .aw-bar{visibility:hidden}

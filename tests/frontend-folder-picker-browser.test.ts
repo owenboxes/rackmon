@@ -56,33 +56,31 @@ const newProject = async (page: Page, label = '+ 새 프로젝트') => {
   return page.getByRole('dialog');
 };
 
-test('new project: the folder comes first, a pick fills it and an empty name, Cancel and failure change nothing', {skip}, async t => {
+test('new project: the folder button comes first, a pick shows it and fills the name, a failure offers the path field', {skip}, async t => {
   const {page, go} = await open(t, 'empty');
   await go('#work');
   const form = await newProject(page), folder = form.getByLabel('폴더', {exact: true}), name = form.getByLabel('이름');
-  const choose = form.getByRole('button', {name: '폴더 선택'});
+  const choose = form.getByRole('button', {name: '폴더 선택'}), shown = form.locator('.aw-path');
   await form.getByText('작업 폴더(git worktree)는 앱이 만들므로', {exact: false}).waitFor();
-  assert.ok(await folder.evaluate(e => e === document.activeElement), 'the folder is the first field');
-  // By keyboard: the next stop is the button, and the focus comes back to it.
-  await page.keyboard.press('Tab');
   await focused(page, '폴더 선택');
+  assert.equal(await folder.count(), 0, 'with the dialog there is no path to type');
   await answer(page, 'C:\\fake\\picked\\my-shop');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('dialog input')!.value !== '');
+  await shown.getByText('C:\\fake\\picked\\my-shop').waitFor();
   await focused(page, '폴더 선택');
-  assert.deepEqual([await folder.inputValue(), await name.inputValue()], ['C:\\fake\\picked\\my-shop', 'my-shop']);
+  assert.equal(await name.inputValue(), 'my-shop');
   assert.deepEqual(await asked(page), [{}]);
 
   await name.fill('내 가게');
   await answer(page, 'C:\\fake\\picked\\other');
   await choose.click();
-  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('dialog input')!.value.endsWith('other'));
+  await shown.getByText('C:\\fake\\picked\\other').waitFor();
   assert.equal(await name.inputValue(), '내 가게', 'a typed name stays');
 
   await answer(page, null);
   await choose.click();
   await focused(page, '폴더 선택');
-  assert.deepEqual([await folder.inputValue(), await name.inputValue()], ['C:\\fake\\picked\\other', '내 가게']);
+  assert.deepEqual([await shown.textContent(), await name.inputValue()], ['C:\\fake\\picked\\other', '내 가게']);
   assert.equal(await form.getByRole('alert').count(), 0);
 
   await answer(page, false);
@@ -91,7 +89,7 @@ test('new project: the folder comes first, a pick fills it and an empty name, Ca
   assert.equal(await folder.inputValue(), 'C:\\fake\\picked\\other');
   assert.equal(await page.getByText('internal detail').count(), 0);
   assert.deepEqual((await asked(page)).at(-1), {start: 'C:\\fake\\picked\\other'});
-  // The path can still be typed.
+  // The path can now be typed.
   await folder.fill('C:/fake/typed');
   await form.getByRole('button', {name: '만들기'}).click();
   await page.waitForURL(/#project\//);
@@ -153,7 +151,6 @@ test('without the desktop app there is no button and typing works', {skip}, asyn
   await page.getByRole('textbox', {name: '담당 폴더'}).fill('src');
   await absent();
   await go('#work');
-  await page.getByRole('button', {name: 'Work'}).click();
   const form = await newProject(page);
   await form.getByLabel('폴더', {exact: true}).fill('C:/fake/typed-new');
   await absent();

@@ -12,7 +12,8 @@
     "typecheck": "node ../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
     "test": "node ../node_modules/tsx/dist/cli.mjs --test tests/*.test.ts",
     "inspect": "node ../node_modules/tsx/dist/cli.mjs inspect.ts",
-    "package": "node ../node_modules/tsx/dist/cli.mjs package.ts"
+    "package": "node ../node_modules/tsx/dist/cli.mjs package.ts",
+    "icon": "node ../node_modules/tsx/dist/cli.mjs icon.ts"
   },
   "devDependencies": {"electron": "45.8.3", "electron-builder": "26.18.0"}
 }

@@ -32,6 +32,7 @@ export async function build(){
   licenses+='\n\n'+name+' '+pkg.version+' — '+pkg.license+'\n'+await readFile(join(source,'LICENSE'),'utf8');
  }
  for(const name of ['react','react-dom','scheduler'])licenses+='\n\n'+name+' — MIT\n'+await readFile(join(root,'node_modules',name,'LICENSE'),'utf8');
+ licenses+='\n\nPretendard — SIL Open Font License 1.1\n'+await readFile(join(root,'frontend/ui/fonts/PretendardVariable-LICENSE.txt'),'utf8');
  licenses+='\n\nwinpty — MIT\n'+await readFile(join(root,'node_modules/node-pty/deps/winpty/LICENSE'),'utf8');
  const version=process.versions.node;
  const response=await fetch('https://raw.githubusercontent.com/nodejs/node/v'+version+'/LICENSE');if(!response.ok)throw Error('Node license download failed');

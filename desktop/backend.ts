@@ -5,6 +5,8 @@ import {createHash} from 'node:crypto';
 import {cleanupSandboxes,guardSandboxLaunch,sbx} from './sandboxes.js';
 import {Sandbox} from '../backend/sandbox.js';
 import {reportActivity,tryCleanup} from './service-status.js';
+import {readFile,writeFile} from 'node:fs/promises';
+import {reusablePort} from './port.js';
 // stdout is an allowlisted lifecycle protocol. Backend output is never forwarded.
 const send=(row:unknown)=>process.stdout.write(JSON.stringify(row)+'\n');
 const data=resolve(process.argv[2]),assets=resolve(process.argv[3]);
@@ -14,7 +16,10 @@ const input=createInterface({input:process.stdin});
 input.on('line',line=>{if(line==='sandbox-ready')sandboxReady=true;else if(line==='sandbox-pending')sandboxReady=false;else command(line);});
 input.on('close',()=>{inputClosed=true;});
 try{
- const world=await startWorld({port:0,appData:data,staticRoot:join(assets,'dist'),hookScript:join(assets,'hooks','claude-approval.cjs'),approvalDataRoot:join(data,'approvals'),approvalEndpointRoot:join(data,'endpoint'),dashboardActionsFile:join(data,'dashboard-actions.jsonl'),supervisorRequestsFile:join(data,'supervisor-requests.json')});
+ const portFile=join(data,'desktop-port');
+ const port=await reusablePort(await readFile(portFile,'utf8').catch(()=>''));
+ const world=await startWorld({port,appData:data,staticRoot:join(assets,'dist'),hookScript:join(assets,'hooks','claude-approval.cjs'),approvalDataRoot:join(data,'approvals'),approvalEndpointRoot:join(data,'endpoint'),dashboardActionsFile:join(data,'dashboard-actions.jsonl'),supervisorRequestsFile:join(data,'supervisor-requests.json')});
+ await writeFile(portFile,new URL(world.url).port).catch(()=>{});
  let closing=false;
  const roots=()=>[data,...world.runtime.projectList().map(p=>join(data,'projects',createHash('sha256').update(p.id).digest('hex')))];
  const cleanup=()=>tryCleanup(()=>cleanupSandboxes(roots(),args=>{if(!sandboxReady)return Promise.reject(Error('샌드박스 준비 중'));return sbx(args);}),send);

@@ -1,6 +1,6 @@
 // What every screen shares: the client, language, address, the live snapshot and sign-in states.
 import {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
-import type {AppEvent} from '../../shared/app-api.js';
+import type {AppEvent, ProjectInfo} from '../../shared/app-api.js';
 import type {RuntimeSnapshot} from '../../shared/workplace.js';
 import type {Lang} from '../i18n/dict.js';
 import type {Auth} from './auth.js';
@@ -9,10 +9,13 @@ import type {Theme} from './prefs.js';
 import type {Route} from './route.js';
 import type {Conversations} from '../chat/data.js';
 
+export type Projects = {items: ProjectInfo[] | undefined; error: unknown; reload(): Promise<void>};
 export type App = {
   api: Client; lang: Lang; setLang(lang: Lang): void; theme: Theme; setTheme(theme: Theme): void;
   route: Route; navigate(route: Route, replace?: boolean): void;
-  snapshot: RuntimeSnapshot | null; auth: Auth; chats: Conversations;
+  snapshot: RuntimeSnapshot | null; auth: Auth; chats: Conversations; projects: Projects;
+  /** Opens the search over projects, works and chats. */
+  openSearch(): void;
   /** null: events may have been missed. */
   subscribe(listener: (event: AppEvent | null) => void): () => void;
   newChat(): void;
