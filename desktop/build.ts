@@ -20,6 +20,9 @@ export async function build(){
  await mkdir(join(runtime,'config'),{recursive:true});await copyFile(join(root,'config/prices.json'),join(runtime,'config/prices.json'));
  await mkdir(join(runtime,'hooks'),{recursive:true});
  for(const name of(await readdir(join(root,'hooks'))).filter(n=>n.endsWith('.cjs')))await copyFile(join(root,'hooks',name),join(runtime,'hooks',name));
+ // The Linux tools for a project without packages of its own are installed from the app's package files (agent-runner.ts).
+ const {author:_author,...manifest}=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
+ await writeFile(join(runtime,'package.json'),JSON.stringify(manifest,null,2));await copyFile(join(root,'package-lock.json'),join(runtime,'package-lock.json'));
  let licenses='Agent World — MIT\n\n'+await readFile(join(root,'LICENSE'),'utf8');
  for(const name of ['ws','node-pty']){
   const source=join(root,'node_modules',name),target=join(runtime,'node_modules',name);await mkdir(target,{recursive:true});

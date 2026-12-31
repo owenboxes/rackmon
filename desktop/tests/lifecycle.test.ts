@@ -1,18 +1,22 @@
-import {test} from 'node:test';
+import {test,before,after} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,access,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {join,resolve,delimiter} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {_electron} from 'playwright-core';
 import {readyMessage} from '../policy.js';
-const runtime=resolve('build/runtime'),exe=resolve('release/win-unpacked/Agent World.exe');
+import {copyApp,isolatedEnv,inside,root} from './packaged.js';
+let runtime='',exe='',removeApp=async()=>{};
+before(async()=>{({runtime,exe,remove:removeApp}=await copyApp());},{timeout:180000});
+after(()=>removeApp());
 const environment=(dir:string):Record<string,string>=>{
  execFileSync('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+join(dir,'sbx.exe'),resolve('tests/fake-sbx.cs')],{stdio:'pipe'});
- return {...Object.fromEntries(Object.entries(process.env).filter((row):row is [string,string]=>typeof row[1]==='string'&&row[0]!=='ELECTRON_RUN_AS_NODE'&&row[0].toLowerCase()!=='path')),PATH:dir+';'+process.env.PATH,LOCALAPPDATA:dir,APPDATA:dir};
+ return isolatedEnv(dir);
 };
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
 async function gone(pid:number){for(let i=0;i<100&&alive(pid);i++)await delay(50);assert.equal(alive(pid),false,'owned process must exit');}
@@ -21,7 +25,7 @@ test('stand-in shared daemon outside job survives quit and app crash',{skip:proc
  const daemon=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
  try{for(const mode of ['quit','crash']){
   const parent=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
-  const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),process.execPath,'-e',"console.log(process.pid);process.stdin.on('data',()=>process.exit());setInterval(()=>{},1000)"],{stdio:'pipe'});guard.stderr.resume();
+  const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),process.execPath,'-e',"console.log(process.pid);process.stdin.on('data',()=>process.exit());setInterval(()=>{},1000)"],{stdio:'pipe',env:isolatedEnv(tmpdir())});guard.stderr.resume();
   try{const pid=Number(await nextLine(guard,line=>/^\d+$/.test(line)));const exit=once(guard,'exit');if(mode==='quit')guard.stdin.end('quit\n');else parent.kill();await exit;await gone(pid);assert.equal(alive(daemon.pid!),true);}
   finally{guard.kill();parent.kill();}
  }}finally{const exit=once(daemon,'exit');daemon.kill();await exit;}
@@ -33,21 +37,21 @@ test('Windows job contains descendants on quit, backend crash and parent crash',
   await writeFile(script,"const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const pty=require(require('node:path').join(process.argv[2],'node_modules/node-pty'));const p=pty.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{cwd:process.cwd(),env:process.env,useConpty:true});console.log(JSON.stringify({pid:process.pid,child:c.pid,pty:p.pid}));process.stdin.on('data',()=>process.exit(0));setInterval(()=>{},1000);");
   for(const mode of ['quit','backend','parent']){
    const parent=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
-   const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),process.execPath,script,runtime],{stdio:'pipe'});guard.stderr.resume();
+   const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),join(runtime,'node.exe'),script,runtime],{cwd:dir,stdio:'pipe',env:isolatedEnv(dir)});guard.stderr.resume();
    try{const row=JSON.parse(await nextLine(guard,line=>line.startsWith('{')));assert.ok(alive(row.pid)&&alive(row.child)&&alive(row.pty));const exit=once(guard,'exit');if(mode==='quit')guard.stdin.end('quit\n');else if(mode==='backend')process.kill(row.pid);else parent.kill();await exit;await gone(row.pid);await gone(row.child);await gone(row.pty);}finally{guard.kill();parent.kill();}
   }
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('real backend readiness and clean shutdown without exposing bootstrap token',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-backend-'));
- const guard=spawn(join(runtime,'job-guard.exe'),[String(process.pid),join(runtime,'node.exe'),join(runtime,'desktop/backend.mjs'),dir,runtime],{cwd:dir,stdio:'pipe'});guard.stderr.resume();
+ const guard=spawn(join(runtime,'job-guard.exe'),[String(process.pid),join(runtime,'node.exe'),join(runtime,'desktop/backend.mjs'),dir,runtime],{cwd:dir,stdio:'pipe',env:isolatedEnv(dir)});guard.stderr.resume();
  try{const url=readyMessage(await nextLine(guard,line=>readyMessage(line)!==null))!;assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/bootstrap',{headers:{Origin:'https://example.com'}})).status,403);const exit=once(guard,'exit');guard.stdin.end('quit\n');await exit;await assert.rejects(fetch(url));}finally{guard.kill();await rm(dir,{recursive:true,force:true});}
 });
 test('unpacked host service starts despite fake prewarm and owned-sandbox cleanup failures',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-sbx-offline-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  try{
   const env=environment(dir),name='aw-'+'e'.repeat(32),boxes=join(dir,'agent-world','sandboxes');await mkdir(boxes,{recursive:true});await writeFile(join(boxes,name),name);await writeFile(join(dir,'sbx-unavailable'),'1');
-  electron=await _electron.launch({executablePath:exe,env});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);assert.equal((await fetch(page.url())).status,200);
+  electron=await _electron.launch({executablePath:exe,env,cwd:dir});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);assert.equal((await fetch(page.url())).status,200);
   await electron.evaluate(({Tray})=>{const state=globalThis as typeof globalThis&{trayLabels:string[]};const original=Tray.prototype.setContextMenu;Tray.prototype.setContextMenu=function(menu){state.trayLabels=menu?.items.map(item=>item.label)??[];return original.call(this,menu);};});
   await page.waitForTimeout(1500);
   assert.equal(await electron.evaluate(()=>(globalThis as typeof globalThis&{trayLabels:string[]}).trayLabels.some(label=>label.includes('샌드박스 정리를 마치지 못했어요'))),true);
@@ -60,14 +64,14 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
  try{
   const start=performance.now();
   const env=environment(dir);
-  electron=await _electron.launch({executablePath:exe,env,timeout:20000});
+  electron=await _electron.launch({executablePath:exe,env,cwd:dir,timeout:20000});
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
   const ms=Math.round(performance.now()-start);
   assert.equal(await page.evaluate(()=>typeof (globalThis as {require?:unknown}).require),'undefined');
   const secure=await electron.evaluate(({BrowserWindow})=>{const web=BrowserWindow.getAllWindows()[0].webContents as unknown as {getLastWebPreferences():{sandbox:boolean;contextIsolation:boolean;nodeIntegration:boolean}};const p=web.getLastWebPreferences();return {sandbox:p.sandbox,contextIsolation:p.contextIsolation,nodeIntegration:p.nodeIntegration};});
   assert.deepEqual(secure,{sandbox:true,contextIsolation:true,nodeIntegration:false});
   const before=page.url();await page.evaluate(()=>{location.href='http://example.com';});await delay(300);assert.equal(page.url(),before);
-  const second=spawn(exe,[],{env,stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1);
+  const second=spawn(exe,[],{env,cwd:dir,stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1);
   await delay(2000);
   const metrics=await electron.evaluate(({app})=>app.getAppMetrics().map(m=>({type:m.type,workingSetKB:m.memory.workingSetSize})));
   const pid=await electron.evaluate(()=>process.pid);
@@ -88,12 +92,12 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
 test('window close hides, idle tray quit needs no question and preserves data',{skip:process.platform!=='win32',timeout:40000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-close-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  try{
-  electron=await _electron.launch({executablePath:exe,env:environment(dir)});
+  electron=await _electron.launch({executablePath:exe,env:environment(dir),cwd:dir});
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);const url=page.url(),pid=await electron.evaluate(()=>process.pid);
   const marker=join(dir,'agent-world','keep.txt');await writeFile(marker,'keep');
   await electron.evaluate(({dialog,BrowserWindow,Tray})=>{const state=globalThis as typeof globalThis&{closeNotices:number};state.closeNotices=0;Tray.prototype.displayBalloon=function(){state.closeNotices++;};dialog.showMessageBox=async()=>{throw Error('idle quit must not ask');};BrowserWindow.getAllWindows()[0].close();});
   await delay(100);assert.equal(page.isClosed(),false);assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);assert.equal((await fetch(url)).status,200);
-  const second=spawn(exe,[],{env:environment(dir),stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
+  const second=spawn(exe,[],{env:environment(dir),cwd:dir,stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
   await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
   assert.equal(await electron.evaluate(()=>(globalThis as typeof globalThis&{closeNotices:number}).closeNotices),1);
   await electron.evaluate(({app})=>app.quit()).catch(()=>{});
@@ -102,9 +106,53 @@ test('window close hides, idle tray quit needs no question and preserves data',{
 });
 test('explicit hidden start serves locally until reopened',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-hidden-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
- try{electron=await _electron.launch({executablePath:exe,args:['--hidden'],env:environment(dir)});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);
+ try{electron=await _electron.launch({executablePath:exe,args:['--hidden'],env:environment(dir),cwd:dir});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);
   assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);assert.equal((await fetch(page.url())).status,200);
-  const second=spawn(exe,[],{env:environment(dir),stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
+  const second=spawn(exe,[],{env:environment(dir),cwd:dir,stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);
   await electron.evaluate(({app})=>app.quit()).catch(()=>{});
  }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('copied app reaches its first screen with a PATH that has no node',{skip:process.platform!=='win32',timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-first-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ try{
+  const env=environment(dir);
+  for(const folder of env.PATH.split(delimiter))await assert.rejects(access(join(folder,'node.exe')),'PATH must not offer node');
+  electron=await _electron.launch({executablePath:exe,env,cwd:dir});
+  const page=await electron.firstWindow();
+  await page.locator('nav.side').waitFor({timeout:30000});await page.locator('textarea').first().waitFor();
+  assert.match(page.url(),/^http:\/\/127\.0\.0\.1:\d+\//);
+  await electron.evaluate(({app})=>app.quit()).catch(()=>{});
+ }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('every runtime module, ws and node-pty load from inside the copy',{skip:process.platform!=='win32',timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-load-'));
+ try{
+  const modules:string[]=[];
+  for(const folder of ['backend','shared','scripts','supervisor-poc'])for(const name of await readdir(join(runtime,folder),{recursive:true}))if(name.endsWith('.mjs'))modules.push(join(runtime,folder,name));
+  const script=join(dir,'load.mjs');
+  await writeFile(script,`import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {join} from 'node:path';
+const [runtime,...modules]=process.argv.slice(2),require=createRequire(pathToFileURL(join(runtime,'backend/runtime.mjs')));
+for(const file of modules)await import(pathToFileURL(file));
+const resolved=['ws','node-pty'].map(name=>require.resolve(name)),ws=typeof require('ws').WebSocketServer,pty=require('node-pty');
+const terminal=pty.spawn(process.execPath,['-e',"process.stdout.write('pty-ok')"],{cwd:process.cwd(),env:process.env,useConpty:true});
+let output='';terminal.onData(data=>output+=data);
+terminal.onExit(({exitCode})=>setTimeout(()=>{console.log(JSON.stringify({resolved,ws,exitCode,pty:output.includes('pty-ok')}));process.exit(0);},200));`);
+  const out=execFileSync(join(runtime,'node.exe'),[script,runtime,...modules],{cwd:dir,env:isolatedEnv(dir),encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
+  const row=JSON.parse(out.trim().split('\n').at(-1)!) as {resolved:string[];ws:string;exitCode:number;pty:boolean};
+  for(const path of row.resolved)assert.ok(inside(runtime,path),'package must come from the copy');
+  assert.deepEqual([row.ws,row.exitCode,row.pty],['function',0,true]);
+  for(const name of ['ws','node-pty'])await access(join(runtime,'node_modules',name,'LICENSE'));
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('copied app carries the Linux tool sources used by a project without packages',{skip:process.platform!=='win32',timeout:30000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-tools-'));
+ try{
+  const {SandboxTools}=await import(pathToFileURL(join(runtime,'backend/sandbox-tools.mjs')).href) as typeof import('../../backend/sandbox-tools.js');
+  // The box is reached only after both source files were read; no sandbox is started.
+  const stop=async()=>{throw Error('샌드박스 대역');};
+  await assert.rejects(new SandboxTools(join(dir,'cache'),{prepare:stop,exec:()=>{throw Error('unused');},execRoot:()=>{throw Error('unused');}}).prepare(runtime),/샌드박스 대역/);
+  assert.equal(await readFile(join(runtime,'package-lock.json'),'utf8'),await readFile(join(root,'package-lock.json'),'utf8'));
+  const [packed,source]=await Promise.all([runtime,root].map(async at=>JSON.parse(await readFile(join(at,'package.json'),'utf8'))));
+  const {author,...expected}=source;assert.deepEqual(packed,expected);
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
