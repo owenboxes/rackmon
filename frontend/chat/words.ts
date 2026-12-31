@@ -1,0 +1,33 @@
+import {dict} from '../i18n/dict.js';
+
+export const words = dict({
+  greeting: '무엇을 도와드릴까요?', message: '메시지', placeholder: '메시지를 입력하세요', send: '보내기', sending: '보내는 중…', stop: '중지',
+  answering: '응답 중…', ai: 'AI', model: '모델', cliDefault: 'CLI 기본 모델',
+  modelHint: '모델은 이 AI의 다음 메시지부터, 모든 대화에 적용됩니다.', fixedAi: '이 대화의 AI는 바꿀 수 없습니다. 바꾸려면 새 대화를 시작하세요.',
+  missing: '설치되지 않음', signedOut: '로그인 필요', missingWhy: (name: string) => `${name}: 이 PC에 설치되어 있지 않아 고를 수 없습니다.`,
+  signedOutWhy: (name: string) => `${name}: 로그인해야 쓸 수 있습니다.`,
+  untitled: '새 대화', rename: '대화 이름', deleteTitle: '대화를 삭제할까요?',
+  deleteBody: (name: string) => `"${name}" 대화를 목록에서 지웁니다. 되돌릴 수 없습니다.`, busyDelete: '응답 중인 대화는 중지한 뒤 삭제할 수 있습니다.',
+  noDesk: '열려 있는 대화가 모두 응답 중입니다. 하나가 끝나거나 중지한 뒤 다시 보내세요.',
+  deskBusy: '이 대화를 이어갈 자리가 사용 중입니다. 그 대화가 끝나거나 중지한 뒤 다시 보내세요.',
+  gone: '이 대화를 찾을 수 없습니다. 새 대화를 시작하세요.', noHistory: '이 AI는 지난 대화 내용을 보여줄 수 없습니다. 이어서 말할 수는 있습니다.',
+  unreadable: '지난 대화 내용의 일부를 읽지 못했습니다.', older: '이전 내용 더 보기', failedReply: '응답에 실패했습니다.',
+  rotated: (n: number) => `새 세션으로 이어받았습니다 (${n}번째)`, completed: (work: string) => `마친 일: ${work}`,
+  tools: (n: number) => `도구 사용 ${n}건`,
+  questions: 'AI가 묻고 있어요', plan: '계획을 확인해 주세요', ownAnswer: '직접 입력', answer: '답 보내기', approve: '승인', reject: '거절',
+}, {
+  greeting: 'What can I help with?', message: 'Message', placeholder: 'Type a message', send: 'Send', sending: 'Sending…', stop: 'Stop',
+  answering: 'Answering…', ai: 'AI', model: 'Model', cliDefault: 'CLI default model',
+  modelHint: 'The model applies from the next message, to every chat of this AI.', fixedAi: 'A chat keeps its AI. Start a new chat to change it.',
+  missing: 'not installed', signedOut: 'sign-in needed', missingWhy: name => `${name} cannot be chosen: it is not installed on this PC.`,
+  signedOutWhy: name => `${name}: sign in to use it.`,
+  untitled: 'New chat', rename: 'Chat name', deleteTitle: 'Delete this chat?',
+  deleteBody: name => `"${name}" is removed from the list. This cannot be undone.`, busyDelete: 'Stop the chat that is answering before deleting it.',
+  noDesk: 'Every open chat is answering. Send again after one finishes or is stopped.',
+  deskBusy: 'The seat of this chat is in use. Send again after that chat finishes or is stopped.',
+  gone: 'This chat was not found. Start a new one.', noHistory: 'This AI cannot show earlier messages. You can still continue the chat.',
+  unreadable: 'Part of the earlier messages could not be read.', older: 'Show earlier messages', failedReply: 'The reply failed.',
+  rotated: n => `Continued in a new session (number ${n})`, completed: work => `Finished: ${work}`,
+  tools: n => `Used ${n} tool(s)`,
+  questions: 'The AI has a question', plan: 'Check the plan', ownAnswer: 'Your own answer', answer: 'Send answer', approve: 'Approve', reject: 'Reject',
+});

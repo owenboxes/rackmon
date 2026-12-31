@@ -1,0 +1,21 @@
+.chat{max-width:700px;margin:120px auto 0}
+.chat h1{margin-bottom:18px}
+.chat.talking{margin-top:0;display:flex;flex-direction:column;gap:6px;min-height:calc(100vh - 56px)}
+.composer{display:grid;gap:8px}
+.talking .composer{position:sticky;bottom:-32px;margin-top:auto;padding:8px 0 32px;margin-bottom:-32px;background:var(--bg)}
+.comp{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.comp textarea:not(#none){background:none;border:0;resize:none;outline:none}
+.comp:has(textarea:focus){outline:2px solid var(--on)}
+.comp .two{display:grid;grid-template-columns:1fr 1.35fr;gap:6px;width:310px;max-width:100%}
+.msg{margin:8px 0}
+.msg.u{background:var(--field);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-left:20%}
+.msg pre,.screen{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow:auto;margin:8px 0;font:12.5px/1.5 Consolas,monospace}
+.screen{white-space:pre-wrap;overflow-wrap:anywhere;height:240px}
+.note-line{margin:4px 0}
+.rotation{text-align:center;border-top:1px solid var(--line);padding-top:8px;margin:14px 0 6px}
+.tools summary{cursor:pointer}
+.plan{max-height:260px;overflow:auto}
+.ask fieldset{border:0;margin:0;padding:0;display:grid;gap:6px}
+.ask legend{padding:0;margin-bottom:6px;font-weight:600}
+.choice{display:flex;gap:8px;align-items:baseline;cursor:pointer}
+.blocked{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
