@@ -1,0 +1,613 @@
+// A fake of the app server for front-end work and tests. Everything is in memory with made-up folders.
+// Run: npx tsx tests/fakes/app-api.ts --scenario working --static dist [--port 5178]
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {extname, resolve, sep} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {WebSocket, WebSocketServer} from 'ws';
+import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
+  type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode, type GoalStatus, type GoalView,
+  type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
+import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
+  validateModelId, validatePolicy, type Agent, type ModelPolicy} from '../../shared/model-settings.mjs';
+import {effectiveLimits, validateOrg, type Org, type OrgIssue} from '../../shared/org.mjs';
+import {defaultDesks, normalizeProjectRoot, type ChatItem, type Desk, type ManagedTerminal, type ModelSettingsView,
+  type ProviderId, type ProviderInfo, type RuntimeSnapshot} from '../../shared/workplace.js';
+import {conversationLinked, type ConversationItem} from '../../shared/conversations.js';
+import {tokenEquals} from '../../backend/token-compare.js';
+
+export const SCENARIOS = ['empty', 'working', 'needs-user', 'failed', 'limit-paused', 'large'] as const;
+export type Scenario = (typeof SCENARIOS)[number];
+export const FAKE_PROJECT = '00000000-0000-4000-8000-000000000001';
+const chatFolder = 'C:/fake/chat';
+
+type ProjectState = {info: Omit<ProjectInfo, 'team'>; org: AppOrg | null; revision: number; goals: GoalView[];
+  changes: Map<string, TaskChanges>};
+type Chat = {items: ChatItem[]; busy: boolean; running: boolean; reason: string; conversation?: string;
+  timer?: ReturnType<typeof setTimeout>};
+type Saved = {id: string; deskId: number; provider: ProviderId; cwd: string; customName: string | null; lastUsedAt: string;
+  session: string; entries: {kind: 'user' | 'assistant'; text: string}[]};
+
+class Reply extends Error {constructor(readonly status: number, message: string, readonly code?: ErrorCode) {super(message);}}
+const fail = (status: number, code: ErrorCode, message: string): never => {throw new Reply(status, message, code);};
+// Workplace routes answer with the sentence only, like backend/workplace-api.ts.
+const refuse = (message: string): never => {throw new Reply(400, message);};
+function fields(value: unknown, keys: string[]): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key)))
+    fail(400, 'INVALID', '요청 항목을 확인하세요.');
+  return value as Record<string, unknown>;
+}
+const text = (value: unknown, max: number): value is string => typeof value === 'string' && !!value.trim() && value.length <= max;
+const command = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every(v => text(v, 1000));
+
+/** The real rules, plus what F3 adds: a team may run without a container, and then without a coordinator. */
+export function checkOrg(value: unknown): OrgIssue[] {
+  return validateOrg(value as Org).errors.flatMap(issue => {
+    const match = /^tenants\.(\d+)\.teams\.(\d+)\.(container|coordinator)$/.exec(issue.path);
+    if (!match) return [issue];
+    const team = (value as AppOrg).tenants[Number(match[1])]!.teams[Number(match[2])]!;
+    if (match[3] === 'container') return typeof team.container === 'boolean' ? [] : [{path: issue.path, message: '컨테이너 설정은 켜기 또는 끄기만 됩니다.'}];
+    if (team.coordinator !== undefined) return [issue];
+    return usesContainer(team) ? [{path: issue.path, message: '컨테이너를 쓰는 팀에는 Claude 또는 Codex 코디네이터가 필요합니다.'}] : [];
+  });
+}
+
+// ---- Scenario data
+function team(name: string, container: boolean, agents: Agent[], coordinator?: Agent): AppTeam {
+  return {id: 'team:' + name, name, owns: [name], container,
+    ...(coordinator ? {coordinator: {id: `role:${name}-lead`, kind: 'team-coordinator' as const, agent: coordinator}} : {}),
+    members: agents.map((agent, i) => ({id: `role:${name}-${i + 1}`, kind: 'worker' as const, agent}))};
+}
+const organisation = (teams: AppTeam[]): AppOrg => ({version: 1, tenants: [{id: 'tenant:main', name: '메인',
+  topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, limits: {teamsRunning: 4}, teams}]});
+const twoTeams = () => organisation([team('web', true, ['codex'], 'claude'), team('docs', false, ['claude'])]);
+
+const at = '2026-01-05T09:00:00.000Z';
+const hashOf = (value: string) => createHash('sha256').update(value).digest('hex');
+function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
+  const found = org.tenants[0]!.teams.find(t => t.id === 'team:' + teamName)!;
+  const container = usesContainer(found), started = !['pending', 'queued', 'blocked'].includes(status);
+  const approved = ['applied', 'landing'].includes(status) && container;
+  return {id: 'task:' + name, team: found.id, title: name + ' 작업', risk: 'mid', status, after: [], reason: null,
+    startedAt: started ? at : null, endedAt: ['applied', 'failed', 'unchecked'].includes(status) ? at : null,
+    agents: [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: DEFAULT_MODELS[r.agent]})),
+    hash: ['checked', 'needs-user', 'landing', 'applied', 'unchecked'].includes(status) ? hashOf(name) : null,
+    audits: [], sessionContinued: null, queued: null, ...extra,
+    ...(container ? {container: true as const, approval: (extra as {approval?: TaskView['approval']}).approval
+      ?? (approved ? {status: 'approved', level: 'team', by: found.coordinator!.id, reason: '검사를 통과했습니다.'} : null)}
+      : {container: false as const, approval: null})};
+}
+function goal(name: string, status: GoalStatus, tasks: TaskView[], extra: Partial<GoalView> = {}): GoalView {
+  return {id: 'goal:g-' + name, status, text: name + ' 목표', question: null, summary: status === 'done' ? '모두 반영했습니다.' : null,
+    reason: null, cost: {usd: tasks.length * 0.1, tokens: tasks.length * 1000, partial: false}, tasks, queued: null, hold: null, limit: null, ...extra};
+}
+const waits = (code: QueueInfo['code'], message: string, other: string, taskName: string, files: string[]): QueueInfo =>
+  ({code, message, goal: 'goal:g-' + other, task: 'task:' + taskName, files});
+
+function goalsOf(scenario: Exclude<Scenario, 'empty'>, org: AppOrg): GoalView[] {
+  const t = (name: string, teamName: string, status: TaskStatus, extra?: Partial<TaskView>) => task(org, name, teamName, status, extra);
+  if (scenario === 'working') {
+    const queued = waits('same-files', '먼저 맡긴 작업이 같은 파일을 고치고 있습니다.', 'run', 'api', ['web/api.ts']);
+    return [
+      goal('run', 'running', [t('api', 'web', 'running'), t('style', 'web', 'checked'),
+        t('audit', 'web', 'paused', {reason: '감사가 잠시 멈췄습니다.', audits: [{severity: 'pause', reason: '같은 명령을 되풀이했습니다.',
+          decision: null, agent: 'role:web-1', at, nudged: true, delivered: true, running: true, decidedBy: null, fallback: null, paused: true}]}),
+        t('guide', 'docs', 'pending', {after: ['task:api']})]),
+      goal('plan', 'planning', []),
+      goal('queue', 'queued', [t('api-next', 'web', 'queued', {queued})], {queued}),
+      goal('merge', 'landing', [t('footer', 'web', 'landing')]),
+      goal('done', 'done', [t('login', 'web', 'applied'), t('readme', 'docs', 'applied')]),
+      goal('nocheck', 'unchecked', [t('notes', 'docs', 'unchecked', {reason: '검사 명령이 없습니다.'})], {reason: '끝남, 검사 안 함'}),
+    ];
+  }
+  if (scenario === 'needs-user') return [
+    goal('ask', 'needs-user', [], {question: '결제 화면을 새로 만들까요, 지금 화면을 고칠까요?'}),
+    goal('approve', 'needs-user', [t('payment', 'web', 'needs-user', {reason: '사용자 확인이 필요합니다.',
+      approval: {status: 'needs-user', level: 'human', by: 'program', reason: '사용자 확인이 필요합니다.'}}),
+      t('receipt', 'docs', 'pending', {after: ['task:payment']})]),
+    goal('held', 'needs-user', [t('header', 'web', 'applied')],
+      {hold: {code: 'unsaved-files', files: ['web/header.ts']}, reason: '저장하지 않은 파일과 겹쳐 결과를 보관했습니다.'}),
+  ];
+  if (scenario === 'failed') return [goal('broken', 'failed', [t('search', 'web', 'failed', {reason: '검사가 실패했습니다.'}),
+    t('search-docs', 'docs', 'blocked', {after: ['task:search'], reason: '선행 과제가 끝나지 않아 멈췄습니다.'})],
+    {reason: '과제를 마치지 못했습니다. 검사 결과를 보고 다시 맡기세요.'})];
+  if (scenario === 'limit-paused') {
+    // The two real outcomes of a limit: waiting for an account reset, and stopped at a usage limit.
+    const reason = '모든 Claude 계정이 한도에 도달했습니다. 초기화까지 기다린 뒤 재개하세요.', stop = '한도에 도달했습니다. 한도를 올릴까요?';
+    return [goal('wait', 'waiting', [t('cart', 'web', 'waiting', {reason})], {reason, limit: {resetsAt: Date.now() + 3600_000}}),
+      goal('limit', 'stopped', [t('mail', 'web', 'stopped', {reason: stop})], {reason: stop, limit: {resetsAt: null}})];
+  }
+  const busy = waits('team-limit', '동시에 일하는 팀 수가 찼습니다.', 'a', 'a1', []);
+  return [
+    goal('a', 'running', [t('a1', 'app', 'running'), t('a2', 'server', 'running'), t('a3', 'data', 'pending', {after: ['task:a2']})]),
+    goal('b', 'running', [t('b1', 'data', 'running'), t('b2', 'docs', 'applied')]),
+    goal('c', 'queued', [t('c1', 'app', 'queued', {queued: busy})], {queued: busy}),
+    goal('d', 'needs-user', [t('d1', 'server', 'needs-user', {approval: {status: 'needs-user', level: 'human', by: 'program', reason: '사용자 확인이 필요합니다.'}})]),
+    goal('e', 'done', [t('e1', 'app', 'applied'), t('e2', 'server', 'applied')]),
+    goal('f', 'unchecked', [t('f1', 'docs', 'unchecked')]),
+  ];
+}
+function projects(scenario: Scenario): Map<string, ProjectState> {
+  if (scenario === 'empty') return new Map();
+  const org = scenario !== 'large' ? twoTeams() : organisation([
+    team('app', true, ['claude', 'claude', 'codex'], 'claude'), team('server', true, ['codex', 'codex', 'claude'], 'codex'),
+    team('data', true, ['claude', 'codex', 'codex'], 'claude'), team('docs', false, ['claude', 'claude', 'codex', 'codex'])]);
+  const goals = goalsOf(scenario, org), changes = new Map<string, TaskChanges>();
+  for (const g of goals) for (const item of g.tasks) {
+    if (!item.hash) continue;
+    const file = `${item.team.slice(5)}/${item.id.slice(5)}.ts`, big = scenario === 'large' && item.id === 'task:e1';
+    changes.set(item.id, {hash: item.hash, files: [file], truncated: big,
+      diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+${big ? 'new '.repeat(5000) : 'new'}\n`});
+  }
+  return new Map([[FAKE_PROJECT, {org, revision: 1, goals, changes, info: {id: FAKE_PROJECT, name: '쇼핑몰', rootCwd: 'C:/fake/shop',
+    pinned: true, git: {state: 'ready', branch: 'main', dirty: scenario === 'needs-user'}, instructions: '작게 고치고 검사를 통과시키세요.',
+    setup: ['npm', 'ci'], check: ['npm', 'test'], suggestedCheck: ['npm', 'test']}}]]);
+}
+
+const mime: Record<string, string> = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'};
+type Input = {params: Record<string, string>; body: unknown; query: URLSearchParams};
+type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => ApiResponse<K>};
+
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300}:
+  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number}) {
+  if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
+  const token = randomBytes(32).toString('hex'), state = projects(scenario);
+  const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
+  const emit = (event: AppEvent) => {for (const res of streams) res.write(`event: ${APP_EVENT}\ndata: ${JSON.stringify(event)}\n\n`);};
+
+  // ---- Projects
+  const find = (id: string) => state.get(id) ?? fail(404, 'NOT_FOUND', '프로젝트를 찾을 수 없습니다.');
+  const view = (p: ProjectState): ProjectInfo => ({...p.info, team: teamSummary(p.org)});
+  const announceProject = (p: ProjectState) => {emit({type: 'project', project: p.info.id}); return view(p);};
+  const projectName = (value: unknown) => text(value, 80) ? value.trim() : fail(400, 'INVALID', '이름은 1자에서 80자로 입력하세요.');
+  const folder = (value: unknown, self?: string): string => {
+    const root = normalizeProjectRoot(value);
+    if (root === null) fail(400, 'INVALID', '폴더의 절대 경로를 입력하세요.');
+    if ([...state.values()].some(p => p.info.id !== self && normalizeProjectRoot(p.info.rootCwd) === root))
+      fail(409, 'DUPLICATE', '이미 등록한 폴더입니다.');
+    return value as string;
+  };
+
+  // ---- Goals
+  const goalOf = (p: ProjectState, id: string) => p.goals.find(g => g.id === id) ?? fail(404, 'NOT_FOUND', '목표를 찾을 수 없습니다.');
+  const taskOf = (g: GoalView, id: string) => g.tasks.find(t => t.id === id) ?? fail(404, 'NOT_FOUND', '과제를 찾을 수 없습니다.');
+  const moved = (p: ProjectState, g: GoalView) => {emit({type: 'goal', project: p.info.id, goal: g.id, status: g.status}); return {id: g.id, status: g.status};};
+  const target = (params: Record<string, string>) => {
+    const p = find(params.id!), g = goalOf(p, params.goal!);
+    return {p, g};
+  };
+  const active: GoalStatus[] = ['planning', 'queued', 'running', 'waiting', 'needs-user', 'landing'];
+  const finish = (g: GoalView) => {
+    if (g.tasks.every(t => taskSucceeded(t.status))) {g.status = 'done'; g.summary = '모두 반영했습니다.';}
+    else if (g.tasks.every(t => taskSucceeded(t.status) || t.status === 'unchecked')) g.status = 'unchecked';
+    else g.status = g.tasks.some(t => t.status === 'needs-user') ? 'needs-user' : 'running';
+  };
+
+  function stats(tasks: TaskView[]): RoiStats {
+    const known = tasks.filter(t => t.status === 'applied' || t.status === 'failed'), passed = known.filter(t => t.status === 'applied').length;
+    const usd = known.length / 10;
+    return {samples: known.length, success: {samples: known.length, rate: known.length ? passed / known.length : null},
+      firstPass: {samples: known.length, rate: known.length ? passed / known.length : null},
+      costCoverage: {complete: known.length, partial: 0, unknown: 0, minimumUsd: usd},
+      costPerSuccess: passed ? usd / passed : null, seconds: '기록 부족', usd: '기록 부족'};
+  }
+
+  // ---- Chat: the personal desk chat of backend/runtime.ts
+  const desks: Desk[] = defaultDesks(), runIds = new Map<number, string>(), chats = new Map<number, Chat>();
+  const terminals: ManagedTerminal[] = [], saved: Saved[] = [], keys = new Set<string>();
+  const providers: ProviderInfo[] = [{id: 'claude-code', name: 'Claude Code', available: true, fullAccess: true},
+    {id: 'codex', name: 'Codex', available: true, fullAccess: true},
+    // One missing AI on first run, so that the screen has a reason to show.
+    {id: 'antigravity', name: 'Antigravity', available: scenario !== 'empty', fullAccess: true}];
+  let policy: ModelPolicy = {version: APP_DEFAULTS.version}, revision = 1;
+  if (scenario !== 'empty') saved.push({id: '00000000-0000-4000-8000-0000000000c1', deskId: 0, provider: 'claude-code', cwd: chatFolder,
+    customName: null, lastUsedAt: at, session: '00000000-0000-4000-8000-0000000000d1',
+    entries: [{kind: 'user', text: '배포 순서를 알려 줘'}, {kind: 'assistant', text: '검사, 커밋, 배포 순서입니다.'}]});
+  if (saved[0]) Object.assign(desks[0]!, {provider: 'claude-code', projectCwd: chatFolder, conversationId: saved[0].id});
+
+  function snapshot(): RuntimeSnapshot {
+    const list = structuredClone(desks);
+    for (const desk of list) {
+      if (!desk.provider || !desk.projectCwd) continue;
+      if (!runIds.has(desk.id)) runIds.set(desk.id, randomUUID());
+      const chat = chats.get(desk.id);
+      desk.chat = {runId: runIds.get(desk.id)!, state: !chat ? 'idle' : chat.running ? 'running' : 'stopped', busy: !!chat?.busy,
+        items: structuredClone(chat?.items ?? []), reason: chat?.reason ?? ''};
+    }
+    return {projects: [...state.values()].map(({info}) => ({id: info.id, name: info.name, rootCwd: info.rootCwd})),
+      desks: list, terminals: structuredClone(terminals), providers: structuredClone(providers), defaultCwd: chatFolder, approvals: [], approvalNotices: {}};
+  }
+  const send = (socket: WebSocket) => {if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type: 'snapshot', snapshot: snapshot()}));};
+  const changed = () => {for (const socket of sockets.clients) send(socket);};
+  const deskOf = (id: unknown) => desks.find(d => d.id === id) ?? refuse('개인 책상을 확인해 주세요.');
+  const running = (input: Record<string, unknown>) => {
+    const desk = deskOf(input.deskId), chat = chats.get(desk.id);
+    if (runIds.get(desk.id) !== input.runId) refuse('책상의 현재 실행 ID를 확인해 주세요.');
+    return chat?.running ? {desk, chat} : refuse('실행 중인 개인 대화가 없어요.');
+  };
+  const key = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(value) ? value : refuse('중복 방지 키를 확인해 주세요.');
+  // A repeated key with the same request answers as the first time, like backend/runtime.ts.
+  const answered = new Map<string, {hash: string; value: unknown}>();
+  function replay<T>(route: string, input: Record<string, unknown>, message: string, run: () => T): T {
+    const name = `${route}:${key(input.key)}`, hash = hashOf(JSON.stringify(input)), previous = answered.get(name);
+    if (previous) return previous.hash === hash ? previous.value as T : refuse(message);
+    const value = run();
+    answered.set(name, {hash, value});
+    return value;
+  }
+  function halt(deskId: number) {
+    const chat = chats.get(deskId);
+    if (!chat) return;
+    clearTimeout(chat.timer);
+    Object.assign(chat, {running: false, busy: false, reason: '사용자가 중지했어요'});
+    for (const terminal of terminals) if (terminal.deskId === deskId && terminal.state === 'running') Object.assign(terminal, {state: 'exited', exitCode: 0});
+  }
+  const stateKey = (row: Saved) => createHash('sha256').update(JSON.stringify([row.id, row.deskId, row.provider, row.cwd, row.session])).digest('base64url');
+  const item = (row: Saved): ConversationItem => ({id: row.id, kind: 'personal', projectId: null, deskId: row.deskId, provider: row.provider,
+    cwd: row.cwd, customName: row.customName, lastUsedAt: row.lastUsedAt, stateKey: stateKey(row), sessionCount: 1,
+    historySupported: row.provider !== 'antigravity',
+    linked: conversationLinked({id: row.id, kind: 'personal', projectId: null, deskId: row.deskId, provider: row.provider, cwd: row.cwd,
+      customName: row.customName, lastUsedAt: row.lastUsedAt, sessions: []}, desks, [])});
+  const conversation = (id: string) => saved.find(c => c.id === id) ?? fail(404, 'NOT_FOUND', '저장된 대화를 찾을 수 없어요.');
+  function modelSettings(): ModelSettingsView {
+    return {available: true, file: 'app-data', policy: structuredClone(policy), catalog: CATALOG, efforts: EFFORTS, workTypes: WORK_TYPES,
+      defaultByWorkType: DEFAULT_BY_WORK_TYPE, next: {claude: resolveModel({agent: 'claude', policy}), codex: resolveModel({agent: 'codex', policy}),
+        antigravity: resolveModel({agent: 'antigravity', policy}),
+        header: Object.fromEntries(WORK_TYPES.map(workType => [workType, resolveModel({agent: 'claude', workType, policy})])) as ModelSettingsView['next']['header']}};
+  }
+
+  const handlers: Handlers = {
+    'GET /api/bootstrap': () => ({token, workplace: true}),
+    'GET /api/projects': () => ({projects: [...state.values()].map(view)}),
+    'POST /api/projects': ({body}) => {
+      const input = fields(body, ['name', 'rootCwd']), name = projectName(input.name), rootCwd = folder(input.rootCwd);
+      if (state.size >= 32) fail(409, 'LIMIT', '프로젝트는 32개까지 만들 수 있습니다.');
+      const p: ProjectState = {org: null, revision: 0, goals: [], changes: new Map(), info: {id: randomUUID(), name, rootCwd,
+        pinned: false, git: {state: 'none'}, instructions: '', setup: null, check: null, suggestedCheck: null}};
+      state.set(p.info.id, p);
+      return announceProject(p);
+    },
+    'PATCH /api/projects/:id': ({params, body}) => {
+      const p = find(params.id!), input = fields(body, ['name', 'rootCwd', 'pinned', 'instructions', 'setup', 'check']), next = {...p.info};
+      if ('name' in input) next.name = projectName(input.name);
+      if ('rootCwd' in input) next.rootCwd = folder(input.rootCwd, p.info.id);
+      if ('pinned' in input) next.pinned = typeof input.pinned === 'boolean' ? input.pinned : fail(400, 'INVALID', '고정 여부를 확인하세요.');
+      if ('instructions' in input) next.instructions = typeof input.instructions === 'string' && input.instructions.length <= 20000
+        ? input.instructions : fail(400, 'INVALID', '지침은 2만 자까지 입력하세요.');
+      for (const name of ['setup', 'check'] as const) if (name in input) {
+        const value = input[name];
+        next[name] = value === null || command(value) ? value : fail(400, 'INVALID', '명령을 확인하세요.');
+      }
+      p.info = next;
+      return announceProject(p);
+    },
+    'POST /api/projects/:id/git': ({params, body}) => {
+      const p = find(params.id!), input = fields(body, ['action', 'goal']);
+      if (input.action === 'init') {
+        if (p.info.git.state === 'ready') fail(409, 'GIT_READY', '이미 변경 기록이 있습니다.');
+        p.info.git = {state: 'ready', branch: 'main', dirty: false};
+      } else if (input.action === 'land') {
+        const g = goalOf(p, String(input.goal));
+        if (!g.hold) fail(409, 'NOT_HELD', '보관 중인 결과가 없습니다.');
+        g.hold = null; g.reason = null;
+        finish(g);
+        if (p.info.git.state === 'ready') p.info.git = {...p.info.git, dirty: false};
+        moved(p, g);
+      } else fail(400, 'INVALID', '요청 항목을 확인하세요.');
+      return announceProject(p);
+    },
+    'GET /api/projects/:id/org': ({params}) => {
+      const p = find(params.id!), org = p.org;
+      return {org: structuredClone(org), revision: org ? 'rev-' + p.revision : null,
+        limits: Object.fromEntries((org?.tenants ?? []).flatMap(t => t.teams.map(t => [t.id, effectiveLimits(org as Org, t.id)]))),
+        warnings: org ? validateOrg(org as Org).warnings : []};
+    },
+    'PUT /api/projects/:id/org': ({params, body}) => {
+      const p = find(params.id!), input = fields(body, ['org', 'revision']);
+      if (!input.org || typeof input.org !== 'object' || (input.revision !== null && typeof input.revision !== 'string'))
+        fail(400, 'INVALID', '설정과 버전을 보내 주세요.');
+      let issue: string | undefined;
+      try {issue = checkOrg(input.org)[0]?.message;} catch {issue = '';}
+      if (issue !== undefined) fail(400, 'ORG_INVALID', `설정 내용을 확인하세요. ${issue}`.trim());
+      if (input.revision !== (p.org ? 'rev-' + p.revision : null)) fail(409, 'ORG_CONFLICT', '저장 충돌이 발생했습니다. 설정을 다시 읽고 시도하세요.');
+      p.org = structuredClone(input.org as AppOrg);
+      p.revision++;
+      emit({type: 'org', project: p.info.id});
+      return {org: structuredClone(p.org), revision: 'rev-' + p.revision};
+    },
+    'GET /api/projects/:id/goals': ({params}) => ({goals: find(params.id!).goals}),
+    'POST /api/projects/:id/goals': ({params, body}) => {
+      const p = find(params.id!), input = fields(body, ['tenant', 'text', 'check', 'limits']);
+      if (!p.org) fail(409, 'ORG_MISSING', '팀을 먼저 구성하세요.');
+      const tenant = p.org!.tenants.find(t => t.id === input.tenant);
+      if (!tenant || !text(input.text, 20000) || (input.check !== undefined && !command(input.check))) fail(400, 'INVALID', '목표와 검사 명령을 확인하세요.');
+      if (p.info.git.state !== 'ready' && tenant!.teams.some(usesContainer)) fail(409, 'NOT_GIT', '컨테이너 팀은 변경 기록이 필요합니다. 먼저 시작하세요.');
+      const g = goal(randomUUID().slice(0, 8), 'planning', [], {text: input.text as string});
+      p.goals.push(g);
+      return moved(p, g);
+    },
+    'GET /api/projects/:id/goals/:goal': ({params}) => target(params).g,
+    'POST /api/projects/:id/goals/:goal/answer': ({params, body}) => {
+      const {p, g} = target(params), input = fields(body, ['text']);
+      if (g.tasks.some(t => t.status === 'needs-user')) fail(409, 'DECISION_PENDING', '과제의 승인 결정을 기다리는 중입니다.');
+      if (g.status !== 'needs-user' || !g.question) fail(409, 'NOT_RUNNING', '답을 기다리는 질문이 없습니다.');
+      if (!text(input.text, 4000)) fail(400, 'INVALID', '답을 입력하세요.');
+      g.status = g.tasks.length ? 'running' : 'planning'; g.question = null;
+      return moved(p, g);
+    },
+    'POST /api/projects/:id/goals/:goal/stop': ({params, body}) => {
+      const {p, g} = target(params);
+      fields(body, []);
+      if (!active.includes(g.status)) fail(409, 'NOT_RUNNING', '실행 중인 목표가 아닙니다.');
+      Object.assign(g, {status: 'stopped', reason: '사용자가 정지했습니다.', question: null, queued: null, limit: null}); // a kept result stays (3.3)
+      for (const t of g.tasks) if (['queued', 'running', 'waiting', 'paused', 'needs-user', 'landing'].includes(t.status)) {
+        Object.assign(t, {status: 'stopped', reason: '사용자가 정지했습니다.', queued: null});
+        if (t.container && t.approval?.status === 'needs-user') t.approval = null;
+      }
+      return moved(p, g);
+    },
+    'POST /api/projects/:id/goals/:goal/resume': ({params, body}) => {
+      const {p, g} = target(params);
+      fields(body, []);
+      if (g.status !== 'stopped') fail(409, 'NOT_RESUMABLE', '이어갈 수 없는 목표입니다.');
+      Object.assign(g, {status: g.hold ? 'needs-user' : g.tasks.length ? 'running' : 'planning', reason: null, limit: null});
+      for (const t of g.tasks) if (t.status === 'stopped') Object.assign(t, {status: 'running', reason: null, startedAt: t.startedAt ?? new Date().toISOString()});
+      return moved(p, g);
+    },
+    'POST /api/projects/:id/goals/:goal/orders': ({params, body}) => {
+      const {p, g} = target(params), input = fields(body, ['role', 'text']);
+      const top = p.org?.tenants.find(t => t.topCoordinator.id === input.role);
+      const known = !!top || p.org?.tenants.some(t => t.teams.some(x => [x.coordinator, ...x.members].some(r => r?.id === input.role)));
+      if (!known || !text(input.text, 4000)) fail(400, 'INVALID', '보낼 대상과 내용을 확인하세요.');
+      const delivered = top ? active.includes(g.status) : g.tasks.some(t => t.status === 'running' && t.agents.some(a => a.role === input.role));
+      moved(p, g);
+      return delivered ? {delivered} : {delivered, reason: '지금 일하고 있지 않아 전달하지 못했습니다.'};
+    },
+    'POST /api/projects/:id/goals/:goal/tasks/:task/decision': ({params, body}) => {
+      const {p, g} = target(params), t = taskOf(g, params.task!), input = fields(body, ['decision', 'hash']);
+      if ((input.decision !== 'approve' && input.decision !== 'reject') || typeof input.hash !== 'string') fail(400, 'INVALID', '결정과 해시를 확인하세요.');
+      if (!t.container || t.status !== 'needs-user') fail(409, 'NO_APPROVAL', '승인을 기다리는 과제가 아닙니다.');
+      if (input.hash !== t.hash) fail(409, 'HASH_MISMATCH', '보여 준 결과와 다릅니다. 다시 확인하세요.');
+      const ok = input.decision === 'approve';
+      Object.assign(t, {status: ok ? 'applied' : 'failed', reason: ok ? null : '사용자가 반려했습니다.', endedAt: new Date().toISOString(),
+        approval: {status: ok ? 'approved' : 'rejected', level: 'human', by: 'user', reason: ok ? '사용자가 승인했습니다.' : '사용자가 반려했습니다.'}});
+      for (const next of g.tasks.filter(x => x.status === 'pending' && x.after.includes(t.id)))
+        Object.assign(next, ok ? {status: 'running', startedAt: new Date().toISOString()} : {status: 'blocked', reason: '선행 과제가 끝나지 않아 멈췄습니다.'});
+      if (ok) finish(g);
+      else Object.assign(g, {status: 'failed', reason: '과제를 반려했습니다.'});
+      return moved(p, g);
+    },
+    'POST /api/projects/:id/goals/:goal/tasks/:task/model': ({params, body}) => {
+      const {p, g} = target(params), t = taskOf(g, params.task!), input = fields(body, ['role', 'model', 'context', 'handoff']);
+      const agent = t.agents.find(a => a.role === input.role) ?? fail(400, 'INVALID', '역할과 모델을 확인하세요.');
+      const handoff = input.handoff === 'claude' || input.handoff === 'codex' ? input.handoff : undefined;
+      if (input.handoff !== undefined && !handoff) fail(400, 'INVALID', '역할과 모델을 확인하세요.');
+      if (!validateModelId(handoff ?? agent.cli, input.model).ok) fail(400, 'INVALID', '역할과 모델을 확인하세요.');
+      if (!['running', 'waiting', 'paused'].includes(t.status)) fail(409, 'NOT_RUNNING', '실행 중인 과제가 아닙니다.');
+      agent.model = input.model as string;
+      if (handoff) agent.cli = handoff;
+      return moved(p, g);
+    },
+    'GET /api/projects/:id/goals/:goal/tasks/:task/changes': ({params}) => {
+      const {p, g} = target(params);
+      return p.changes.get(taskOf(g, params.task!).id) ?? {hash: null, files: [], diff: '', truncated: false};
+    },
+    'GET /api/projects/:id/roi': ({params, query}) => {
+      const tasks = find(params.id!).goals.flatMap(g => g.tasks), all = stats(tasks);
+      const hourly = query.has('hourlyValue') ? Number(query.get('hourlyValue')) : undefined;
+      if (hourly !== undefined && !(Number.isFinite(hourly) && hourly > 0)) fail(400, 'INVALID', '시간당 가치는 양수로 입력하세요.');
+      return {...all, costLabel: 'API 정가로 환산한 값', breakEvenMinutes: all.costPerSuccess !== null && hourly ? all.costPerSuccess / hourly * 60 : null,
+        difficulty: {low: stats([]), medium: stats(tasks), high: stats([])}, partial: false,
+        coordinator: {calls: 0, usd: 0, unknown: 0}, skipped: 0};
+    },
+    'GET /api/workplace': snapshot,
+    'POST /api/workplace/desk-chat/prepare': ({body}) => {
+      const input = fields(body, ['deskId', 'provider', 'cwd', 'displayName', 'key', 'expected']);
+      return replay('prepare', input, '같은 키로 다른 설정을 저장할 수 없어요.', () => {
+        const desk = deskOf(input.deskId), expected = (input.expected ?? {}) as Record<string, unknown>;
+        snapshot(); // assigns the run ids the client has seen
+        const current = {provider: desk.provider ?? null, cwd: desk.projectCwd ?? null, projectId: desk.projectId ?? null,
+          terminalId: desk.terminalId ?? null, runId: runIds.get(desk.id) ?? null};
+        if (Object.entries(current).some(([name, value]) => expected[name] !== value))
+          fail(409, 'TARGET_CHANGED', '대화 대상이 바뀌었어요. 대화 목록을 다시 확인해 주세요.');
+        const provider = providers.find(p => p.id === input.provider && p.available) ?? refuse('설치된 CLI를 선택해 주세요.');
+        const root = normalizeProjectRoot(input.cwd) ?? refuse('실재하는 작업 폴더를 선택해 주세요.');
+        if ([...state.values()].some(p => normalizeProjectRoot(p.info.rootCwd) === root)) refuse('개인 책상과 폴더를 선택해 주세요.');
+        if (chats.get(desk.id)?.running) refuse('이 책상은 사용 중이에요.');
+        Object.assign(desk, {provider: provider.id, projectCwd: input.cwd as string});
+        if (typeof input.displayName === 'string') desk.displayName = input.displayName.trim().slice(0, 80);
+        delete desk.terminalId; delete desk.conversationId;
+        chats.delete(desk.id);
+        const runId = randomUUID();
+        runIds.set(desk.id, runId);
+        changed();
+        return {snapshot: snapshot(), deskId: desk.id, runId};
+      });
+    },
+    'POST /api/workplace/desk-chat/start': ({body}) => {
+      const input = fields(body, ['deskId', 'runId', 'key', 'conversationId', 'target', 'newConversation']);
+      return replay('start', input, '이미 사용한 실행 키예요.', () => {
+        const desk = deskOf(input.deskId);
+        if (runIds.get(desk.id) !== input.runId || !desk.provider || !desk.projectCwd) refuse('책상의 현재 실행 ID를 확인해 주세요.');
+        if (chats.get(desk.id)?.running || terminals.filter(t => t.state === 'running').length >= 8)
+          refuse('이 책상은 이미 실행 중이거나 동시에 실행할 수 있는 8개를 넘었어요.');
+        const row = input.conversationId === undefined ? undefined : saved.find(c => c.id === input.conversationId && c.deskId === desk.id && c.provider === desk.provider)
+          ?? refuse('저장된 대화를 확인할 수 없어요.');
+        const terminal: ManagedTerminal = {kind: 'chat', id: randomUUID(), provider: desk.provider!, cwd: desk.projectCwd!, deskId: desk.id,
+          state: 'running', createdAt: new Date().toISOString(), exitCode: null};
+        terminals.push(terminal);
+        desk.terminalId = terminal.id;
+        if (row) desk.conversationId = row.id; else delete desk.conversationId;
+        chats.set(desk.id, {items: [], busy: false, running: true, reason: '', conversation: row?.id});
+        changed();
+        return terminal;
+      });
+    },
+    'POST /api/workplace/desk-chat/send': ({body}) => {
+      const input = fields(body, ['deskId', 'runId', 'text', 'key', 'target']), {desk, chat} = running(input), once = key(input.key);
+      if (keys.has(once)) return {ok: true};
+      if (chat.busy) refuse('응답 중이에요');
+      if (!text(input.text, 100000)) refuse('보낼 내용을 입력해 주세요.');
+      keys.add(once);
+      let row = saved.find(c => c.id === chat.conversation);
+      if (!row) {
+        row = {id: randomUUID(), deskId: desk.id, provider: desk.provider!, cwd: desk.projectCwd!, customName: null,
+          lastUsedAt: '', session: randomUUID(), entries: []};
+        saved.push(row);
+        chat.conversation = desk.conversationId = row.id;
+      }
+      const said = input.text as string, answer = '가짜 서버의 답입니다.';
+      row.lastUsedAt = new Date().toISOString();
+      row.entries.push({kind: 'user', text: said});
+      chat.items.push({role: 'user', text: said});
+      chat.busy = true;
+      revision++;
+      changed();
+      chat.timer = setTimeout(() => {
+        row.entries.push({kind: 'assistant', text: answer});
+        chat.items.push({role: 'assistant', text: answer}, {role: 'result', contextTokens: 100, contextWindow: 200000, isError: false});
+        chat.busy = false;
+        changed();
+      }, replyMs);
+      return {ok: true};
+    },
+    'POST /api/workplace/desk-chat/stop': ({body}) => {
+      const {desk} = running(fields(body, ['deskId', 'runId', 'target']));
+      halt(desk.id);
+      changed();
+      return {ok: true};
+    },
+    'GET /api/workplace/conversations': () => ({revision, readOnly: false,
+      items: [...saved].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).map(item)}),
+    'GET /api/workplace/conversations/:conversation/topic': ({params}) =>
+      ({topic: conversation(params.conversation!).entries.find(e => e.kind === 'user')?.text.slice(0, 24) ?? null}),
+    'GET /api/workplace/conversations/:conversation/history': ({params}) => {
+      const row = conversation(params.conversation!);
+      return {status: 'ok', done: true, cursor: null, bounded: false, sections: [{sessionKey: stateKey(row), provider: row.provider,
+        autoStarted: false, state: 'ok', complete: true, entries: row.entries.map((e, i) => ({...e, entryKey: `${row.id}:${i}`}))}]};
+    },
+    'POST /api/workplace/conversations/:conversation/name': ({params, body}) => {
+      const row = conversation(params.conversation!), input = fields(body, ['customName', 'expectedCustomName']);
+      const name = input.customName === null ? null : text(input.customName, 80) ? input.customName.trim() : fail(400, 'INVALID', '잘못된 대화 요청이에요.');
+      if (input.expectedCustomName !== row.customName) fail(409, 'NAME_CHANGED', '대화 이름이 변경됐어요. 목록을 다시 확인해 주세요.');
+      row.customName = name;
+      revision++;
+      return {revision, conversation: item(row)};
+    },
+    'POST /api/workplace/conversations/:conversation/delete': ({params, body}) => {
+      const row = conversation(params.conversation!), input = fields(body, ['expectedState']);
+      if (input.expectedState !== stateKey(row)) fail(409, 'CONVERSATION_CHANGED', '대화 상태가 바뀌었어요. 대화 목록을 다시 확인해 주세요.');
+      if ([...chats.values()].some(c => c.running && c.conversation === row.id))
+        fail(409, 'CONVERSATION_BUSY', '이 대화를 사용하고 있어요. 실행 중이면 중지한 뒤 다시 시도해 주세요.');
+      saved.splice(saved.indexOf(row), 1);
+      for (const desk of desks) if (desk.conversationId === row.id) delete desk.conversationId;
+      revision++;
+      changed();
+      return {revision};
+    },
+    'GET /api/workplace/model-settings': modelSettings,
+    // Only the per-AI choice, which is what the chat input needs.
+    'POST /api/workplace/model-settings': ({body}) => {
+      const {kind, agent, ...selection} = (body ?? {}) as Record<string, unknown>;
+      const next = {...policy, agents: {...policy.agents, [String(agent)]: selection}};
+      if (kind !== 'agent' || !validatePolicy(next).ok) refuse('모델 설정 요청을 처리할 수 없어요.');
+      policy = next as ModelPolicy;
+      return modelSettings();
+    },
+  };
+
+  async function read(req: IncomingMessage, limit: number) {
+    if (!req.headers['content-type']?.startsWith('application/json')) fail(415, 'CONTENT_TYPE', 'JSON만 허용');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {size += chunk.length; if (size > limit) fail(413, 'TOO_LARGE', '요청 크기 초과'); chunks.push(chunk);}
+    try {return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;} catch {return fail(400, 'INVALID', '잘못된 JSON');}
+  }
+  const hosts = (req: IncomingMessage) => [`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`].includes(req.headers.host ?? '');
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const json = (status: number, value: unknown) => {res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value));};
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'");
+    try {
+      if (!hosts(req)) return json(403, {error: '허용되지 않은 Host', code: 'FORBIDDEN'});
+      const origin = `http://${req.headers.host}`, method = req.method ?? '';
+      if (req.headers.origin && req.headers.origin !== origin) return json(403, {error: '허용되지 않은 Origin', code: 'FORBIDDEN'});
+      const url = new URL(req.url || '/', origin), path = (req.url || '/').split('?')[0]!;
+      const found = matchRoute(method, path);
+      if (found && 'route' in found) {
+        const {route, params} = found, workplace = route.includes(' /api/workplace') && !route.includes('/conversations');
+        if (route === 'GET /api/events') {
+          res.writeHead(200, {'Content-Type': 'text/event-stream', Connection: 'keep-alive'});
+          res.write(': connected\n\n');
+          streams.add(res);
+          res.once('close', () => streams.delete(res));
+          return;
+        }
+        if (route !== 'GET /api/bootstrap') {
+          if (!tokenEquals(req.headers['x-agent-world-token'], token) || (method !== 'GET' && req.headers.origin !== origin)) {
+            if (workplace) throw new Reply(403, '전달 연결을 다시 확인해 주세요.');
+            fail(403, 'FORBIDDEN', '요청을 확인할 수 없어요.');
+          }
+        }
+        const body = method === 'GET' ? null : await read(req, route.endsWith('/send') ? 262144 : route.includes('/workplace') ? 16384 : 128 * 1024);
+        const value = handlers[route]({params, body, query: url.searchParams});
+        // Goal changes are accepted and go on in the background, as the real goal routes answer.
+        return json(method === 'POST' && route.includes('/goals') && !route.endsWith('/orders') ? 202 : 200, value);
+      }
+      if (found) {res.setHeader('Allow', found.allowed.join(', ')); return json(405, {error: '허용되지 않은 메서드', code: 'METHOD'});}
+      if (path.startsWith('/api/')) return json(404, {error: 'API를 찾을 수 없습니다.', code: 'NOT_FOUND'});
+      if (method !== 'GET' && method !== 'HEAD') return json(405, {error: '허용되지 않은 메서드', code: 'METHOD'});
+      const root = resolve(staticRoot ?? 'dist');
+      let file: string;
+      try {file = resolve(root, '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));}
+      catch {return json(400, {error: '잘못된 요청 주소'});}
+      if (!staticRoot || !file.startsWith(root + sep)) return json(404, {error: '찾을 수 없습니다.'});
+      try {
+        const bytes = await readFile(file);
+        res.setHeader('Content-Type', mime[extname(file)] || 'application/octet-stream');
+        res.end(method === 'HEAD' ? undefined : bytes);
+      } catch {return json(404, {error: '먼저 화면을 빌드하세요.'});}
+    } catch (error) {
+      if (res.headersSent) return res.end();
+      if (error instanceof Reply) return json(error.status, {error: error.message, ...(error.code ? {code: error.code} : {})});
+      json(500, {error: '요청 처리 실패', code: 'INTERNAL'});
+    }
+  }
+
+  const server = createServer((req, res) => void handle(req, res));
+  server.on('upgrade', (req, socket, head) => {
+    const protocols = (req.headers['sec-websocket-protocol'] || '').split(',').map(v => v.trim());
+    if (!hosts(req) || req.headers.origin !== `http://${req.headers.host}` || req.url?.split('?')[0] !== '/api/workplace/events'
+        || protocols.length !== 2 || protocols[0] !== 'agent-world' || !tokenEquals(protocols[1], token)) {socket.destroy(); return;}
+    sockets.handleUpgrade(req, socket, head, client => {client.on('error', () => {}); send(client);});
+  });
+  await new Promise<void>((accept, reject) => {server.once('error', reject); server.listen(port, '127.0.0.1', () => accept());});
+  const listening = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${listening}`, port: listening, token,
+    async close() {
+      for (const chat of chats.values()) clearTimeout(chat.timer);
+      for (const client of sockets.clients) client.terminate();
+      sockets.close();
+      for (const res of streams) res.end();
+      const closed = new Promise<void>(done => server.close(() => done()));
+      server.closeAllConnections();
+      await closed;
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const option = (name: string) => {const i = process.argv.indexOf('--' + name); return i < 0 ? undefined : process.argv[i + 1];};
+  const scenario = (option('scenario') ?? 'working') as Scenario;
+  const fake = await startFakeApi({scenario, port: Number(option('port') ?? 5178), staticRoot: option('static')});
+  // The token is not printed; the page reads it from /api/bootstrap.
+  console.log(`가짜 서버 ${fake.url} (시나리오: ${scenario})`);
+}

@@ -1,0 +1,196 @@
+// The one contract between the app screens and the server (docs/specs/app-ui.md, sections 2-4).
+// Browser-safe: only type imports, because org.mjs and model-settings.mjs reach node modules.
+import type {Agent, PolicyChange} from './model-settings.mjs';
+import type {EffectiveLimit, Org, OrgIssue, Role, Team, TeamLimit, Tenant} from './org.mjs';
+import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, RuntimeSnapshot} from './workplace.js';
+import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic} from './conversations.js';
+
+// ---- Organisation. F3 replaces these three types with container/optional coordinator in shared/org.*.
+export type AppTeam = Omit<Team, 'coordinator'> & {container?: boolean; coordinator?: Role<'team-coordinator'>};
+export type AppTenant = Omit<Tenant, 'teams'> & {teams: AppTeam[]};
+export type AppOrg = Omit<Org, 'tenants'> & {tenants: AppTenant[]};
+/** Settings saved before the switch existed are container teams. */
+export const usesContainer = (team: Pick<AppTeam, 'container'>) => team.container !== false;
+export type OrgView = {org: AppOrg | null; revision: string | null;
+  limits: Record<string, Record<TeamLimit | 'teamsRunning', EffectiveLimit>>; warnings: OrgIssue[]};
+
+// ---- Projects
+export type GitState = {state: 'missing'} | {state: 'none'} | {state: 'empty'}
+  | {state: 'ready'; branch: string | null; dirty: boolean};
+export type TeamSummary = {teams: number; agents: number; containerTeams: number};
+/** agents counts team coordinators and members, not the top coordinator. */
+export function teamSummary(org: AppOrg | null): TeamSummary {
+  const teams = org?.tenants.flatMap(t => t.teams) ?? [];
+  return {teams: teams.length, agents: teams.reduce((sum, t) => sum + t.members.length + (t.coordinator ? 1 : 0), 0),
+    containerTeams: teams.filter(usesContainer).length};
+}
+/** rootCwd is the folder. Commands are argument lists, as a goal's check is today. */
+export interface ProjectInfo extends Project {
+  pinned: boolean; git: GitState; instructions: string;
+  setup: string[] | null; check: string[] | null; suggestedCheck: string[] | null;
+  team: TeamSummary;
+}
+export type ProjectPatch = Partial<Pick<ProjectInfo, 'name' | 'rootCwd' | 'pinned' | 'instructions' | 'setup' | 'check'>>;
+/** init: "변경 기록 시작하기". land: "저장한 뒤 합치기" for a goal held by unsaved files;
+ * it answers UNSAVED_FILES while those files are still not saved, and the result stays held. */
+export type GitAction = {action: 'init'} | {action: 'land'; goal: string};
+
+// ---- Goals and tasks. Field names and states follow backend/goal-api.ts.
+/** done is the only success. unchecked is "끝남, 검사 안 함" and must never be shown or counted as success. */
+export const GOAL_STATUSES = ['planning', 'queued', 'running', 'waiting', 'needs-user', 'landing',
+  'stopped', 'failed', 'unchecked', 'done'] as const;
+export type GoalStatus = (typeof GOAL_STATUSES)[number];
+/** applied is the only success. checked has passed its check and is not merged yet. */
+export const TASK_STATUSES = ['pending', 'queued', 'running', 'waiting', 'paused', 'needs-user', 'checked', 'landing',
+  'stopped', 'failed', 'blocked', 'unchecked', 'applied'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const goalSucceeded = (status: GoalStatus) => status === 'done';
+export const taskSucceeded = (status: TaskStatus) => status === 'applied';
+
+export const QUEUE_CODES = ['same-files', 'shared-file', 'order', 'memory', 'team-limit', 'account-limit'] as const;
+export type QueueInfo = {code: (typeof QUEUE_CODES)[number]; message: string; goal: string | null; task: string | null; files: string[]};
+/** A finished result kept aside because the user is editing the same files (3.3). */
+export type LandingHold = {code: 'unsaved-files'; files: string[]};
+
+export type ApprovalView = {status: string; level: string | null; by: string; reason: string};
+export type AuditView = {severity: string; reason: string; decision: string | null; agent: string | null; at: string | null;
+  nudged: boolean; delivered: boolean | null; running: boolean | null; decidedBy: string | null; fallback: string | null; paused?: true};
+export type TaskView = {
+  id: string; team: string; title: string; risk: 'low' | 'mid' | 'high'; status: TaskStatus; after: string[];
+  reason: string | null; startedAt: string | null; endedAt: string | null;
+  agents: {role: string; cli: Agent; model: string}[];
+  hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
+} & ({container: true; approval: ApprovalView | null} | {container: false; approval: null});
+export type GoalView = {
+  id: string; status: GoalStatus; text: string; question: string | null; summary: string | null; reason: string | null;
+  cost: {usd: number; tokens: number; partial: boolean}; tasks: TaskView[];
+  queued: QueueInfo | null; hold: LandingHold | null;
+  /** Set while an account or usage limit holds the goal (waiting or stopped). resetsAt is epoch ms. */
+  limit: {resetsAt: number | null} | null;
+};
+export type GoalAccepted = {id: string; status: GoalStatus};
+export type GoalStart = {tenant: string; text: string; check?: string[];
+  limits?: Partial<Record<'tokens' | 'usd' | 'taskMs' | 'callMs', number | null>>};
+export type TaskChanges = {hash: string | null; files: string[]; diff: string; truncated: boolean};
+export type Order = {role: string; text: string};
+export type OrderResult = {delivered: true} | {delivered: false; reason: string};
+
+// ---- Usage, as GET /api/roi answers today.
+export type Distribution = '기록 부족' | {median: number; min: number; max: number};
+export type RoiStats = {samples: number; success: {samples: number; rate: number | null};
+  firstPass: {samples: number; rate: number | null};
+  costCoverage: {complete: number; partial: number; unknown: number; minimumUsd: number};
+  costPerSuccess: number | null; seconds: Distribution; usd: Distribution};
+export type Roi = RoiStats & {costLabel: string; breakEvenMinutes: number | null;
+  difficulty: Record<'low' | 'medium' | 'high', RoiStats>; partial: boolean;
+  coordinator: {calls: number; usd: number; unknown: number}; skipped: number};
+
+// ---- Errors. Upper case like the conversation API, whose codes are included.
+export const ERROR_CODES = [
+  'FORBIDDEN', 'INVALID', 'NOT_FOUND', 'METHOD', 'CONTENT_TYPE', 'TOO_LARGE', 'BUSY', 'INTERNAL',
+  'TARGET_CHANGED', 'SESSION_RUNNING', 'NAME_CHANGED', 'CONVERSATION_CHANGED', 'CONVERSATION_BUSY',
+  'CURRENT_SESSION', 'NOT_LINKABLE', 'HEADER_EXISTS', 'READ_ONLY', 'NOT_OPEN', 'EXTERNAL_CHANGE', 'FILE_LIMIT', 'WRITE_FAILED',
+  'DUPLICATE', 'LIMIT', 'ORG_INVALID', 'ORG_CONFLICT', 'ORG_MISSING', 'NOT_GIT', 'GIT_READY', 'NOT_HELD', 'UNSAVED_FILES',
+  'NOT_RUNNING', 'NOT_RESUMABLE', 'DECISION_PENDING', 'NO_APPROVAL', 'HASH_MISMATCH',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+/** New routes always send code. */
+export type ApiError = {error: string; code: ErrorCode};
+/** Existing workplace routes mostly send the sentence only. Show it when there is no known code. */
+export type WorkplaceError = {error: string; code?: ErrorCode};
+
+// ---- Events. GET /api/events is server-sent and has no token (EventSource sends no headers),
+// so an app event carries ids and statuses only. Read the data again after one.
+export const APP_EVENT = 'app';
+export type AppEvent = {type: 'project'; project: string} | {type: 'org'; project: string}
+  | {type: 'goal'; project: string; goal: string; status: GoalStatus};
+/** WebSocket /api/workplace/events, protocols ['agent-world', token]. Chat replies arrive this way. */
+export type WorkplaceMessage = {type: 'snapshot'; snapshot: RuntimeSnapshot};
+
+// ---- The type map. A GET request's fields go into the query string; null means nothing is sent.
+type Route<Request, Response> = {request: Request; response: Response};
+type Empty = Record<string, never>;
+export interface ApiMap {
+  'GET /api/bootstrap': Route<null, {token: string; workplace: boolean}>;
+  'GET /api/events': Route<null, AppEvent>;
+  'GET /api/projects': Route<null, {projects: ProjectInfo[]}>;
+  'POST /api/projects': Route<{name: string; rootCwd: string}, ProjectInfo>;
+  'PATCH /api/projects/:id': Route<ProjectPatch, ProjectInfo>;
+  'POST /api/projects/:id/git': Route<GitAction, ProjectInfo>;
+  'GET /api/projects/:id/org': Route<null, OrgView>;
+  'PUT /api/projects/:id/org': Route<{org: AppOrg; revision: string | null}, {org: AppOrg; revision: string}>;
+  'GET /api/projects/:id/goals': Route<null, {goals: GoalView[]}>;
+  'POST /api/projects/:id/goals': Route<GoalStart, GoalAccepted>;
+  'GET /api/projects/:id/goals/:goal': Route<null, GoalView>;
+  'POST /api/projects/:id/goals/:goal/answer': Route<{text: string}, GoalAccepted>;
+  'POST /api/projects/:id/goals/:goal/stop': Route<Empty, GoalAccepted>;
+  'POST /api/projects/:id/goals/:goal/resume': Route<Empty, GoalAccepted>;
+  'POST /api/projects/:id/goals/:goal/orders': Route<Order, OrderResult>;
+  'POST /api/projects/:id/goals/:goal/tasks/:task/decision': Route<{decision: 'approve' | 'reject'; hash: string}, GoalAccepted>;
+  // Section 2 asks for a model change; the body is that of today's /api/teams/:id/model.
+  'POST /api/projects/:id/goals/:goal/tasks/:task/model': Route<{role: string; model: string; context?: number; handoff?: 'claude' | 'codex'}, GoalAccepted>;
+  'GET /api/projects/:id/goals/:goal/tasks/:task/changes': Route<null, TaskChanges>;
+  'GET /api/projects/:id/roi': Route<{hourlyValue?: number}, Roi>;
+  // Chat without a project: the existing personal desk chat.
+  'GET /api/workplace': Route<null, RuntimeSnapshot>;
+  'POST /api/workplace/desk-chat/prepare': Route<DeskChatPrepareInput, DeskChatPrepareResponse>;
+  'POST /api/workplace/desk-chat/start': Route<{deskId: number; runId: string; key: string; conversationId?: string}, ManagedTerminal>;
+  'POST /api/workplace/desk-chat/send': Route<{deskId: number; runId: string; text: string; key: string}, {ok: true}>;
+  'POST /api/workplace/desk-chat/stop': Route<{deskId: number; runId: string}, {ok: true}>;
+  'GET /api/workplace/conversations': Route<null, ConversationList>;
+  'GET /api/workplace/conversations/:conversation/topic': Route<null, ConversationTopic>;
+  'GET /api/workplace/conversations/:conversation/history': Route<{cursor?: string}, ConversationHistory>;
+  'POST /api/workplace/conversations/:conversation/name': Route<{customName: string | null; expectedCustomName: string | null}, ConversationRename>;
+  'POST /api/workplace/conversations/:conversation/delete': Route<{expectedState: string}, ConversationDelete>;
+  'GET /api/workplace/model-settings': Route<null, ModelSettingsView>;
+  'POST /api/workplace/model-settings': Route<PolicyChange, ModelSettingsView>;
+}
+export type ApiRoute = keyof ApiMap;
+export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
+export type ApiResponse<K extends ApiRoute> = ApiMap[K]['response'];
+
+const routes: Record<ApiRoute, true> = {
+  'GET /api/bootstrap': true, 'GET /api/events': true,
+  'GET /api/projects': true, 'POST /api/projects': true, 'PATCH /api/projects/:id': true, 'POST /api/projects/:id/git': true,
+  'GET /api/projects/:id/org': true, 'PUT /api/projects/:id/org': true,
+  'GET /api/projects/:id/goals': true, 'POST /api/projects/:id/goals': true, 'GET /api/projects/:id/goals/:goal': true,
+  'POST /api/projects/:id/goals/:goal/answer': true, 'POST /api/projects/:id/goals/:goal/stop': true,
+  'POST /api/projects/:id/goals/:goal/resume': true, 'POST /api/projects/:id/goals/:goal/orders': true,
+  'POST /api/projects/:id/goals/:goal/tasks/:task/decision': true, 'POST /api/projects/:id/goals/:goal/tasks/:task/model': true,
+  'GET /api/projects/:id/goals/:goal/tasks/:task/changes': true, 'GET /api/projects/:id/roi': true,
+  'GET /api/workplace': true, 'POST /api/workplace/desk-chat/prepare': true, 'POST /api/workplace/desk-chat/start': true,
+  'POST /api/workplace/desk-chat/send': true, 'POST /api/workplace/desk-chat/stop': true,
+  'GET /api/workplace/conversations': true, 'GET /api/workplace/conversations/:conversation/topic': true,
+  'GET /api/workplace/conversations/:conversation/history': true, 'POST /api/workplace/conversations/:conversation/name': true,
+  'POST /api/workplace/conversations/:conversation/delete': true,
+  'GET /api/workplace/model-settings': true, 'POST /api/workplace/model-settings': true,
+};
+export const API_ROUTES = Object.keys(routes) as ApiRoute[];
+
+type ParamName<S extends string> = S extends `${string}:${infer R}`
+  ? R extends `${infer P}/${infer Rest}` ? P | ParamName<`/${Rest}`> : R : never;
+/** Builds the request line of a route. Ids hold colons, so every value is encoded. */
+export function apiPath<K extends ApiRoute>(route: K,
+  ...[params]: [ParamName<K>] extends [never] ? [] : [Record<ParamName<K>, string>]) {
+  const [method, template] = route.split(' ') as [string, string];
+  const values = (params ?? {}) as Record<string, string>;
+  return {method, path: template.replace(/:([a-z]+)/g, (_, name: string) => encodeURIComponent(values[name]!))};
+}
+/** The route of a request. allowed lists the methods of a known path when the method is wrong. */
+export function matchRoute(method: string, path: string): {route: ApiRoute; params: Record<string, string>} | {allowed: string[]} | null {
+  const parts = path.split('/'), allowed: string[] = [];
+  for (const route of API_ROUTES) {
+    const [verb, template] = route.split(' ') as [string, string];
+    const wanted = template.split('/');
+    if (wanted.length !== parts.length) continue;
+    const params: Record<string, string> = {};
+    if (!wanted.every((part, i) => {
+      if (!part.startsWith(':')) return part === parts[i];
+      try {params[part.slice(1)] = decodeURIComponent(parts[i]!);} catch {return false;}
+      return parts[i] !== '';
+    })) continue;
+    if (verb === method) return {route, params};
+    allowed.push(verb);
+  }
+  return allowed.length ? {allowed} : null;
+}
