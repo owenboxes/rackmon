@@ -10,6 +10,10 @@ import {prepareDaemon,DaemonPreparation} from './sandboxes.js';
 import {overlay,statusPage,themeReceiver} from './theme.js';
 import {MINIMUM,placement,readState,writeState,type WindowState} from './window-state.js';
 import {APP_ID,PRODUCT} from './product.js';
+import {PrivateUpdater} from './updater.js';
+import {Updates,updateReceiver} from './updates.js';
+import {cleanStop} from './update-stop.js';
+import {allowQuit} from './update-question.js';
 const local=process.env.LOCALAPPDATA;
 if(!local)throw Error('사용자 데이터 폴더를 찾을 수 없어요.');
 app.setPath('userData',join(local,'agent-world-desktop'));
@@ -24,6 +28,17 @@ let preparation:DaemonPreparation|undefined,retryTimer:ReturnType<typeof setInte
 const failure='앱을 시작하거나 계속 실행할 수 없어요. 알림 영역에서 종료한 뒤 다시 열어 주세요.\nThe local service could not start or stopped. Quit from the tray and reopen the app.';
 // Maximising shows the window, so a hidden start waits for the first time it is shown.
 let pendingMaximize=false;
+let updater:PrivateUpdater|undefined,updates:Updates|undefined,updating=false;
+async function stopForUpdate(){
+ if(!ready||failed||!child||child.exitCode!==null)throw Error('service unavailable');
+ updating=true;
+ try{
+  const service=child;
+  await cleanStop(service);
+  await updater!.verifyDownloaded();saveNow();stopping=true;background.fail();clearInterval(retryTimer);
+  updater!.quitAndInstall(true,true);
+ }catch(error){updating=false;await showFailure();throw error;}
+}
 const show=()=>{wantShow=true;if(win){if(pendingMaximize){pendingMaximize=false;win.maximize();}if(win.isMinimized())win.restore();win.show();win.focus();}};
 const stateFile=join(local,'agent-world-desktop','window.json');
 let state:WindowState={maximized:false,theme:'system'},saveTimer:ReturnType<typeof setTimeout>|undefined;
@@ -38,12 +53,12 @@ async function showFailure(){
  if(win&&!win.isDestroyed())await win.loadURL(statusPage('실행 오류',failure));
 }
 function stop(){if(stopping)return;saveNow();stopping=true;clearInterval(retryTimer);background.fail();child?.stdin.end('quit\n');const timer=setTimeout(()=>{child?.kill();app.exit(1);},15000);timer.unref();if(!child||child.exitCode!==null)app.exit();}
-async function quit(){
- if(stopping||asking)return;asking=true;
+async function quit(update=false):Promise<boolean>{
+ if(stopping||asking)return false;asking=true;
  try{
   if(ready)await new Promise<void>(done=>{const timer=setTimeout(()=>{background.unknown();menu();statusReceived=undefined;done();},1500);statusReceived=()=>{clearTimeout(timer);statusReceived=undefined;done();};child?.stdin.write('status\n');});
-  if(!failed&&background.needsConfirmation){const result=await dialog.showMessageBox({type:'question',message:background.known?`실행 중인 작업 ${background.count}개를 모두 멈추고 종료할까요?`:'작업 수를 확인할 수 없어요. 실행 중인 작업을 모두 멈추고 종료할까요?',buttons:['계속하기','종료하기'],defaultId:0,cancelId:0,noLink:true});if(result.response!==1)return;}
-  stop();
+  if(!failed&&background.needsConfirmation&&!await allowQuit(question=>dialog.showMessageBox(question),update,background.known?background.count:undefined))return false;
+  if(update)await stopForUpdate();else stop();return true;
  }finally{asking=false;}
 }
 function menu(){tray?.setContextMenu(Menu.buildFromTemplate([
@@ -66,6 +81,23 @@ else{
   const icon=join(app.getAppPath(),'assets','icon.ico');
   tray=new Tray(nativeImage.createFromPath(icon));tray.setToolTip(PRODUCT);tray.on('click',show);tray.on('balloon-click',show);menu();
   const s=session.defaultSession;
+  if(app.isPackaged){
+   updater=new PrivateUpdater();
+   updater.on('error',()=>{if(updating){stopping=false;updating=false;void showFailure();}});
+   const pref=join(app.getPath('userData'),'updates.json');
+   const automatic=await readFile(pref,'utf8').then(text=>JSON.parse(text).automatic!==false,()=>true).catch(()=>true);
+   updates=new Updates(app.getVersion(),{check:()=>updater!.release(),download:()=>updater!.verifiedDownload(),verify:()=>updater!.verifyDownloaded(),install:()=>quit(true)},async automatic=>{
+    await mkdir(app.getPath('userData'),{recursive:true});await writeFile(pref,JSON.stringify({automatic}));
+   },automatic);
+   updater.on('download-progress',info=>updates?.progress(info.percent));
+   const first=setTimeout(()=>void updates?.automatic(),10000);first.unref();
+   const daily=setInterval(()=>void updates?.automatic(),86400000);daily.unref();
+  }
+  for(const action of ['state','check','download','install'] as const)ipcMain.handle('agent-world:update-'+action,updateReceiver(
+   ()=>win&&!win.isDestroyed()?win.webContents:undefined,()=>origin,async automatic=>{
+    if(!updates)return {current:app.getVersion(),automatic:false,phase:'idle',code:'installed-only'};
+    return action==='state'?updates.state(automatic):updates[action]();
+   },action==='state'));
   s.setPermissionRequestHandler((_web,_permission,callback)=>callback(false));s.setPermissionCheckHandler(()=>false);
   s.on('will-download',event=>event.preventDefault());
   s.webRequest.onBeforeRequest((details,callback)=>{const u=details.url;const allowed=u.startsWith('data:')&&!origin||origin&&(navigation(u,origin)==='local'||u.startsWith('ws://'+new URL(origin).host+'/'));callback({cancel:!allowed});});
@@ -109,7 +141,7 @@ else{
    const lines=createInterface({input:child.stdout});
    lines.on('line',line=>{const url=readyMessage(line);if(url){clearTimeout(readyTimer);origin=url;ready=true;menu();void win?.loadURL(url).catch(()=>showFailure());return;}try{const row=JSON.parse(line);if(row.type==='status'){if(Number.isSafeInteger(row.count)&&row.count>=0)background.update(row.count);else background.unknown();menu();statusReceived?.();}if(row.type==='sandbox-problem'&&typeof row.active==='boolean'){cleanupProblem=row.active;menu();}if(row.type==='failed'){clearTimeout(readyTimer);void showFailure();}}catch{}});
    child.once('error',()=>{clearTimeout(readyTimer);void showFailure();});
-   child.once('exit',code=>{clearTimeout(readyTimer);if(stopping)app.exit(code??1);else void showFailure();});
+   child.once('exit',code=>{clearTimeout(readyTimer);if(updating)return;if(stopping)app.exit(code??1);else void showFailure();});
   }catch{clearTimeout(readyTimer);await showFailure();}
  }).catch(()=>{dialog.showErrorBox('실행 오류',failure);app.exit(1);});
 }

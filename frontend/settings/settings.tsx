@@ -11,6 +11,7 @@ import {Button, Confirm, EditRow, Failed, Select, Status, Time} from '../ui/inde
 import {common} from '../i18n/common.js';
 import {SignIn} from './sign-in.js';
 import {words} from './words.js';
+import {UpdateSettings} from './updates.js';
 
 export function Settings() {
   const {api, lang, setLang, theme, setTheme, snapshot, auth} = useApp(), t = useWords(words), shared = useWords(common);
@@ -71,6 +72,7 @@ export function Settings() {
         </EditRow>)}
       </div>}
     </div>
+    <UpdateSettings />
     {leaving && <Confirm title={t.signOutTitle(AI_NAMES[leaving])} body={t.signOutBody} action={t.signOut}
       run={() => signOut(leaving)} onClose={() => setLeaving(null)} />}
   </section>;

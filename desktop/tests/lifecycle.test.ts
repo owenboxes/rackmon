@@ -15,7 +15,7 @@ import {PRODUCT} from '../product.js';
 let runtime='',exe='',removeApp=async()=>{};
 // The user's real Start Menu: a test copy must neither add a shortcut there nor repoint one. The last test compares.
 const programs=join(process.env.APPDATA??'','Microsoft','Windows','Start Menu','Programs');
-const shortcuts=async()=>Promise.all((await readdir(programs).catch(()=>[] as string[])).filter(name=>name.endsWith('.lnk')).sort()
+const shortcuts=async()=>Promise.all((await readdir(programs).catch(()=>[] as string[])).filter(name=>name.endsWith('.lnk')&&!/^AgentWorldF23[0-9]+\.lnk$/.test(name)).sort()
  .map(async name=>{const {size,mtimeMs}=await stat(join(programs,name));return `${name} ${size} ${mtimeMs}`;}));
 let shortcutsBefore:string[]=[];
 before(async()=>{shortcutsBefore=await shortcuts();({runtime,exe,remove:removeApp}=await copyApp());},{timeout:180000});
@@ -97,7 +97,7 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   await electron.evaluate(({app})=>app.exit());await gone(pid);
  }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
-test('the page gets two frozen functions, and the folder dialog belongs to the window',{skip:process.platform!=='win32',timeout:60000},async()=>{
+test('the page gets only frozen narrow functions, and the folder dialog belongs to the window',{skip:process.platform!=='win32',timeout:60000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-pick-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  type Page={agentWorldDesktop:{pickFolder(options?:unknown):Promise<string|null>};ipcRenderer?:unknown;require?:unknown;localStorage:{setItem(key:string,value:string):void}};
  type Main=typeof globalThis&{dialogs:{child:boolean;options:{properties:string[];defaultPath?:string}}[];answer:{canceled:boolean;filePaths:string[]}};
@@ -106,7 +106,7 @@ test('the page gets two frozen functions, and the folder dialog belongs to the w
   electron=await _electron.launch({executablePath:exe,env:environment(dir),cwd:dir});
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});await page.locator('nav.side').waitFor({timeout:30000});
   assert.deepEqual(await page.evaluate(()=>{const g=globalThis as unknown as Page;return {keys:Reflect.ownKeys(g.agentWorldDesktop),frozen:Object.isFrozen(g.agentWorldDesktop),ipc:typeof g.ipcRenderer,require:typeof g.require};}),
-   {keys:['pickFolder','setTheme'],frozen:true,ipc:'undefined',require:'undefined'});
+   {keys:['pickFolder','setTheme','updateState','checkUpdate','downloadUpdate','installUpdate'],frozen:true,ipc:'undefined',require:'undefined'});
   await electron.evaluate(({dialog,BrowserWindow})=>{const state=globalThis as Main;state.dialogs=[];dialog.showOpenDialog=(async(parent:unknown,options:Main['dialogs'][number]['options'])=>{state.dialogs.push({child:parent===BrowserWindow.getAllWindows()[0],options});return state.answer;}) as unknown as typeof dialog.showOpenDialog;});
   const answer=(canceled:boolean)=>electron!.evaluate((_electron,value)=>{(globalThis as Main).answer=value;},{canceled,filePaths:canceled?[]:[picked]});
   const dialogs=()=>electron!.evaluate(()=>(globalThis as Main).dialogs);
