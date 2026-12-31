@@ -9,6 +9,7 @@ import {readOrg} from './org-store.js';
 import {summarizeRuns, validateRun, type RunRecord} from './run-records.js';
 import {effectiveLimits, validateOrg} from '../shared/org.mjs';
 import {tokenEquals} from './token-compare.js';
+import {GOAL_STATUSES,type GoalStatus} from '../shared/app-api.js';
 
 type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'model'>;
 type State = ReturnType<TeamRunner['status']>;
@@ -45,17 +46,19 @@ function submitted(value: unknown): Task {
 }
 
 // goals: the goal routes share this server's runner. Callers that inject a partial runner get none.
-export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi}:
-  {repo: string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi}) {
-  const tasks = join(repo, 'data', 'team-tasks'), teams = join(repo, 'data', 'teams');
-  const orgFile = join(repo, 'data', 'org', 'org.json');
+export function createTeamApi({repo, data=join(repo,'data'), admissionData=data, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi}:
+  {repo: string; data?:string; admissionData?:string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi}) {
+  const tasks = join(data, 'team-tasks'), teams = join(data, 'teams');
+  const orgFile = join(data, 'org', 'org.json');
   // One runner per server: it holds the verified patches that the later approval step applies.
   let instance = injected, goals: GoalApi | undefined;
-  const runner = () => instance ??= createRunner(repo, {audit: goals?.audit, judge: goals?.judge});
-  goals = makeGoals?.({repo, runner: () => runner() as TeamRunner});
+  const runner = () => instance ??= createRunner(repo, {data,admissionData,audit: goals?.audit, judge: goals?.judge});
+  goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner});
   // Keys are lower case because Windows file names ignore case.
   const running = new Map<string, Run>(), failures = new Map<string, {id: string; reason: string}>();
   let announce: Announce = () => {}, closed = false, closing: Promise<void> | undefined;
+  let goalTimer:ReturnType<typeof setInterval>|undefined;
+  const seenGoals=new Map<string,string>();let readingGoals=false;
 
   const peek = (id: string): State | undefined => {
     try {return runner().status(id);}
@@ -158,7 +161,7 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
   // Token and dollar limits come from the organisation file, so nothing paid starts without one.
   async function limited(task: Task) {
     if (!(await readOrg(orgFile)).org) throw new Reply(409, '조직 설정 파일이 없어 실행할 수 없습니다. 팀 한도를 먼저 설정하세요.');
-    return configuredTask(repo, task);
+    return configuredTask(repo, task, data);
   }
 
   async function orgView() {
@@ -184,7 +187,7 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
   async function roi(params: URLSearchParams) {
     const values = params.getAll('hourlyValue'), hourly = values.length ? Number(values[0]) : undefined;
     if (values.length > 1 || (hourly !== undefined && !(Number.isFinite(hourly) && hourly > 0))) throw new Reply(400, '시간당 가치는 양수로 입력하세요.');
-    const team = await recorded(join(teams, 'runs.jsonl')), goals = join(repo, 'data', 'goals');
+    const team = await recorded(join(teams, 'runs.jsonl')), goals = join(data, 'goals');
     let names: string[] = [];
     try {names = await readdir(goals);} catch (error) {if (!missing(error)) throw error;}
     // Top coordinator calls are kept with their goal. A refused one was already copied into its task.
@@ -274,6 +277,23 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
   }
 
   return {
+    subscribeGoals(listener:(id:string,status:GoalStatus)=>void){
+      const poll=async()=>{if(readingGoals||closed)return;readingGoals=true;
+        try{for(const name of await readdir(join(data,'goals')).catch(()=>[])){
+          if(!name.endsWith('.json'))continue;
+          try{const row=JSON.parse(await readFile(join(data,'goals',name),'utf8'));
+            if(/^goal:[a-z0-9][a-z0-9-]{0,39}$/.test(row.id)&&row.id==='goal:'+name.slice(0,-5)&&GOAL_STATUSES.includes(row.status)&&seenGoals.get(row.id)!==row.status){seenGoals.set(row.id,row.status);listener(row.id,row.status);}
+          }catch{}
+        }}finally{readingGoals=false;}
+      };
+      goalTimer??=setInterval(()=>void poll(),200);goalTimer.unref();void poll();
+    },
+    async busy(){
+      if(running.size)return true;
+      let names:string[]=[];try{names=await readdir(join(data,'goals'));}catch(error){if(!missing(error))throw error;}
+      for(const name of names.filter(n=>n.endsWith('.json'))){const row=JSON.parse(await readFile(join(data,'goals',name),'utf8'));if(['planning','running','waiting','needs-user'].includes(row.status))return true;}
+      return false;
+    },
     subscribe(listener: Announce) {announce = listener;},
     async request(req: IncomingMessage, res: ServerResponse, path: string, params: URLSearchParams, token: string) {
       if (goals && await goals.request(req, res, path, token)) return true;
@@ -298,6 +318,7 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
     },
     // Stops running teams as Ctrl+C does in scripts/team.mjs, and waits a limited time for their sandboxes to stop.
     close() {
+      clearInterval(goalTimer);
       closed = true;
       return closing ??= (async () => {
         const goalsClosed = goals?.close();

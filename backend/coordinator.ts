@@ -37,7 +37,7 @@ export type Ended = {tenant: string; goal: string; status: 'pass' | 'failed'; re
 type Models = Record<'claude' | 'codex' | 'antigravity', string>;
 type About = {tenant: string; goal: string; team?: string; owns?: string[]; title?: string; roles?: string[]};
 type Deps = {
-  repo: string; ask: Ask; runner: GoalRunner; approve: Approve;
+  repo: string; data?:string; ask: Ask; runner: GoalRunner; approve: Approve;
   readOrg: (file: string) => Promise<{org: Org | null}>;
   lessons?: (about: About) => string | {text: string; ids: string[]} | Promise<string | {text: string; ids: string[]}>;
   // Called once a task is applied or has failed. Its errors never change the task.
@@ -117,9 +117,9 @@ function repository(repo: string) {
   };
 }
 
-export function createCoordinator({repo, ask, runner, approve, readOrg, lessons, ended, models, project = repository(repo),
+export function createCoordinator({repo, data:storage=join(repo,'data'), ask, runner, approve, readOrg, lessons, ended, models, project = repository(repo),
   sleep = (ms, signal) => delay(ms, undefined, {signal})}: Deps) {
-  const dir = join(repo, 'data', 'goals');
+  const dir = join(storage, 'goals');
   let job: Job | undefined, claimed = false;
   const file = (id: string) => {
     const name = typeof id === 'string' ? goalName.exec(id)?.[1] : undefined;
@@ -153,7 +153,7 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
     };
   }
   const organisation = async () => {
-    const {org} = await readOrg(join(repo, 'data', 'org', 'org.json'));
+    const {org} = await readOrg(join(storage, 'org', 'org.json'));
     // Without this file configuredTask would apply no team limit at all.
     if (!org) throw Error('조직 설정 파일이 없어 실행할 수 없습니다.');
     return org;
@@ -227,7 +227,7 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
       try {
         // The id names the goal call it copies, so that the ROI does not add the same call twice.
         const id = 'id' in call ? call.id.replace('run:goal_', 'run:verdict_') : 'run:verdict_' + randomUUID();
-        await appendRun(join(repo, 'data', 'teams', 'runs.jsonl'), {...call, id, task: r.id,
+        await appendRun(join(storage, 'teams', 'runs.jsonl'), {...call, id, task: r.id,
           tenant: state.tenant, team: r.team, step: 'review', result: 'fail', quality: 'partial', firstPass: false,
           rework: r.rework ? 1 : 0, tag: 'review-defect', lessons: null} as RunRecord);
       } catch {state.usage.partial = true;}
@@ -353,7 +353,7 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
       const added = await rows(state, org, result.plan.tasks, state.round === 1, checks);
       // The runner's own check is stricter than the plan check (letter case, team roles, prices).
       for (const r of added) {
-        try {await configuredTask(repo, build(state, r));}
+        try {await configuredTask(repo, build(state, r),storage);}
         catch (error) {errors.push(`${r.title}: ${plain(error, '과제 설정을 확인하세요.')}`);}
       }
       const covers = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
@@ -497,7 +497,7 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
       j.live.add(r.id);
       try {
         await organisation();
-        const configured = await configuredTask(repo, task);
+        const configured = await configuredTask(repo, task,storage);
         if (halted(j)) return;
         state = await runner.run(configured, !!state);
       } catch (error) {

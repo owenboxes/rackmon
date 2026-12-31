@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {cpus, freemem} from 'node:os';
 import {join} from 'node:path';
@@ -8,7 +8,14 @@ import {sandboxName, sandboxSize, type SandboxStatus, type Size} from './sandbox
 const GB = 2 ** 30;
 const overhead = Math.ceil(0.7 * GB);
 type Request = Partial<Size> & {tenant: string; teamsRunning: number | null; name?: string};
-type Reservation = Size & {name: string; tenant: string; pid: number; running: boolean; version: string};
+type Reservation = Size & {name: string; tenant: string; pid: number; running: boolean; version: string;project?:string};
+const locations=new Map<string,string>();
+const legacyFiles=new Map<string,Map<string,string>>();
+export function shareAdmission(data:string,appData:string,legacy?:string){
+  locations.set(data,appData);
+  if(legacy&&data!==legacy&&appData!==legacy){const files=legacyFiles.get(appData)??new Map<string,string>();files.set(join(legacy,'admission.json'),data);legacyFiles.set(appData,files);}
+}
+const scope=(project:string)=>createHash('sha256').update(project).digest('hex');
 type Result = {ok: true; name: string} | {ok: false; reason: string};
 
 function dead(pid: number) {
@@ -69,10 +76,12 @@ export class Admission {
   private readonly status: (name: string) => Promise<SandboxStatus>;
   private readonly timeoutMs: number;
   private readonly capacity: () => {freeBytes: number; cpus: number};
+  private readonly project:string;
 
   constructor(dir: string, status: Admission['status'],
-    capacity = () => ({freeBytes: freemem(), cpus: cpus().length}), timeoutMs = 5000) {
-    this.dir = dir;
+    capacity = () => ({freeBytes: freemem(), cpus: cpus().length}), timeoutMs = 5000, project=dir) {
+    this.dir = locations.get(dir)??dir;
+    this.project = project;
     this.status = status;
     this.timeoutMs = timeoutMs;
     this.capacity = capacity;
@@ -120,7 +129,8 @@ export class Admission {
       }
     }));
     return this.update<Result>(rows => {
-      const {tenant, teamsRunning, name = sandboxName()} = request;
+      const {teamsRunning, name = sandboxName()} = request;
+      const tenant=this.dir===this.project?request.tenant:JSON.stringify([scope(this.project),request.tenant]);
       const size = sandboxSize(request);
       if (!tenant || (teamsRunning !== null && (!Number.isSafeInteger(teamsRunning) || teamsRunning < 0))) {
         throw new Error('테넌트와 팀 수 한도를 확인하세요.');
@@ -135,28 +145,40 @@ export class Admission {
           return {ok: true, name};
         }
       }
-      if (rows.some(r => r.name === name)) return {ok: false, reason: '예약 중'};
-      if (teamsRunning !== null && rows.filter(r => r.tenant === tenant).length >= teamsRunning) {
+      // Old apps retain their own files. Sample live owners under the app lock; never import stale rows or edit user folders.
+      const all=[...rows];
+      for(const [file,project] of legacyFiles.get(this.dir)??[]){
+        let legacy:Reservation[];
+        try{legacy=JSON.parse(readFileSync(file,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw Error('이전 예약 기록을 읽지 못했습니다.');}
+        if(!Array.isArray(legacy))throw Error('이전 예약 기록을 확인하세요.');
+        for(const row of legacy){
+          if(dead(row.pid))continue;
+          sandboxSize(row);if(typeof row.name!=='string'||typeof row.tenant!=='string')throw Error('이전 예약 기록을 확인하세요.');
+          if(!all.some(r=>r.name===row.name))all.push({...row,tenant:JSON.stringify([scope(project),row.tenant]),running:false});
+        }
+      }
+      if (all.some(r => r.name === name)) return {ok: false, reason: '예약 중'};
+      if (teamsRunning !== null && all.filter(r => r.tenant === tenant).length >= teamsRunning) {
         return {ok: false, reason: '팀 수 한도'};
       }
       // 시작 중이면 전액, 실행 중이면 PC 여유량에 이미 반영된 실측값만 빼고 나머지 한도와 여유분을 예약한다.
       let needed = 6 * GB + size.memoryGB * GB + overhead;
-      for (const row of rows) {
+      for (const row of all) {
         const used = row.running ? usedBytes(row.name) : 0;
         const limit = row.memoryGB * GB;
         needed += limit + overhead - (Number.isSafeInteger(used) && used > 0 ? Math.min(used, limit) : 0);
       }
       const host = this.capacity();
       if (!(host.freeBytes >= needed)) return {ok: false, reason: '메모리 부족'};
-      if (!(rows.reduce((sum, r) => sum + r.cpus, size.cpus) <= host.cpus)) return {ok: false, reason: 'CPU 부족'};
-      rows.push({...size, name, tenant, pid: process.pid, running: false, version: randomUUID()});
+      if (!(all.reduce((sum, r) => sum + r.cpus, size.cpus) <= host.cpus)) return {ok: false, reason: 'CPU 부족'};
+      rows.push({...size, name, tenant, project:createHash('sha256').update(this.project).digest('hex'),pid: process.pid, running: false, version: randomUUID()});
       return {ok: true, name};
     });
   }
 
   markRunning(name: string) {
     return this.update(rows => {
-      const row = rows.find(r => r.name === name && r.pid === process.pid);
+      const row = rows.find(r => r.name === name && r.pid === process.pid && (r.project===undefined&&this.dir===this.project||r.project===createHash('sha256').update(this.project).digest('hex')));
       if (!row) throw new Error('예약을 찾지 못했습니다.');
       row.running = true;
     });
@@ -164,7 +186,7 @@ export class Admission {
 
   release(name: string) {
     return this.update(rows => {
-      const index = rows.findIndex(r => r.name === name && r.pid === process.pid);
+      const index = rows.findIndex(r => r.name === name && r.pid === process.pid && (r.project===undefined&&this.dir===this.project||r.project===createHash('sha256').update(this.project).digest('hex')));
       if (index >= 0) rows.splice(index, 1);
     });
   }

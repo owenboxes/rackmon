@@ -7,6 +7,7 @@ import type {RuntimeManager} from './runtime.js';
 import {runtimeRequest,attachRuntimeSockets,autoApproveRequest} from './workplace-api.js';
 import {createConversationApi} from './conversation-api.js';
 import type {TeamApi} from './team-api.js';
+import type {ProjectApi} from './project-api.js';
 import { readSupervisorQueue, SupervisorFeed, SupervisorFeedError } from './supervisor-feed.js';
 import { readSupervisorDashboard } from './supervisor-dashboard.js';
 import { SupervisorActions, type SupervisorActionsOptions } from './supervisor-actions.js';
@@ -43,7 +44,7 @@ function deskHistoryTarget(runtime: RuntimeManager, desk: Desk | undefined, sess
   if (session === null && desk?.provider === 'antigravity') return {agent: 'agy'};
   return null;
 }
-export interface Options extends Partial<SupervisorActionsOptions> { store: WorldStore; teams?:TeamApi;
+export interface Options extends Partial<SupervisorActionsOptions> { store: WorldStore; teams?:TeamApi; projects?:ProjectApi;
   runtime?:RuntimeManager; staticRoot?:string; supervisorRequestsFile?:string; userApproval?:UserApproval; approvalDataRoot?:string; approvalEndpointRoot?:string; devMiddleware?: (req: any, res: any, next: () => void) => void;
   sessionHistoryRoots?: {claude?: string; codex?: string};
 }
@@ -58,7 +59,7 @@ function scopedFile(file:string,projectId:string|null){
   if(!validProjectId(projectId))throw Error('Invalid project');
   return join(dirname(file),'projects',projectId,basename(file));
 }
-export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams }: Options): WorldServer {
+export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects }: Options): WorldServer {
   const token = randomBytes(32).toString('hex');
   const configuredRoots = sessionHistoryRoots ?? {claude: claudeTokenRoot(process.env), codex: codexTokenRoot(process.env)};
   const historyRoots = {claude: configuredRoots.claude, codex: configuredRoots.codex};
@@ -249,6 +250,10 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
     const frame='event: team\ndata: '+JSON.stringify({id,status})+'\n\n';
     for(const client of eventClients.keys()){if(!client.destroyed&&client.writableLength<1024*1024)client.write(frame);else client.destroy();}
   });
+  projects?.subscribe(event=>{
+    const frame='event: app\ndata: '+JSON.stringify(event)+'\n\n';
+    for(const client of eventClients.keys()){if(!client.destroyed&&client.writableLength<1024*1024)client.write(frame);else client.destroy();}
+  });
   const server=createServer(async (req, res) => {
     const json = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); };
     res.setHeader('Cache-Control', 'no-store');
@@ -268,6 +273,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
       // Inspect the raw request target before URL normalisation can erase dot segments.
       const supervisorPath = (req.url || '').split('?')[0];
       if(conversationRequest&&await conversationRequest(req,res,supervisorPath,url.searchParams,token))return;
+      if(projects&&await projects.request(req,res,supervisorPath,url.searchParams,token))return;
       if(teams&&await teams.request(req,res,supervisorPath,url.searchParams,token))return;
       const selectSupervisor=async(write=false,allowAmbiguous=false)=>{
         const ids=url.searchParams.getAll('projectId'),id=ids[0];
@@ -517,7 +523,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   }
   const close=server.close;
   const shutdown=()=>{
-    closed=true;runtime?.events.off('change',onRuntimeChange);void teams?.close();
+    closed=true;runtime?.events.off('change',onRuntimeChange);void teams?.close();void projects?.close();
     for(const resource of resources.values()){resource.actions.close();stopSupervisorPoll(resource);}
     stopUsageSnapshot();eventClients.clear();
   };
