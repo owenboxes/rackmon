@@ -9,6 +9,7 @@ import {relativeTime} from '../core/format.js';
 import {useUsage, type Usage} from './data.js';
 import {Glyph} from './glyph.js';
 import {clockText, fit, left, level, lowest, readTime, shown} from './logic.js';
+import {useLogos} from './logos.js';
 import {words} from './words.js';
 
 const OLD = 600_000;
@@ -61,7 +62,7 @@ const MORE = '+';
 
 export function UsageDock({place}: {place: 'list' | 'bar'}) {
   const {api} = useApp(), t = useWords(words);
-  const usage = useUsage(api), describe = useAccount(usage.now), ais = useEntries(usage);
+  const usage = useUsage(api), describe = useAccount(usage.now), ais = useEntries(usage), logos = useLogos(api);
   const [open, setOpen] = useState<{anchor: HTMLButtonElement; key: string} | null>(null);
   const dock = useRef<HTMLDivElement>(null), card = useId();
   const {rows, hidden} = fit(ais.map(ai => ({ai, d: describe(ai, thisPc(ai))})), row => row.d.least);
@@ -72,7 +73,7 @@ export function UsageDock({place}: {place: 'list' | 'bar'}) {
   return <div ref={dock} className={'usage-dock usage-' + place} role="group" aria-label={t.title}>
     {rows.map(({ai, d}) => <button key={ai.id} {...button(ai.id)} data-usage={ai.id} data-blocked={d.blocked && !d.off ? '' : undefined}
       aria-label={d.label} title={d.label}>
-      <Glyph id={ai.id} name={ai.name} five={d.five} week={d.week} off={d.off} blocked={!!d.blocked} size={place === 'list' ? 30 : 28} />
+      <Glyph id={ai.id} name={ai.name} logo={logos.get(ai.id)} five={d.five} week={d.week} off={d.off} blocked={!!d.blocked} size={place === 'list' ? 30 : 28} />
       {place === 'list' && <>
         <span className="usage-who"><span className="usage-title">{ai.name}</span>
           {d.note && <span className="usage-note">{d.note}</span>}</span>
@@ -89,7 +90,7 @@ export function UsageDock({place}: {place: 'list' | 'bar'}) {
 
 function Card({id, anchor, dock, place, ais, usage, onClose}: {id: string; anchor: HTMLButtonElement; dock: RefObject<HTMLDivElement | null>;
   place: 'list' | 'bar'; ais: AiUsage[]; usage: Usage; onClose(): void}) {
-  const {lang} = useApp(), t = useWords(words), describe = useAccount(usage.now);
+  const {api, lang} = useApp(), t = useWords(words), describe = useAccount(usage.now), logos = useLogos(api);
   const dialog = useRef<HTMLDialogElement>(null), outside = useRef(false), heading = useId();
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -129,7 +130,7 @@ function Card({id, anchor, dock, place, ais, usage, onClose}: {id: string; ancho
     <ul>{ais.flatMap(ai => (ai.accounts.length ? ai.accounts : [undefined]).map(view => {
       const d = describe(ai, view), number = view?.number ?? 1;
       return <li className="usage-row" key={ai.id + number} data-usage={ai.id} data-account={number}>
-        <Glyph id={ai.id} name={ai.name} five={d.five} week={d.week} off={d.off} blocked={!!d.blocked} size={34} />
+        <Glyph id={ai.id} name={ai.name} logo={logos.get(ai.id)} five={d.five} week={d.week} off={d.off} blocked={!!d.blocked} size={34} />
         <div className="usage-name"><span>{view ? `${ai.name} · ${d.account}` : ai.name}</span>{view?.inUse && <em>{t.inUse}</em>}</div>
         <div className="usage-lines">
           {d.off ? <div>{t.signedOut}</div> : !view?.limits.length ? <div>{t.unknownUsage}</div>

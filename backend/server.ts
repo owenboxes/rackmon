@@ -22,6 +22,7 @@ import { readSessionHistory } from './session-history.js';
 import { claudeTokenRoot, codexTokenRoot } from './pty-token-records.js';
 import { writeUsageSnapshot } from './usage-snapshot.js';
 import { aiUsage, keepPcReadings, usageStore } from './account-usage.js';
+import { readLogos } from './logos.js';
 import { projectData } from './project-api.js';
 import type { SessionHistoryAgent } from '../shared/session-history.js';
 import type { Desk } from '../shared/workplace.js';
@@ -467,6 +468,13 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
           return json(200, {status: 'changed', message: '대화 기록이 변경됐어요. 처음부터 다시 열어 주세요'});
         }
         return json(200, data);
+      }
+      // The user's own logo files for the usage icons, beside the account readings. Before runtimeRequest, which
+      // answers every other workplace path itself. Nothing of the request reaches the file system.
+      if(supervisorPath==='/api/workplace/usage-logos'){
+        if(!tokenEquals(req.headers['x-agent-world-token'],token))return json(403,{error:'전달 연결을 다시 확인해 주세요.'});
+        if(req.method!=='GET'){res.setHeader('Allow','GET');return json(405,{error:'GET 요청이 필요해요.'});}
+        return json(200,{logos:appData?await readLogos(join(appData,'logos')):{}});
       }
       let runtimePath=path;
       if(supervisorPath==='/api/supervisor/usage'||supervisorPath==='/api/workplace/usage-limits'){

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {existsSync, readdirSync} from 'node:fs';
 import type {AccountView, AccountWindow} from '../shared/app-api.js';
 import {clockText, fit, left, level, readTime, shown} from '../frontend/usage/logic.js';
-import {LOGOS} from '../frontend/usage/logos.js';
 
 const now = new Date(2027, 0, 1, 12, 0).getTime(), iso = (at: number) => new Date(at).toISOString();
 const window = (usedPercent: number, until = now + 3600_000, readAt = now): AccountWindow =>
@@ -48,8 +47,7 @@ test('a reading says its oldest time, and a reset on another day says the date',
   assert.match(clockText(iso(new Date(2027, 0, 3, 9, 5).getTime()), now, 'en'), /Jan 3.*09:05/);
 });
 
-test('no logo ships until the user decides: the table is empty and there is no picture beside it', () => {
-  assert.deepEqual(LOGOS, {});
+test('no logo ships: they are read from the user\'s PC, and there is no picture beside the code', () => {
   const folder = new URL('../frontend/usage/', import.meta.url);
   assert.equal(existsSync(new URL('logos/', folder)), false);
   assert.deepEqual(readdirSync(folder).filter(name => /\.(svg|png|jpe?g|webp|ico|md)$/i.test(name)), []);
