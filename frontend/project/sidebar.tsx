@@ -5,7 +5,7 @@ import type {Preset} from '../../shared/org.mjs';
 import {ApiFailure, errorText} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
 import {common} from '../i18n/common.js';
-import {Button, EditRow, Failed, Money, Select} from '../ui/index.js';
+import {Button, EditRow, Failed, FolderButton, Money, Select} from '../ui/index.js';
 import {
   applyApprovalPreset,
   applyLimitDraft,
@@ -384,6 +384,7 @@ export function ProjectSidebar({
           value={folderDraft}
           onChange={event => setFolderDraft(event.target.value)}
         />
+        <FolderButton start={project.rootCwd} picked={path => {setFolderDraft(path); setError(null);}} />
         <div className="mute sm">{shared.folderHint}</div>
         {error && <div role="alert" className="err sm">{error}</div>}
         <Button kind="sec" className="prj-save" disabled={busy || !folderDraft.trim()} onClick={() => void savePatch({rootCwd: folderDraft.trim()})}>

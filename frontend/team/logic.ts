@@ -111,6 +111,25 @@ function folderParts(folder: string): string[] | null {
 export const parseFolders = (text: string) => text.split('\n').map(line => line.trim().replace(/\\/g, '/').replace(/(?<=.)\/$/, '')).filter(Boolean);
 const overlaps = (a: string[], b: string[]) => a.slice(0, b.length).every((part, i) => part === b[i]);
 
+/** The line for a folder picked on this PC: relative to the project folder. Windows ignores case, so Windows paths do here. */
+export function pickedFolder(root: string, picked: string):
+  {ok: true; folder: string} | {ok: false; reason: 'outside' | 'whole'} | {ok: false; reason: 'bad'; folder: string} {
+  const split = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
+  const windows = /^(?:[a-z]:|\\\\|\/\/)/i.test(root), same = (part: string) => windows ? part.toLowerCase() : part;
+  const base = split(root), parts = split(picked);
+  if (parts.length < base.length || base.some((part, i) => same(part) !== same(parts[i]!))) return {ok: false, reason: 'outside'};
+  // The rules have no way to write the whole project: an empty path and '.' are both refused.
+  if (parts.length === base.length) return {ok: false, reason: 'whole'};
+  const folder = parts.slice(base.length).join('/');
+  return folderParts(folder) && parseFolders(folder)[0] === folder ? {ok: true, folder} : {ok: false, reason: 'bad', folder};
+}
+/** The text box with the folder as a new line; unchanged when it is listed already. */
+export function addFolder(text: string, folder: string): string {
+  if (parseFolders(text).some(line => line.toLowerCase() === folder.toLowerCase())) return text;
+  const kept = text.trimEnd();
+  return kept ? kept + '\n' + folder : folder;
+}
+
 export function addTeam(draft: Draft, lang: Lang): Draft {
   const used = draft.teams.flatMap(t => parseFolders(t.folders)).flatMap(f => {const parts = folderParts(f); return parts ? [parts] : [];});
   const free = ['src', 'frontend', 'backend', 'docs', 'tests', 'scripts'].find(f => !used.some(parts => overlaps(parts, [f])));

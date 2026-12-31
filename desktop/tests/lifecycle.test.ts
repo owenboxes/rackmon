@@ -89,6 +89,41 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   await electron.evaluate(({app})=>app.exit());await gone(pid);
  }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
+test('the page gets one frozen pickFolder, and its dialog belongs to the window',{skip:process.platform!=='win32',timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-pick-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ type Page={agentWorldDesktop:{pickFolder(options?:unknown):Promise<string|null>};ipcRenderer?:unknown;require?:unknown;localStorage:{setItem(key:string,value:string):void}};
+ type Main=typeof globalThis&{dialogs:{child:boolean;options:{properties:string[];defaultPath?:string}}[];answer:{canceled:boolean;filePaths:string[]}};
+ try{
+  const picked=join(dir,'picked-shop');await mkdir(picked);
+  electron=await _electron.launch({executablePath:exe,env:environment(dir),cwd:dir});
+  const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});await page.locator('nav.side').waitFor({timeout:30000});
+  assert.deepEqual(await page.evaluate(()=>{const g=globalThis as unknown as Page;return {keys:Reflect.ownKeys(g.agentWorldDesktop),frozen:Object.isFrozen(g.agentWorldDesktop),ipc:typeof g.ipcRenderer,require:typeof g.require};}),
+   {keys:['pickFolder'],frozen:true,ipc:'undefined',require:'undefined'});
+  await electron.evaluate(({dialog,BrowserWindow})=>{const state=globalThis as Main;state.dialogs=[];dialog.showOpenDialog=(async(parent:unknown,options:Main['dialogs'][number]['options'])=>{state.dialogs.push({child:parent===BrowserWindow.getAllWindows()[0],options});return state.answer;}) as unknown as typeof dialog.showOpenDialog;});
+  const answer=(canceled:boolean)=>electron!.evaluate((_electron,value)=>{(globalThis as Main).answer=value;},{canceled,filePaths:canceled?[]:[picked]});
+  const dialogs=()=>electron!.evaluate(()=>(globalThis as Main).dialogs);
+
+  // The button of the new project form, through the real preload and main process.
+  await page.evaluate(()=>(globalThis as unknown as Page).localStorage.setItem('agent-world.lang','ko'));await page.reload();
+  await page.getByRole('button',{name:'Work'}).click();await page.getByRole('button',{name:'+ 새 프로젝트'}).click();
+  const form=page.getByRole('dialog'),folder=form.getByLabel('폴더',{exact:true}),choose=form.getByRole('button',{name:'폴더 선택'});
+  await answer(false);await choose.focus();await page.keyboard.press('Enter');
+  await page.waitForFunction("document.activeElement?.textContent==='폴더 선택'&&[...document.querySelectorAll('dialog input')].every(input=>input.value)");
+  assert.deepEqual([await folder.inputValue(),await form.getByLabel('이름').inputValue()],[picked,'picked-shop']);
+  await answer(true);await choose.click();
+  for(let i=0;i<100&&(await dialogs()).length<2;i++)await delay(50);
+  assert.equal(await folder.inputValue(),picked);
+
+  const start=(value:unknown)=>page.evaluate(options=>(globalThis as unknown as Page).agentWorldDesktop.pickFolder(options),value);
+  assert.equal(await start({start:join(dir,'missing')}),null);
+  await assert.rejects(start({start:picked,properties:['openFile']}),/refused/);
+  const shown=await dialogs();
+  assert.deepEqual(shown.map(row=>row.child),[true,true,true]);
+  assert.deepEqual(shown.map(row=>row.options.defaultPath),[undefined,picked,undefined]);
+  for(const row of shown)assert.deepEqual(row.options.properties,['openDirectory','createDirectory']);
+  await electron.evaluate(({app})=>app.quit()).catch(()=>{});
+ }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
 test('window close hides, idle tray quit needs no question and preserves data',{skip:process.platform!=='win32',timeout:40000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-close-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  try{

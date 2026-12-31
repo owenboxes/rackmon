@@ -1,9 +1,10 @@
-import {app,BrowserWindow,dialog,shell,session,Tray,Menu,nativeImage,Notification,powerSaveBlocker} from 'electron';
+import {app,BrowserWindow,dialog,shell,session,Tray,Menu,nativeImage,Notification,powerSaveBlocker,ipcMain} from 'electron';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {join} from 'node:path';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
-import {navigation,readyMessage} from './policy.js';
+import {navigation,readyMessage,PICK_CHANNEL} from './policy.js';
+import {folderPicker} from './folder.js';
 import {Background,loginSetting} from './background.js';
 import {prepareDaemon,DaemonPreparation} from './sandboxes.js';
 const local=process.env.LOCALAPPDATA;
@@ -52,8 +53,13 @@ else{
   s.setPermissionRequestHandler((_web,_permission,callback)=>callback(false));s.setPermissionCheckHandler(()=>false);
   s.on('will-download',event=>event.preventDefault());
   s.webRequest.onBeforeRequest((details,callback)=>{const u=details.url;const allowed=u.startsWith('data:')&&!origin||origin&&(navigation(u,origin)==='local'||u.startsWith('ws://'+new URL(origin).host+'/'));callback({cancel:!allowed});});
-  win=new BrowserWindow({width:1280,height:850,show:false,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false}});
+  win=new BrowserWindow({width:1280,height:850,show:false,webPreferences:{preload:join(app.getAppPath(),'build','preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false}});
   win.removeMenu();
+  ipcMain.handle(PICK_CHANNEL,folderPicker({contents:()=>win&&!win.isDestroyed()?win.webContents:undefined,origin:()=>origin,show:async start=>{
+   const parent=win!;
+   try{return await dialog.showOpenDialog(parent,{properties:['openDirectory','createDirectory'],...(start?{defaultPath:start}:{})});}
+   finally{if(!parent.isDestroyed())parent.webContents.focus();}
+  }}));
   const external=(url:string)=>{if(navigation(url,origin)==='external')void shell.openExternal(url);};
   win.webContents.setWindowOpenHandler(({url})=>{external(url);return{action:'deny'};});
   win.webContents.on('will-navigate',(event,url)=>{if(navigation(url,origin)!=='local'){event.preventDefault();external(url);}});

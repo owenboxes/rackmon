@@ -4,7 +4,8 @@ import type {ProjectInfo, ProjectPatch} from '../shared/app-api.js';
 import {useApp, useResource, useWords} from './core/context.js';
 import {statusKind} from './core/format.js';
 import {common, goalWords} from './i18n/common.js';
-import {Button, Empty, Failed, Form, InlineName, Modal, RowMenu} from './ui/index.js';
+import {folderLabel} from './project/logic.js';
+import {Button, Empty, Failed, FolderButton, Form, InlineName, Modal, RowMenu} from './ui/index.js';
 
 export function WorkList() {
   const {api, route, navigate} = useApp(), shared = useWords(common), status = useWords(goalWords);
@@ -54,9 +55,14 @@ function NewProject({onClose, onMade}: {onClose(): void; onMade(project: Project
   return <Modal title={shared.newProject.replace('+ ', '')} onClose={onClose}>
     <Form label={shared.create} disabled={!name.trim() || !folder.trim()} onCancel={onClose} onDone={onClose}
       submit={async () => onMade(await api.call('POST /api/projects', {request: {name, rootCwd: folder.trim()}}))}>
-      <label>{shared.name}<input autoFocus maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
-      <label>{shared.folder}<input value={folder} spellCheck={false} onChange={event => setFolder(event.target.value)} /></label>
+      <label>{shared.folder}<input autoFocus value={folder} spellCheck={false} onChange={event => setFolder(event.target.value)} /></label>
+      <FolderButton start={folder.trim()} picked={path => {
+        setFolder(path);
+        setName(typed => typed.trim() ? typed : folderLabel(path).slice(0, 80));
+      }} />
       <span className="mute sm">{shared.folderHint}</span>
+      <label>{shared.name}<input maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
+      <span className="mute sm">{shared.worktreeNote}</span>
     </Form>
   </Modal>;
 }
