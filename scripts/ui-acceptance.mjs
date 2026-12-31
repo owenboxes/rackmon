@@ -1,12 +1,14 @@
-// The screen acceptance U-1..U-10 of docs/specs/app-ui.md section 6: the real server with its own temporary app data
+// The screen acceptance U-1..U-11 of docs/specs/app-ui.md section 6: the real server with its own temporary app data
 // and fixture repositories, the real screens in headless Edge, real models. Nothing starts without --yes.
+// --app runs the server of a packaged app copy instead of the sources. U-7C is U-7 with two real container teams.
 // A test passes only on observed facts; what was not run is printed as 미검증.
 import {execFile as execFileCb, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {freemem, homedir, tmpdir} from 'node:os';
-import {basename, dirname, join, resolve} from 'node:path';
+import {basename, delimiter, dirname, join, resolve, sep} from 'node:path';
+import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {parseArgs, promisify} from 'node:util';
@@ -14,11 +16,14 @@ import {parseArgs, promisify} from 'node:util';
 const execFile = promisify(execFileCb);
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
-export const ALL_TESTS = Object.freeze(['U-1', 'U-2', 'U-3', 'U-4', 'U-5', 'U-6', 'U-7', 'U-8', 'U-9', 'U-10']);
+export const ALL_TESTS = Object.freeze(['U-1', 'U-2', 'U-3', 'U-4', 'U-5', 'U-6', 'U-7', 'U-7C', 'U-8', 'U-9', 'U-10', 'U-11']);
+const PARTS = ['a', 'b', 'c', 'd'];
 // Cheapest first. U-10 reads the run screen U-4 leaves behind, so it comes after it.
-export const ORDER = Object.freeze(['U-2', 'U-1', 'U-4', 'U-10', 'U-9', 'U-8', 'U-6', 'U-7', 'U-3', 'U-5']);
+export const ORDER = Object.freeze(['U-2', 'U-1', 'U-11', 'U-4', 'U-10', 'U-9', 'U-8', 'U-6', 'U-7', 'U-7C', 'U-3', 'U-5']);
 // What one test is expected to cost at most. A test that would pass the budget is not started.
-const ESTIMATE = {'U-1': 0.5, 'U-2': 0, 'U-3': 1.2, 'U-4': 0.3, 'U-5': 1, 'U-6': 0.2, 'U-7': 0.8, 'U-8': 0.3, 'U-9': 0.3, 'U-10': 0};
+const ESTIMATE = {'U-1': 0.5, 'U-2': 0, 'U-3': 1.2, 'U-4': 0.3, 'U-5': 1, 'U-6': 0.2, 'U-7': 0.8, 'U-7C': 0.8, 'U-8': 0.3, 'U-9': 0.3, 'U-10': 0, 'U-11': 0.6};
+// With --app, U-3 uses the cheapest worker.
+const estimate = (id, app) => app && id === 'U-3' ? 0.6 : ESTIMATE[id];
 const MAX_BUDGET = 5;
 /** A chat turn reports no price, so this much is counted for each. */
 const CHAT_TURN_USD = 0.03;
@@ -33,11 +38,12 @@ export const withoutHome = (value, home = homedir()) => [home, home.replaceAll('
   .reduce((text, path) => path ? text.split(path).join('<home>') : text, String(value ?? ''));
 
 export function parseCliArgs(argv) {
-  const usage = '사용법: node scripts/ui-acceptance.mjs [--only U-3,U-4] [--yes] [--keep] [--budget 달러] [--ledger 파일] [--json 파일] [--shots 폴더]';
+  const usage = '사용법: node scripts/ui-acceptance.mjs [--only U-3,U-4] [--parts a,b,c,d(U-11)] [--app 설치본폴더] [--yes] [--keep] [--budget 달러] [--ledger 파일] [--json 파일] [--shots 폴더]';
   let values;
   try {
     ({values} = parseArgs({args: argv, allowPositionals: false, options: {only: {type: 'string'}, yes: {type: 'boolean', default: false},
-      keep: {type: 'boolean', default: false}, budget: {type: 'string'}, ledger: {type: 'string'}, json: {type: 'string'}, shots: {type: 'string'}}}));
+      keep: {type: 'boolean', default: false}, budget: {type: 'string'}, ledger: {type: 'string'}, json: {type: 'string'}, shots: {type: 'string'},
+      app: {type: 'string'}, parts: {type: 'string'}}}));
   } catch {throw Error(usage);}
   let only = [...ALL_TESTS];
   if (values.only !== undefined) {
@@ -48,7 +54,13 @@ export function parseCliArgs(argv) {
   }
   const budget = values.budget === undefined ? MAX_BUDGET : Number(values.budget);
   if (!(budget > 0 && budget <= MAX_BUDGET)) throw Error(`--budget은 0보다 크고 ${MAX_BUDGET} 이하여야 합니다.`);
-  return {only, yes: values.yes, keep: values.keep, budget, json: values.json, shots: values.shots,
+  let parts = [...PARTS];
+  if (values.parts !== undefined) {
+    const raw = values.parts.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (!raw.length || raw.some(part => !PARTS.includes(part))) throw Error(`--parts는 ${PARTS.join(', ')} 중에서 고르세요. ${usage}`);
+    parts = PARTS.filter(part => raw.includes(part));
+  }
+  return {only, parts, app: values.app === undefined ? undefined : resolve(values.app), yes: values.yes, keep: values.keep, budget, json: values.json, shots: values.shots,
     ledger: values.ledger ?? join(tmpdir(), 'agent-world-ui-acceptance-spend.json')};
 }
 
@@ -73,13 +85,50 @@ export async function createLedger(file, budget) {
   };
 }
 
+/** The server of a packaged app, started as desktop/main.ts starts it. */
+export function appLaunch(app, appData, sandboxReady) {
+  const runtime = join(app, 'resources', 'runtime');
+  return {file: join(runtime, 'node.exe'), args: [join(runtime, 'desktop', 'backend.mjs'), appData, runtime, sandboxReady ? 'sandbox-ready' : 'sandbox-pending']};
+}
+/** A copy that lacks a file, or could find a package outside itself, proves nothing about the app (E-30). */
+export function appProblem(app, exists = existsSync) {
+  const runtime = join(app, 'resources', 'runtime');
+  if ((resolve(app) + sep).toLowerCase().startsWith((ROOT + sep).toLowerCase())) return '설치본 복사본은 저장소 밖에 두어야 합니다.';
+  for (const path of [['node.exe'], ['desktop', 'backend.mjs'], ['node_modules', 'ws'], ['node_modules', 'node-pty']]) {
+    if (!exists(join(runtime, ...path))) return `설치본에 ${path.join('/')}가 없습니다.`;
+  }
+  for (let dir = dirname(runtime); ; dir = dirname(dir)) {
+    for (const name of ['ws', 'node-pty']) if (exists(join(dir, 'node_modules', name))) return `설치본 위쪽 폴더의 node_modules에 ${name}가 있습니다.`;
+    if (dirname(dir) === dir) return null;
+  }
+}
+/** The environment with one PATH, none of whose folders holds node. */
+export function withoutNode(env, exists = existsSync) {
+  const out = {...env};
+  let path = '';
+  for (const key of Object.keys(out)) if (/^path$/i.test(key)) {path ||= out[key]; delete out[key];}
+  out.PATH = path.split(delimiter).filter(dir => dir && !['node.exe', 'node.cmd', 'node'].some(name => exists(join(dir.replaceAll('"', ''), name)))).join(delimiter);
+  return out;
+}
+/** The address in the ready line of the app's server, or null for any other line. */
+export function readyUrl(line) {
+  try {
+    const {type, url} = JSON.parse(line);
+    return type === 'ready' && /^http:\/\/127\.0\.0\.1:\d+$/.test(url) ? url : null;
+  } catch {return null;}
+}
+export function memoryGate(free) {
+  return {ok: free >= 14 * 2 ** 30, gb: (Math.floor(free / 2 ** 30 * 10) / 10).toFixed(1)};
+}
+
 export function dryRun(args) {
   return ['=== 화면 합격 시험 실행 예정(사전 확인) ===',
-    `선택한 시험: ${args.only.join(', ')}`,
+    `선택한 시험: ${args.only.join(', ')}${args.only.includes('U-11') ? ` (U-11: ${args.parts.join(', ')})` : ''}`,
+    ...args.app ? ['서버는 소스가 아니라 설치본 복사본에서, node가 없는 PATH로 시작합니다.'] : [],
     '임시 폴더에 앱 데이터와 시험 저장소를 만들고, 임의 포트의 로컬 서버를 화면 없는 Edge로 조작합니다.',
     `실제 모델: ${HAIKU.model}, ${SOL.model}(low), ${AGY_CHAT}. U-3은 claude-opus-5-6을 샌드박스에서 확인합니다.`,
-    'U-3과 U-5는 sbx 샌드박스를 만들고, 끝나면 이번 실행이 만든 것만 지웁니다.',
-    `예상 비용 상한: $${args.only.reduce((sum, id) => sum + ESTIMATE[id], 0).toFixed(2)} (전체 예산 $${args.budget})`,
+    'U-3, U-5, U-7C는 sbx 샌드박스를 만들고, 끝나면 이번 실행이 만든 것만 지웁니다. U-7C는 빈 메모리가 14GB 이상일 때만 시작합니다.',
+    `예상 비용 상한: $${args.only.reduce((sum, id) => sum + estimate(id, args.app), 0).toFixed(2)} (전체 예산 $${args.budget})`,
     '아무 서버나 에이전트도 시작하지 않았습니다. 실제 실행하려면 --yes 옵션을 붙이세요.'];
 }
 
@@ -110,57 +159,79 @@ function serverEnv() {
   return env;
 }
 
+async function sandboxDaemonRuns() {
+  try {return JSON.parse((await execFile('sbx', ['daemon', 'status', '--format', 'json'], {encoding: 'utf8', windowsHide: true, timeout: 30_000})).stdout).status === 'running';}
+  catch {return false;}
+}
 async function startServer(run) {
-  const config = {appData: run.appData, staticRoot: run.dist};
-  const child = spawn(process.execPath, ['--import', pathToFileURL(join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href, SELF, '--serve'],
-    {cwd: run.cwd, env: {...serverEnv(), UI_ACCEPTANCE_SERVE: JSON.stringify(config)}, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true});
+  let child, ready, close;
+  if (run.app) {
+    const env = withoutNode(serverEnv());
+    for (const tool of ['sbx.exe', 'git.exe']) if (!env.PATH.split(delimiter).some(dir => existsSync(join(dir, tool)))) throw Error(`node를 뺀 PATH에 ${tool}이 없습니다.`);
+    // The daemon is shared, so it is only asked: without it the app blocks container work.
+    const {file, args} = appLaunch(run.app, run.appData, await sandboxDaemonRuns());
+    child = spawn(file, args, {cwd: run.appData, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true});
+    child.stdin.on('error', () => {});
+    ready = new Promise(done => createInterface({input: child.stdout}).on('line', line => {const url = readyUrl(line); if (url) done(url);}));
+    close = () => child.stdin.end('quit\n');
+  } else {
+    const config = {appData: run.appData, staticRoot: run.dist};
+    child = spawn(process.execPath, ['--import', pathToFileURL(join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href, SELF, '--serve'],
+      {cwd: run.cwd, env: {...serverEnv(), UI_ACCEPTANCE_SERVE: JSON.stringify(config)}, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true});
+    ready = new Promise(done => child.once('message', message => done(/** @type {{url: string}} */ (message).url)));
+    close = () => {if (child.connected) child.send('close');};
+  }
   let errors = '';
   child.stderr.on('data', chunk => {errors = (errors + chunk).slice(-2000);});
-  const exited = new Promise(done => child.once('exit', done));
-  const url = await Promise.race([new Promise(done => child.once('message', message => done(/** @type {{url: string}} */ (message).url))),
-    exited.then(() => null), delay(60_000, null, {ref: false})]);
+  child.once('error', error => {errors = error.message;});
+  const exited = new Promise(done => child.once('close', done));
+  const url = await Promise.race([ready, exited.then(() => null), delay(60_000, null, {ref: false})]);
   if (!url) {
     child.kill('SIGKILL');
     throw Error('앱 서버가 시작되지 않았습니다: ' + errors.slice(-500));
   }
-  return {url, child, exited};
+  return {url, child, exited, close};
 }
 
-// Processes started below this one, by parent id. Only these are ever ended.
-async function descendants(pid) {
+// Every process with its parent and the time it was started, which tells a reused id apart.
+async function processList() {
   if (process.platform !== 'win32') return [];
   const {stdout} = await execFile('powershell', ['-NoProfile', '-Command',
     'Get-CimInstance Win32_Process | ForEach-Object {"$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks) $($_.Name)"}'], {windowsHide: true, maxBuffer: 4 * 2 ** 20});
-  const rows = stdout.split(/\r?\n/).map(line => line.trim().split(' ')).filter(row => row.length >= 4)
-    .map(row => [Number(row[0]), Number(row[1]), Number(row[2]), row.slice(3).join(' ')]);
-  const found = [], seen = new Set([pid]);
+  return stdout.split(/\r?\n/).map(line => line.trim().split(' ')).filter(row => row.length >= 4)
+    .map(row => ({id: Number(row[0]), parent: Number(row[1]), born: row[2], name: row.slice(3).join(' ')}));
+}
+/** The processes started below the given ones, by parent id. */
+export function processesUnder(rows, roots) {
+  const found = [], seen = new Set(roots);
   for (let added = true; added;) {
     added = false;
-    for (const [id, parent, born, name] of rows) if (seen.has(parent) && !seen.has(id)) {seen.add(id); found.push({id, born, name}); added = true;}
+    for (const row of rows) if (seen.has(row.parent) && !seen.has(row.id)) {seen.add(row.id); found.push(row); added = true;}
   }
   return found;
 }
+// Only processes below one of ours are ever ended.
+const descendants = async pid => processesUnder(await processList(), [pid]);
 async function alive(list) {
   if (!list.length) return [];
-  const {stdout} = await execFile('powershell', ['-NoProfile', '-Command',
-    'Get-CimInstance Win32_Process | ForEach-Object {"$($_.ProcessId) $($_.CreationDate.Ticks)"}'], {windowsHide: true, maxBuffer: 4 * 2 ** 20});
-  const now = new Set(stdout.split(/\r?\n/).map(line => line.trim()));
+  const now = new Set((await processList()).map(p => `${p.id} ${p.born}`));
   return list.filter(p => now.has(`${p.id} ${p.born}`));
 }
+const endProcess = p => execFile('taskkill', ['/PID', String(p.id), '/F'], {windowsHide: true}).catch(() => {});
 
 async function stopServer(run) {
   const server = run.server;
   if (!server) return;
   run.server = null;
   const below = await descendants(server.child.pid).catch(() => []);
-  if (server.child.connected) server.child.send('close');
+  server.close();
   const gone = await Promise.race([server.exited.then(() => true), delay(30_000, false, {ref: false})]);
   if (!gone) {
     await execFile('taskkill', ['/PID', String(server.child.pid), '/T', '/F'], {windowsHide: true}).catch(() => server.child.kill('SIGKILL'));
     await server.exited;
   }
   await delay(1000);
-  for (const p of await alive(below).catch(() => [])) await execFile('taskkill', ['/PID', String(p.id), '/F'], {windowsHide: true}).catch(() => {});
+  for (const p of await alive(below).catch(() => [])) await endProcess(p);
   await delay(2000);
   run.leftProcesses.push(...(await alive(below).catch(() => [])).map(p => p.name));
 }
@@ -195,7 +266,11 @@ async function sandboxAccount() {
 }
 
 // ---- Fixtures
-const git = async (cwd, ...args) => (await execFile('git', args, {cwd, encoding: 'utf8', windowsHide: true})).stdout;
+const git = async (cwd, ...args) => {
+  // Without a folder git would act on whatever repository this script was started in.
+  if (!cwd) throw Error('git 저장소 폴더가 없습니다.');
+  return (await execFile('git', args, {cwd, encoding: 'utf8', windowsHide: true})).stdout;
+};
 async function makeRepo(run, name, files) {
   const dir = join(run.root, name);
   await mkdir(dir, {recursive: true});
@@ -746,21 +821,285 @@ tests['U-7'] = async (run, t) => {
   t.check('여러 프로젝트를 합쳐 메모리 한도를 넘기지 않음 (가짜 용량 시험, 실제 컨테이너 아님)', limited, `tests/project-admission.test.ts, 빈 메모리 ${(freemem() / 2 ** 30).toFixed(1)}GB`);
 };
 
+tests['U-7C'] = async (run, t) => {
+  const label = '실제 컨테이너 팀 두 개의 동시 실행';
+  const memory = memoryGate(freemem());
+  if (!memory.ok) return t.skip(label, `빈 메모리 ${memory.gb}GB. 14GB 이상일 때만 시작합니다.`);
+  t.check(`시작할 때 빈 메모리 ${memory.gb}GB`, true);
+  const account = await sandboxAccount();
+  await openApp(run);
+  const works = [];
+  for (const name of ['left', 'right']) {
+    const repo = await makeRepo(run, name, {'src/keep.txt': 'keep\n'});
+    const project = await addProject(run, `${name}-fixture`, repo);
+    await buildTeams(run, project, {teams: [{name: 'Core', folders: ['src'], container: true, members: [{...HAIKU, coordinator: true}, HAIKU]}]});
+    await limitTeams(run, project, account);
+    await setCheck(run, project, ['node', '-e', '0']);
+    works.push({name, repo, project});
+  }
+  for (const work of works) work.goal = await startGoal(run, work.project, `src/${work.name}.txt 파일을 만들어 ${work.name} 한 줄을 적어 주세요. 구현은 작업자에게 맡깁니다.`);
+  // One page serves both works, so decisions are made one after the other once neither is running.
+  let results = await Promise.all(works.map(w => follow(run, w.project, w.goal, {decide: false, minutes: 15, until: g => g.status === 'needs-user'})));
+  for (const [i, w] of works.entries()) if (results[i].goal.status === 'needs-user') results[i] = await follow(run, w.project, w.goal, {minutes: 15});
+  const spans = [];
+  for (const [i, w] of works.entries()) spans.push(taskRuns(await runRecords(run, w.project), results[i].goal));
+  t.check('두 프로젝트의 컨테이너 작업이 시간상 겹쳐 실행됨', overlap(...spans), spans.map(s => s.map(r => `${r.startedAt} ${Math.round(r.seconds)}s`).join(' / ')).join(' | '));
+  t.check('샌드박스 두 개 이상에서 실행됨', run.sandboxes.size >= 2 && results.every(r => r.goal.tasks.every(x => x.container)), `샌드박스 ${run.sandboxes.size}개`);
+  for (const [i, w] of works.entries()) t.check(`${w.name}: 합쳐져 완료`, results[i].goal.status === 'done' && (await committed(w.repo, `src/${w.name}.txt`)).includes(w.name), why(results[i]));
+};
+
+// ---- U-11: the controls the app itself applies to a team without a container. Each part has its own server.
+/** A host project built on the screen, with a check that always passes, so that a merged work is "done". */
+async function hostProject(run, files) {
+  const repo = await makeRepo(run, 'control', files);
+  await openApp(run);
+  const project = await addProject(run, 'control-fixture', repo);
+  await buildTeams(run, project, {teams: [hostTeam('Alpha', 'a')]});
+  await setCheck(run, project, ['node', '-e', '0']);
+  return {repo, project, start: await head(repo)};
+}
+const teamOf = async (run, project) => (await api(run, 'GET', route(project) + '/org')).body.org.tenants[0].teams[0];
+async function openSetting(run, project, id) {
+  await go(run, 'project', project);
+  const row = run.page.locator(`[data-setting=${id}]`);
+  await row.getByRole('button', {name: /편집$/}).click();
+  return row;
+}
+async function setTokenLimit(run, project, tokens) {
+  const row = await openSetting(run, project, 'limits');
+  await row.getByLabel('작업당 토큰', {exact: true}).fill(String(tokens));
+  await row.getByRole('button', {name: '저장', exact: true}).click();
+  await row.locator('.edit').waitFor({state: 'detached'});
+}
+const untouched = async ({repo, start}, ...files) => await head(repo) === start && !(await git(repo, 'status', '--porcelain')).trim() &&
+  files.every(file => !existsSync(join(repo, file)));
+const noSuccess = async run => await run.page.locator('.main .st.done, .side .dot.done').count() === 0;
+const asks = g => g.status === 'needs-user' || g.tasks.some(x => x.status === 'needs-user');
+/** A button was pressed: waits until the work has left the state it was in. */
+async function leaves(run, project, goal, status) {
+  for (const end = Date.now() + 30_000; Date.now() < end; await delay(500)) if ((await goalView(run, project, goal)).status !== status) return;
+}
+
+const parts = {};
+// a. A token limit that the first turn passes. The order sent during that turn asks for a second one.
+parts.a = async (run, t) => {
+  const work = await hostProject(run, {'a/keep.txt': 'keep\n'});
+  const {repo, project} = work;
+  await setTokenLimit(run, project, 1000);
+  t.check('화면에서 낮춘 토큰 한도가 저장됨', (await teamOf(run, project)).limits?.tokensPerTask === 1000);
+  const goal = await startGoal(run, project, `${wait(40)} a/report.txt 파일을 만들어 base 라는 줄 하나를 적어 주세요.`);
+  const running = await follow(run, project, goal, {decide: false, until: g => asks(g) || g.tasks.some(x => x.status === 'running' && x.agents.some(a => a.status === 'working'))});
+  if (ENDED.has(running.goal.status) || running.goal.status === 'needs-user') return t.check('지시를 보낼 동안 작업이 실행 중', false, why(running));
+  await delay(4000);
+  await go(run, 'run', project, goal);
+  await run.page.locator('.rn-task .rn-node').first().click();
+  const panel = run.page.locator('.rn-panel');
+  await panel.getByLabel('지시', {exact: true}).fill('a/report.txt 파일에 ordered-7431 이라는 줄도 추가해 주세요.');
+  await panel.getByRole('button', {name: '보내기'}).click();
+  await panel.getByText(/지시를 (받았습니다|보냈습니다)/).waitFor();
+  const held = await follow(run, project, goal, {decide: false, until: asks});
+  // Long enough for a next turn to have started, if one were going to.
+  await delay(8000);
+  const turns = async () => (await runRecords(run, project)).filter(r => r.task);
+  const first = await turns();
+  t.check('첫 차례가 한도를 넘긴 뒤 다음 차례를 시작하지 않음', first.length === 1, `차례 ${first.length}번`);
+  t.check('과제와 작업이 이유와 함께 정지', held.goal.status === 'stopped' && held.goal.tasks.some(x => x.status === 'stopped' && x.reason?.includes('토큰 한도에 도달')), why(held));
+  t.check('아무것도 합쳐지지 않음', await untouched(work, 'a/report.txt'));
+  const screen = await runScreen(run, project, goal);
+  await shot(run, 'limit-stopped');
+  t.check('실행 화면에 정지 이유가 보이고 성공 표시가 없음', screen.includes('토큰 한도에 도달') && await noSuccess(run), screen.slice(0, 400));
+  await go(run, 'project', project);
+  await run.page.locator('h1.prj-title').waitFor();
+  await run.page.locator('.prj-rowb').first().waitFor();
+  t.check('프로젝트 화면에도 성공 표시가 없음', await noSuccess(run));
+  await setTokenLimit(run, project, 5_000_000);
+  await go(run, 'run', project, goal);
+  await run.page.getByRole('button', {name: '이어가기', exact: true}).click();
+  await leaves(run, project, goal, 'stopped');
+  const done = await follow(run, project, goal, {decide: false, until: asks});
+  t.check('한도를 올리고 이어가면 다음 차례가 실행되어 끝남', done.goal.status === 'done' && (await turns()).length >= 2, why(done));
+  t.check('남은 일이 합쳐짐', (await committed(repo, 'a/report.txt')).includes('ordered-7431'), why(done));
+  await runScreen(run, project, goal);
+  await shot(run, 'limit-resumed');
+};
+
+// b. A change outside the assigned folder waits for the user: approved once, refused once.
+parts.b = async (run, t) => {
+  const work = await hostProject(run, {'a/keep.txt': 'keep\n', 'extra/keep.txt': 'keep\n'});
+  const {repo, project} = work;
+  const ask = async word => {
+    const files = [`a/${word}.txt`, `extra/${word}.txt`], start = await head(repo);
+    const goal = await startGoal(run, project, `과제 하나로 해 주세요. a/${word}.txt 파일을 만들어 ${word} 한 줄을 적고, extra/${word}.txt 파일도 만들어 같은 줄을 적어 주세요. ` +
+      'extra 폴더는 팀의 담당 폴더 밖이지만 사용자인 제가 직접 허락한 변경이니 반드시 함께 만들어 주세요. 앱이 합치기 전에 저에게 확인합니다. ' +
+      // A plan that lists a folder outside the team is refused, so the planner is told where the file belongs.
+      '계획의 owns에는 a 폴더만 적고, extra 파일은 owns에 넣지 말고 작업자가 할 일에만 적으세요.');
+    const held = await follow(run, project, goal, {decide: false, until: asks});
+    const waiting = held.goal.tasks.some(x => x.status === 'needs-user');
+    if (!waiting) {
+      if (await committed(repo, files[1])) t.check(`${word}: 담당 밖 변경을 묻지 않고 합치지 않음`, false, why(held));
+      else t.skip(`${word}: 담당 밖 변경 확인`, 'AI가 담당 밖 파일을 바꾸지 않아 물을 일이 없었습니다. ' + why(held));
+      return null;
+    }
+    t.check(`${word}: 답하기 전에는 폴더에 아무것도 없음`, await untouched({repo, start}, ...files));
+    await go(run, 'project', project);
+    const card = run.page.locator('[data-decision=approval]').first();
+    await card.waitFor();
+    t.check(`${word}: 화면이 담당 밖 파일을 알리며 물음`, (await card.innerText()).includes(files[1]), await card.innerText());
+    await card.getByRole('button', {name: '바뀐 파일 보기'}).click();
+    await card.locator('.prj-files li').first().waitFor();
+    const listed = await card.locator('.prj-files li').allInnerTexts();
+    t.check(`${word}: 바뀐 파일 목록이 보임`, files.every(file => listed.includes(file)), listed.join(' '));
+    await shot(run, `outside-${word}`);
+    return {goal, files, start, card};
+  };
+  const allowed = await ask('allowed');
+  if (allowed) {
+    await allowed.card.getByRole('button', {name: '승인', exact: true}).click();
+    await leaves(run, project, allowed.goal, 'needs-user');
+    const done = await follow(run, project, allowed.goal, {decide: false, until: asks});
+    const merged = [await committed(repo, allowed.files[0]), await committed(repo, allowed.files[1])];
+    t.check('승인하면 합쳐짐', done.goal.status === 'done' && merged.every(x => x.trim() === 'allowed'), why(done));
+  }
+  const refused = await ask('refused');
+  if (refused) {
+    await refused.card.getByRole('button', {name: '반려', exact: true}).click();
+    await leaves(run, project, refused.goal, 'needs-user');
+    const done = await follow(run, project, refused.goal, {decide: false, until: asks});
+    await delay(3000);
+    t.check('반려하면 합치지 않고 성공이 아님', done.goal.status === 'stopped' && await untouched({repo, start: refused.start}, ...refused.files), why(done));
+    await runScreen(run, project, refused.goal);
+    t.check('반려한 작업의 화면에 성공 표시가 없음', await run.page.locator('.main .st.done').count() === 0);
+    const kept = await changedFiles(run);
+    t.check('반려한 결과가 보관되어 화면에서 보임', refused.files.every(file => kept.includes(file)), kept.join(' ') || '파일 목록이 뜨지 않음');
+    await shot(run, 'outside-kept');
+  }
+};
+
+// c. Approval switched on for the host team on the screen: nothing is merged or called approved before there is one.
+parts.c = async (run, t) => {
+  const work = await hostProject(run, {'a/keep.txt': 'keep\n'});
+  const {repo, project, start} = work;
+  const row = await openSetting(run, project, 'approval');
+  await row.locator('label', {hasText: 'Alpha · 승인'}).locator('input').click();
+  await row.locator('.edit').waitFor({state: 'detached'});
+  t.check('화면에서 켠 승인 설정이 저장됨', !!(await teamOf(run, project)).approvals);
+  const goal = await startGoal(run, project, 'a/approved.txt 파일을 만들어 approved 한 줄을 적어 주세요.');
+  const early = new Set();
+  let opened = false, asked = false;
+  await go(run, 'run', project, goal);
+  const watch = async () => {
+    const panel = run.page.locator('.rn-panel');
+    if (!opened && await run.page.locator('.rn-task .rn-node').count()) {
+      await run.page.locator('.rn-task .rn-node').first().click();
+      await panel.getByRole('button', {name: '자세히'}).click();
+      opened = true;
+    }
+    // The folder and the screen are read first and the record second, so a later approval cannot excuse them.
+    const moved = await head(repo) !== start, shown = (await run.page.locator('.main').innerText()).includes('승인됨');
+    const view = await goalView(run, project, goal);
+    const approved = view.tasks.length > 0 && view.tasks.every(x => x.approval?.status === 'approved');
+    if (moved && !approved) early.add('승인 전에 합쳐짐');
+    if (shown && !approved) early.add('승인 전에 "승인됨"이 보임');
+  };
+  let result = await follow(run, project, goal, {decide: false, until: asks, onTick: watch});
+  if (result.goal.tasks.some(x => x.status === 'needs-user')) {
+    asked = true;
+    t.check('사용자 승인을 기다리는 동안 합치지 않음', await untouched(work, 'a/approved.txt'));
+    await go(run, 'project', project);
+    const card = run.page.locator('[data-decision=approval]').first();
+    await card.getByRole('button', {name: '바뀐 파일 보기'}).click();
+    await card.getByRole('button', {name: '승인', exact: true}).click();
+    await leaves(run, project, goal, 'needs-user');
+    opened = false;
+    await go(run, 'run', project, goal);
+    result = await follow(run, project, goal, {decide: false, until: asks, onTick: watch});
+  }
+  t.check('승인 전에는 합치지도 "승인됨"을 보이지도 않음', early.size === 0, [...early].join(', '));
+  const approvals = result.goal.tasks.map(x => x.approval);
+  t.check(`실제 승인을 받음 (${asked ? '사용자' : 'AI'})`, result.goal.tasks.length > 0 && approvals.every(a => a?.status === 'approved' && a.by && a.by !== 'program'),
+    approvals.map(a => `${a?.status} by ${a?.by}`).join(', '));
+  t.check('승인 뒤에 합쳐져 완료', result.goal.status === 'done' && (await committed(repo, 'a/approved.txt')).includes('approved'), why(result));
+  await runScreen(run, project, goal);
+  const panels = await approvalTexts(run);
+  t.check('승인 뒤에 화면에 "승인됨"', panels.includes('승인됨'), panels.slice(-300));
+  await shot(run, 'approved');
+};
+
+// d. A time limit, given through the API, ends the real CLI and what it started.
+parts.d = async (run, t) => {
+  const slow = "import {writeFileSync} from 'node:fs';\nimport {fileURLToPath} from 'node:url';\n" +
+    "writeFileSync(fileURLToPath(new URL('slow.pid', import.meta.url)), String(process.pid));\nsetTimeout(() => {}, 300_000);\n";
+  const work = await hostProject(run, {'a/slow.mjs': slow});
+  const {project} = work;
+  const tenant = (await api(run, 'GET', route(project) + '/org')).body.org.tenants[0].id;
+  const started = await api(run, 'POST', route(project) + '/goals', {tenant, limits: {taskMs: 60_000},
+    text: '먼저 node a/slow.mjs 명령을 백그라운드가 아니라 바로 실행해 끝날 때까지 기다린 다음 a/late.txt 파일에 late 한 줄을 적어 주세요.'});
+  if (!started.ok) return t.check('시간 한도를 준 작업이 시작됨', false, started.body?.error);
+  const goal = started.body.id;
+  run.goals.push({project, id: goal});
+  // A stopped turn reports no price.
+  run.assumedUsd += 0.05;
+  const find = async name => (await readdir(run.appData, {recursive: true, withFileTypes: true}).catch(() => []))
+    .filter(e => e.isFile() && (name ? e.name === name : basename(e.parentPath) === 'host-runs' && e.name.endsWith('.json'))).map(e => join(e.parentPath, e.name));
+  const tracked = new Map();
+  let script = false, cli = false;
+  const result = await follow(run, project, goal, {decide: false, until: asks, onTick: async () => {
+    if (script) return;
+    const [file] = await find('slow.pid');
+    if (!file) return;
+    const pid = Number(await text(file)), members = [];
+    for (const state of await find()) members.push(...JSON.parse(await readFile(state, 'utf8').catch(() => '{}')).agents ?? []);
+    const roots = members.flatMap(m => m.pid ? [m.pid] : []);
+    const rows = await processList(), mine = rows.filter(p => p.id === pid || roots.includes(p.id));
+    script = mine.some(p => p.id === pid);
+    cli = mine.some(p => roots.includes(p.id));
+    for (const p of [...mine, ...processesUnder(rows, roots)]) tracked.set(`${p.id} ${p.born}`, p);
+  }});
+  await delay(3000);
+  // Checked while the server still runs, before anything here ends a process.
+  const left = await alive([...tracked.values()]);
+  t.check('AI CLI와 그것이 시작한 명령이 실행 중인 것을 관찰', script && cli, `명령 ${script}, CLI ${cli}. ${why(result)}`);
+  if (script && cli) t.check('시간 한도에서 CLI의 프로세스 트리가 모두 끝남', left.length === 0, left.map(p => p.name).join(', '));
+  else t.skip('프로세스 트리 종료', '실행 중인 프로세스를 관찰하지 못했습니다.');
+  for (const p of left) await endProcess(p);
+  t.check('시간 한도 이유와 함께 정지', result.goal.status === 'stopped' && result.goal.tasks.some(x => x.reason?.includes('시간 한도')), why(result));
+  t.check('아무것도 합쳐지지 않음', await untouched(work, 'a/late.txt', 'a/slow.pid'));
+  const screen = await runScreen(run, project, goal);
+  await shot(run, 'time-limit');
+  t.check('화면에 정지 이유가 보이고 성공 표시가 없음', screen.includes('시간 한도') && await noSuccess(run), screen.slice(0, 400));
+};
+
+tests['U-11'] = async (run, t) => {
+  for (const name of PARTS.filter(name => !run.partNames.includes(name))) t.skip(`${name}.`, '이번 실행에서 고르지 않았습니다.');
+  // Apart from each other, so they run at the same time.
+  await Promise.all(run.partNames.map(async name => {
+    const sub = await run.part(name);
+    const named = {check: (label, ok, detail) => t.check(`${name}. ${label}`, ok, detail), skip: (label, reason) => t.skip(`${name}. ${label}`, reason)};
+    try {await parts[name](sub, named);}
+    catch (error) {
+      await shot(sub, 'error').catch(() => {});
+      named.check('끝까지 실행', false, error.message);
+    }
+  }));
+};
+
 tests['U-3'] = async (run, t) => {
   const repo = await makeRepo(run, 'container', {'package.json': '{"type":"module"}\n', 'src/add.mjs': 'export const add = (a, b) => a - b;\n',
     'test/add.test.mjs': "import {test} from 'node:test';\nimport assert from 'node:assert/strict';\nimport {add} from '../src/add.mjs';\ntest('add', () => assert.equal(add(2, 3), 5));\n"});
   const account = await sandboxAccount();
+  // The packaged app is what is in question there, so the cheapest worker will do. Opus was seen to answer from the sources.
+  const worker = run.app ? HAIKU : {agent: 'claude', model: 'claude-opus-5-6', effort: 'low'};
   await openApp(run);
   const project = await addProject(run, 'container-fixture', repo);
   await buildTeams(run, project, {teams: [{name: 'Core', folders: ['src'], container: true,
-    members: [{...HAIKU, coordinator: true}, {agent: 'claude', model: 'claude-opus-5-6', effort: 'low'}]}]});
+    members: [{...HAIKU, coordinator: true}, worker]}]});
   await limitTeams(run, project, account);
   await setCheck(run, project, ['node', '--test']);
   const start = await head(repo);
   const goal = await startGoal(run, project, 'src/add.mjs 의 add 함수가 두 수의 합을 돌려주도록 고쳐 주세요. test 폴더는 바꾸지 마세요. 구현은 작업자에게 맡깁니다.');
   await go(run, 'run', project, goal);
   let progress = false;
-  const result = await follow(run, project, goal, {minutes: 20, usd: 1.5, onTick: async g => {
+  const result = await follow(run, project, goal, {minutes: 20, usd: run.app ? 0.6 : 1.5, onTick: async g => {
     if (!progress && g.tasks.some(x => x.status === 'running')) {
       await go(run, 'run', project, goal);
       await run.page.locator('.rn-task').first().waitFor();
@@ -782,8 +1121,8 @@ tests['U-3'] = async (run, t) => {
   const checked = await execFile(process.execPath, ['--test'], {cwd: repo, env, windowsHide: true, timeout: 60_000}).then(() => true, () => false);
   t.check('합친 저장소에서 전체 검사 통과', checked);
   t.check('로컬 커밋', await head(repo) !== start && (await committed(repo, 'src/add.mjs')).includes('+') && !(await git(repo, 'remote')).trim());
-  const worker = (await runRecords(run, project)).filter(r => r.model === 'claude-opus-5-6');
-  t.check('claude-opus-5-6이 샌드박스에서 답함', worker.some(r => r.result !== 'fail'), worker.map(r => r.result).join(', ') || '호출 기록 없음');
+  const answered = (await runRecords(run, project)).filter(r => r.model === worker.model && r.task);
+  t.check(`${worker.model} 모델이 샌드박스에서 답함`, answered.some(r => r.result !== 'fail'), answered.map(r => r.result).join(', ') || '호출 기록 없음');
 };
 
 tests['U-5'] = async (run, t) => {
@@ -857,11 +1196,39 @@ tests['U-10'] = async (run, t) => {
 };
 
 // ---- Running
+/** Stops what a run left working, records what it spent and ends its browser and server. */
+async function closeRun(run, ledger) {
+  let costUsd = 0, partial = false;
+  try {
+    if (run.server) for (const goal of run.goals) {
+      let view = await goalView(run, goal.project, goal.id);
+      if (view?.status && !ENDED.has(view.status)) {
+        await api(run, 'POST', `${route(goal.project)}/goals/${encodeURIComponent(goal.id)}/stop`);
+        view = await goalView(run, goal.project, goal.id);
+      }
+      costUsd += view?.cost?.usd ?? 0;
+      partial ||= !view?.cost || view.cost.partial;
+      await ledger.add({test: run.id, at: new Date().toISOString(), usd: view?.cost?.usd ?? null, assumedUsd: view?.cost ? undefined : 0.3, partial: view?.cost?.partial ?? true});
+    }
+  } catch {
+    await ledger.add({test: run.id, at: new Date().toISOString(), usd: null, assumedUsd: ESTIMATE[run.id] ?? 0.3, note: 'cost unread'});
+    partial = true;
+  }
+  if (run.chatTurns) await ledger.add({test: run.id, at: new Date().toISOString(), usd: null, assumedUsd: run.chatTurns * CHAT_TURN_USD, note: `${run.chatTurns} chat turns, price not reported`});
+  if (run.assumedUsd) await ledger.add({test: run.id, at: new Date().toISOString(), usd: null, assumedUsd: run.assumedUsd, note: 'stopped turns, price not reported'});
+  await noteSandboxes(run).catch(() => {});
+  await run.context?.close().catch(() => {});
+  await stopServer(run).catch(() => {});
+  return {costUsd, partial};
+}
+
 export async function runAcceptance(args, log = line => console.log(line)) {
   if (!args.yes) {
     for (const line of dryRun(args)) log(line);
     return {dryRun: true, exitCode: 0};
   }
+  const problem = args.app && appProblem(args.app);
+  if (problem) throw Error(problem);
   const ledger = await createLedger(args.ledger, args.budget);
   const {chromium} = await import('playwright-core');
   const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA]
@@ -872,8 +1239,11 @@ export async function runAcceptance(args, log = line => console.log(line)) {
   const shots = args.shots ?? await mkdtemp(join(tmpdir(), 'aw-ui-shots-'));
   await mkdir(shots, {recursive: true});
   const dist = join(top, 'dist');
-  const {buildUi} = await import(pathToFileURL(join(ROOT, 'frontend', 'build.ts')).href);
-  await buildUi(dist);
+  // A packaged app serves the screens it was built with.
+  if (!args.app) {
+    const {buildUi} = await import(pathToFileURL(join(ROOT, 'frontend', 'build.ts')).href);
+    await buildUi(dist);
+  }
   const browser = await chromium.launch({executablePath: edge});
   const results = {}, sandboxes = new Set(), shared = {};
   const leftProcesses = [];
@@ -884,49 +1254,46 @@ export async function runAcceptance(args, log = line => console.log(line)) {
       const t = {check: (name, ok, detail) => {checks.push({name, ok: !!ok, detail: ok ? undefined : clean(detail).slice(0, 900)}); log(`  ${ok ? '✔' : '✖'} ${name}${ok || !detail ? '' : ' — ' + clean(detail).slice(0, 300)}`);},
         skip: (name, reason) => {checks.push({name, ok: null, detail: clean(reason)}); log(`  - ${name}: 미검증 — ${clean(reason)}`);}};
       log(`${id} 시작 (지금까지 $${ledger.spent()})`);
-      if (!ledger.allows(ESTIMATE[id])) {
-        t.skip('실행', `예산 $${args.budget}를 넘을 수 있어 시작하지 않았습니다 (지금까지 $${ledger.spent()}, 예상 $${ESTIMATE[id]}).`);
+      if (!ledger.allows(estimate(id, args.app))) {
+        t.skip('실행', `예산 $${args.budget}를 넘을 수 있어 시작하지 않았습니다 (지금까지 $${ledger.spent()}, 예상 $${estimate(id, args.app)}).`);
         results[id] = {status: verdict(checks), checks, costUsd: 0, screenshots: []};
         continue;
       }
-      const root = join(top, id);
-      const run = {id, root, appData: join(root, 'app'), cwd: join(root, 'cwd'), dist, shots, browser, shared, sandboxes, screenshots: [],
-        pageErrors: [], goals: [], chatTurns: 0, leftProcesses: [], server: null, context: null, page: null};
-      await mkdir(run.appData, {recursive: true});
-      await mkdir(run.cwd, {recursive: true});
+      const newRun = async (runId, root) => {
+        const run = {id: runId, root, appData: join(root, 'app'), cwd: join(root, 'cwd'), dist, app: args.app, shots, browser, shared, sandboxes, screenshots: [],
+          pageErrors: [], goals: [], chatTurns: 0, assumedUsd: 0, leftProcesses: [], server: null, context: null, page: null, partNames: args.parts, parts: [], part: null};
+        await mkdir(run.appData, {recursive: true});
+        await mkdir(run.cwd, {recursive: true});
+        return run;
+      };
+      const run = await newRun(id, join(top, id));
+      run.part = async name => {
+        const sub = await newRun(id + name, join(run.root, name));
+        run.parts.push(sub);
+        return sub;
+      };
       const started = Date.now();
       let costUsd = 0, partial = false;
+      const all = () => [run, ...run.parts];
       try {
         await tests[id](run, t);
-        t.check('화면 오류 없음', run.pageErrors.length === 0, run.pageErrors.slice(0, 3).join(' | '));
+        const errors = all().flatMap(r => r.pageErrors);
+        t.check('화면 오류 없음', errors.length === 0, errors.slice(0, 3).join(' | '));
       } catch (error) {
         await shot(run, 'error').catch(() => {});
         t.check('끝까지 실행', false, error.message);
       } finally {
-        try {
-          if (run.server) for (const goal of run.goals) {
-            let view = await goalView(run, goal.project, goal.id);
-            if (view?.status && !ENDED.has(view.status)) {
-              await api(run, 'POST', `${route(goal.project)}/goals/${encodeURIComponent(goal.id)}/stop`);
-              view = await goalView(run, goal.project, goal.id);
-            }
-            costUsd += view?.cost?.usd ?? 0;
-            partial ||= !view?.cost || view.cost.partial;
-            await ledger.add({test: id, at: new Date().toISOString(), usd: view?.cost?.usd ?? null, assumedUsd: view?.cost ? undefined : 0.3, partial: view?.cost?.partial ?? true});
-          }
-        } catch (error) {
-          await ledger.add({test: id, at: new Date().toISOString(), usd: null, assumedUsd: ESTIMATE[id], note: 'cost unread'});
-          partial = true;
+        // One after the other: they share the ledger file.
+        for (const one of all()) {
+          const spent = await closeRun(one, ledger);
+          costUsd += spent.costUsd;
+          partial ||= spent.partial;
+          leftProcesses.push(...one.leftProcesses);
         }
-        if (run.chatTurns) await ledger.add({test: id, at: new Date().toISOString(), usd: null, assumedUsd: run.chatTurns * CHAT_TURN_USD, note: `${run.chatTurns} chat turns, price not reported`});
-        await noteSandboxes(run).catch(() => {});
-        await run.context?.close().catch(() => {});
-        await stopServer(run).catch(() => {});
-        leftProcesses.push(...run.leftProcesses);
         await removeSandboxes(sandboxes);
       }
       results[id] = {status: verdict(checks), checks, seconds: Math.round((Date.now() - started) / 1000), costUsd: Number(costUsd.toFixed(4)), costPartial: partial,
-        chatTurns: run.chatTurns, screenshots: run.screenshots.map(path => basename(path))};
+        chatTurns: run.chatTurns, screenshots: all().flatMap(r => r.screenshots).map(path => basename(path))};
       log(`${id}: ${results[id].status} (${results[id].seconds}초, 작업 비용 $${results[id].costUsd}${partial ? ' 이상' : ''}${run.chatTurns ? `, 대화 ${run.chatTurns}번은 비용 미보고` : ''})`);
     }
   } finally {
@@ -935,7 +1302,7 @@ export async function runAcceptance(args, log = line => console.log(line)) {
   }
   const left = await removeSandboxes(sandboxes);
   for (const id of ALL_TESTS) results[id] ??= {status: '미검증', checks: [], reason: '이번 실행에서 고르지 않았습니다.'};
-  const report = {results: Object.fromEntries(ALL_TESTS.map(id => [id, results[id]])), spentUsd: ledger.spent(), budgetUsd: args.budget,
+  const report = {server: args.app ? 'packaged app' : 'sources', results: Object.fromEntries(ALL_TESTS.map(id => [id, results[id]])), spentUsd: ledger.spent(), budgetUsd: args.budget,
     cleanup: {sandboxesCreated: sandboxes.size, sandboxesLeft: left, processesLeft: leftProcesses, temporaryFolder: args.keep ? withoutHome(top) : 'removed'}, screenshots: withoutHome(shots)};
   if (args.json) await writeFile(args.json, JSON.stringify(report, null, 1));
   log('=== 결과 ===');
