@@ -116,11 +116,6 @@ export function ProjectPage({projectId}: {projectId: string}) {
   }
 
   return <section data-screen="project" data-project={projectId}>
-    <div className="prj-crumb">
-      <span>{t.projects}</span>
-      <span aria-hidden="true">/</span>
-      <span className="prj-clip" title={project.name}>{project.name}</span>
-    </div>
     <h1 className="prj-title">{project.name}</h1>
 
     <div className="prj-cols">
@@ -151,6 +146,8 @@ export function ProjectPage({projectId}: {projectId: string}) {
 
         {startError && <div role="alert" className="err sm prj-note-row">{startError}</div>}
 
+        <Decisions projectId={projectId} items={decisions} onChanged={refreshAfterDecision} />
+
         {project.git.state === 'missing' && (
           <div role="alert" className="prj-banner prj-bad sm">
             <span>{t.missingFolderBanner}</span>
@@ -176,8 +173,6 @@ export function ProjectPage({projectId}: {projectId: string}) {
         )}
 
         {dirty && <div role="status" className="note sm prj-note-row">{t.dirtyBanner}</div>}
-
-        <Decisions projectId={projectId} items={decisions} onChanged={refreshAfterDecision} />
 
         <div className="sect">
           <h2>{t.works}</h2>

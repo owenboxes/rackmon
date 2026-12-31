@@ -52,6 +52,9 @@ export const words = dict({
   openWork: '작업 열기',
 
   team: '팀',
+  containerTeam: '컨테이너',
+  hostTeam: 'PC에서 실행',
+  agentCount: (n: number) => `에이전트 ${n}개`,
   teamSummary: (teams: number, agents: number, containers: number) =>
     `팀 ${teams}개, 에이전트 ${agents}개, 컨테이너 ${containers}개`,
   noTeamSummary: '팀이 아직 없습니다. 프리셋에서 골라 시작하세요.',
@@ -164,6 +167,9 @@ export const words = dict({
   openWork: 'Open work',
 
   team: 'Team',
+  containerTeam: 'Container',
+  hostTeam: 'Runs on PC',
+  agentCount: n => `${n} agent(s)`,
   teamSummary: (teams, agents, containers) =>
     `${teams} team(s), ${agents} agent(s), ${containers} container(s)`,
   noTeamSummary: 'No team yet. Start from a preset.',

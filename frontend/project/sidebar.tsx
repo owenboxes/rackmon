@@ -211,7 +211,7 @@ export function ProjectSidebar({
     : folderLabel(project.rootCwd);
   const total = roi ? roiTotal(roi) : null;
 
-  return <aside>
+  return <aside className="prj-side">
     <div className="prj-tcard">
       <h2>{t.team}</h2>
       <p className="mute sm">
@@ -219,6 +219,11 @@ export function ProjectSidebar({
           ? t.teamSummary(project.team.teams, project.team.agents, project.team.containerTeams)
           : t.noTeamSummary}
       </p>
+      {tenant && <div className="prj-teams">{tenant.teams.map(team => <div className="prj-team" key={team.id}>
+        <span className="grow">{team.name}<span className={usesContainer(team) ? 'prj-team-kind mute sm' : 'prj-team-kind note sm'}>
+          {usesContainer(team) ? t.containerTeam : t.hostTeam}</span></span>
+        <span className="mute sm">{t.agentCount(team.members.length + (team.coordinator ? 1 : 0))}</span>
+      </div>)}</div>}
       {orgError !== undefined && <Failed error={orgError} retry={() => void onReloadOrg()} />}
       <Button kind={project.team.teams > 0 ? 'sec' : 'pri'} onClick={() => navigate({view: 'build', project: project.id})}>
         {t.setupTeam}

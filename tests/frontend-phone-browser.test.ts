@@ -205,8 +205,8 @@ test('chat on phone: composer reachable above keyboard, long code scrolls in box
   await shot(page, '05-chat-landscape-844x390-en-light');
 });
 
-test('project on phone: decisions first, settings below works, buttons reachable, all scenarios fit', {skip}, async t => {
-  // needs-user at 360x740 light Korean: Decisions MUST be above composer, settings below works.
+test('project on phone: composer then decisions, settings below works, buttons reachable, all scenarios fit', {skip}, async t => {
+  // F22: needs-user at 360x740 light Korean: decisions follow the composer, settings follow works.
   {
     const {page, go} = await open(t, 'needs-user', {width: 360, height: 740, lang: 'ko', theme: 'light'});
     await go(projectHash);
@@ -220,7 +220,8 @@ test('project on phone: decisions first, settings below works, buttons reachable
       const settings = document.querySelector('[data-screen=project] aside')!.getBoundingClientRect();
       return {decisions, composer, works, settings};
     });
-    assert.ok(pos.decisions.bottom <= pos.composer.top + 2, `decisions first: ${pos.decisions.bottom} <= ${pos.composer.top}`);
+    assert.ok(pos.composer.bottom <= pos.decisions.top + 2, `composer before decisions: ${pos.composer.bottom} <= ${pos.decisions.top}`);
+    assert.ok(pos.decisions.bottom <= pos.works.top + 2, `decisions before works: ${pos.decisions.bottom} <= ${pos.works.top}`);
     assert.ok(pos.settings.top >= pos.works.bottom - 2, `settings below works: ${pos.settings.top} >= ${pos.works.bottom}`);
     assert.equal(await fitsNoSideScroll(page), '');
     assert.deepEqual(await checkTouchAndInputs(page), []);

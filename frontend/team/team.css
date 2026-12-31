@@ -33,7 +33,23 @@
 .tm-lines{display:block}
 .tm-lines>span{display:block;margin-bottom:8px}
 .tm-notes{display:grid;gap:4px;margin-top:10px}
+/* Team-only rules: the run graph shares tree classes but has its own layout. */
+[data-screen=team] h1{font-size:20px;margin-bottom:6px}
+[data-screen=team] .tm-crumb{margin-bottom:10px}
+[data-screen=team] .tm-presets button{background:var(--card);border-color:transparent;text-align:left}
+[data-screen=team] .tm-presets [aria-pressed=true]{background:var(--onbg);border-color:var(--on)}
+[data-screen=team] .tm-teams{width:100%}
+[data-screen=team] .tm-col{flex:1;min-width:326px;padding:20px 8px 0}
+[data-screen=team] .tm-box{width:100%;background:var(--field);border:1px dashed var(--warn)}
+[data-screen=team] .tm-box.on{border:1px solid var(--on);background:var(--card)}
+[data-screen=team] .tm-box>.note{display:block;padding:8px;border-radius:8px;background:var(--card)}
+[data-screen=team] .tm-node{background:var(--field);border:0}
+[data-screen=team] .tm-topnode{width:310px;background:var(--card);border:1px solid var(--line)}
+[data-screen=team] .tm-foot{border-top:0;margin-top:20px;padding-top:0}
+.aw[data-list=closed] [data-screen=team] .tm-col{min-width:346px}
 @media(max-width:779px),(max-height:500px){
+  [data-screen=team] .tm-col{min-width:0;padding:0}
+  [data-screen=team] .tm-col+.tm-col{padding-top:14px}
   .tm-crumb{margin:0 0 10px;gap:2px}
   .tm-crumb button{padding:8px 6px}
   .tm-presets{grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:8px;margin:12px 0 16px}
