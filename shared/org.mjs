@@ -8,7 +8,8 @@ export function relationsOf(org) {
   for (const tenant of org.tenants) {
     triples.push([tenant.id, 'topCoordinator', tenant.topCoordinator.id]);
     for (const team of tenant.teams) {
-      triples.push([tenant.id, 'hasTeam', team.id], [team.id, 'coordinator', team.coordinator.id]);
+      triples.push([tenant.id, 'hasTeam', team.id]);
+      if (team.coordinator) triples.push([team.id, 'coordinator', team.coordinator.id]);
       for (const role of team.members) triples.push([team.id, 'hasMember', role.id]);
       for (const path of team.owns) triples.push([team.id, 'owns', path]);
     }
@@ -145,11 +146,21 @@ export function validateOrg(value) {
     switches(t.accountSwitch, path + '.accountSwitch');
     const owners = [];
     each(t.teams, path + '.teams', (team, p) => {
-      if (!object(team, p, ['id', 'name', 'owns', 'coordinator', 'members', 'limits', 'approvals'])) return;
+      if (!object(team, p, ['id', 'name', 'owns', 'container', 'coordinator', 'members', 'limits', 'approvals'])) return;
       id(team.id, p, 'team');
       if (!nonempty(team.name)) error(p + '.name', '팀 이름이 필요합니다.');
-      role(team.coordinator, p + '.coordinator', ['team-coordinator']);
+      if (team.container !== undefined && typeof team.container !== 'boolean') {
+        error(p + '.container', 'true 또는 false를 입력하세요.');
+      }
+      const hasContainer = team.container !== false;
+      if (team.coordinator !== undefined) role(team.coordinator, p + '.coordinator', ['team-coordinator']);
+      else if (hasContainer) error(p + '.coordinator', '컨테이너를 쓰는 팀에는 코디네이터가 필요합니다.');
       each(team.members, p + '.members', (r, rp) => role(r, rp, ['worker', 'advisor']));
+      if (!hasContainer && team.coordinator === undefined && Array.isArray(team.members)
+          && !team.members.some(r => r && typeof r === 'object' && !Array.isArray(r)
+            && r.kind === 'worker' && allowed('worker', r.agent).ok)) {
+        error(p + '.members', '코디네이터가 없는 팀에는 Claude 또는 Codex 작업자가 1명 이상 필요합니다.');
+      }
       limits(team.limits, p + '.limits', teamLimits);
       approvals(team.approvals, p + '.approvals');
       each(team.owns, p + '.owns', (raw, op) => {
@@ -228,6 +239,6 @@ export function requiredApprover(org, change) {
       rank = Math.max(rank, levels.indexOf(level));
     }
   }
-  const level = levels[rank];
+  const level = levels[rank] === 'team' && [...affected].some(t => !t.coordinator) ? 'top' : levels[rank];
   return {level, teamIds: level === 'team' ? [...affected].map(t => t.id) : []};
 }

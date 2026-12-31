@@ -27,7 +27,8 @@ export interface Team {
   id: string;
   name: string;
   owns: string[];
-  coordinator: Role<'team-coordinator'>;
+  container?: boolean;
+  coordinator?: Role<'team-coordinator'>;
   members: Role<'worker' | 'advisor'>[];
   limits?: Partial<Record<TeamLimit, number | null>>;
   approvals?: Approvals;
@@ -63,4 +64,5 @@ export function validateOrg(value: unknown): {ok: boolean; errors: OrgIssue[]; w
 export function relationsOf(org: Org): [string, Relation, string][];
 export function effectiveLimits(org: Pick<Org, 'tenants'>, teamId: string): Record<TeamLimit | 'teamsRunning', EffectiveLimit>;
 // team 단계에서는 teamIds에 있는 모든 팀의 코디네이터가 승인한다. 작성자는 승인할 수 없다.
+// 코디네이터가 없는 팀이 포함되면 team 대신 top 단계를 돌려준다.
 export function requiredApprover(org: Org, change: Change): {level: ApprovalLevel; teamIds: string[]};

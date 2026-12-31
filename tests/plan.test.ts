@@ -601,3 +601,136 @@ test('rule 7: groups waves by dependencies, one team per wave, teamsRunning cap,
   );
   assert.deepEqual(unlimited.waves, [['task:1', 'task:2', 'task:3', 'task:4']]);
 });
+
+test('coordinator-less team allows one or more worker members without a coordinator first and counts members only against limits', () => {
+  const org = makeOrg(null);
+  org.tenants[0].teams.push(
+    {
+      id: 'team:host',
+      name: '호스트',
+      owns: ['host/'],
+      container: false,
+      members: [
+        {id: 'role:host-1', kind: 'worker', agent: 'claude'},
+        {id: 'role:host-2', kind: 'worker', agent: 'codex'},
+        {id: 'role:host-3', kind: 'worker', agent: 'claude'},
+        {id: 'role:host-adv', kind: 'advisor', agent: 'antigravity'},
+      ],
+      limits: {agents: 2},
+    },
+    {
+      id: 'team:host-open',
+      name: '무제한호스트',
+      owns: ['open/'],
+      container: false,
+      members: [
+        {id: 'role:open-1', kind: 'worker', agent: 'claude'},
+        {id: 'role:open-2', kind: 'worker', agent: 'codex'},
+        {id: 'role:open-3', kind: 'worker', agent: 'claude'},
+        {id: 'role:open-4', kind: 'worker', agent: 'codex'},
+        {id: 'role:open-5', kind: 'worker', agent: 'claude'},
+        {id: 'role:open-6', kind: 'worker', agent: 'codex'},
+      ],
+      limits: {agents: null},
+    },
+    {
+      id: 'team:host-led',
+      name: '코디호스트',
+      owns: ['led/'],
+      container: false,
+      coordinator: {id: 'role:led-lead', kind: 'team-coordinator', agent: 'claude'},
+      members: [
+        {id: 'role:led-1', kind: 'worker', agent: 'claude'},
+        {id: 'role:led-2', kind: 'worker', agent: 'codex'},
+        {id: 'role:led-3', kind: 'worker', agent: 'claude'},
+      ],
+      limits: {agents: 2},
+    },
+  );
+
+  // Byte-identical result for existing container fixture with explicit container: true
+  const legacyOrg = makeOrg();
+  const explicitOrg = structuredClone(legacyOrg);
+  for (const team of explicitOrg.tenants[0].teams) team.container = true;
+  assert.equal(
+    JSON.stringify(checkPlan(legacyOrg, 'tenant:main', makePlan())),
+    JSON.stringify(checkPlan(explicitOrg, 'tenant:main', makePlan())),
+  );
+
+  const hostTask = (agents: {role: string; prompt: string}[]) =>
+    makeTask({id: 'task:host-1', team: 'team:host', owns: ['host/a.ts'], agents});
+
+  // 1 member and 2 members (at limit = 2) succeed
+  expectOk(checkPlan(org, 'tenant:main', makePlan([hostTask([{role: 'role:host-1', prompt: '작업'}])])));
+  expectOk(checkPlan(org, 'tenant:main', makePlan([hostTask([
+    {role: 'role:host-2', prompt: '둘째'},
+    {role: 'role:host-1', prompt: '첫째'},
+  ])])));
+
+  // 3 members exceed limits.agents = 2 (no coordinator offset)
+  const overMemberLimit = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([
+    {role: 'role:host-1', prompt: 'a'},
+    {role: 'role:host-2', prompt: 'b'},
+    {role: 'role:host-3', prompt: 'c'},
+  ])])));
+  assert.ok(overMemberLimit.some(e => e.path === 'tasks.0.agents'));
+
+  // 0 agents rejected
+  const emptyAgents = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([])])));
+  assert.ok(emptyAgents.some(e => e.path === 'tasks.0.agents'));
+
+  // Advisor at index 0 or later is rejected
+  const advisorFirst = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([{role: 'role:host-adv', prompt: '조언'}])])));
+  assert.ok(advisorFirst.some(e => e.path === 'tasks.0.agents.0.role'));
+  const advisorSecond = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([
+    {role: 'role:host-1', prompt: '작업'},
+    {role: 'role:host-adv', prompt: '조언'},
+  ])])));
+  assert.ok(advisorSecond.some(e => e.path === 'tasks.0.agents.1.role'));
+
+  // Foreign role at index 0 is rejected
+  const foreignFirst = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([{role: 'role:web-lead', prompt: '외부'}])])));
+  assert.ok(foreignFirst.some(e => e.path === 'tasks.0.agents.0.role'));
+
+  // Duplicate member role is rejected
+  const dupHost = expectFail(checkPlan(org, 'tenant:main', makePlan([hostTask([
+    {role: 'role:host-1', prompt: 'a'},
+    {role: 'role:host-1', prompt: 'b'},
+  ])])));
+  assert.ok(dupHost.some(e => e.path === 'tasks.0.agents.1.role'));
+
+  // Released limit (agents: null) still enforces hard cap of 5
+  const open5 = Array.from({length: 5}, (_, i) => ({role: `role:open-${i + 1}`, prompt: 'w'}));
+  expectOk(checkPlan(org, 'tenant:main', makePlan([
+    makeTask({id: 'task:open-1', team: 'team:host-open', owns: ['open/a.ts'], agents: open5}),
+  ])));
+  const open6 = expectFail(checkPlan(org, 'tenant:main', makePlan([
+    makeTask({id: 'task:open-1', team: 'team:host-open', owns: ['open/a.ts'], agents: [...open5, {role: 'role:open-6', prompt: 'w'}]}),
+  ])));
+  assert.ok(open6.some(e => e.path === 'tasks.0.agents'));
+
+  // Host team WITH a coordinator keeps coordinator-first rule and member-only count (coordinator + 2 ok, +3 fails)
+  const ledTask = (agents: {role: string; prompt: string}[]) =>
+    makeTask({id: 'task:led-1', team: 'team:host-led', owns: ['led/a.ts'], agents});
+  expectOk(checkPlan(org, 'tenant:main', makePlan([ledTask([
+    {role: 'role:led-lead', prompt: '조율'},
+    {role: 'role:led-1', prompt: 'a'},
+    {role: 'role:led-2', prompt: 'b'},
+  ])])));
+  const ledNoCoord = expectFail(checkPlan(org, 'tenant:main', makePlan([ledTask([{role: 'role:led-1', prompt: 'a'}])])));
+  assert.ok(ledNoCoord.some(e => e.path === 'tasks.0.agents.0.role'));
+  const ledOver = expectFail(checkPlan(org, 'tenant:main', makePlan([ledTask([
+    {role: 'role:led-lead', prompt: '조율'},
+    {role: 'role:led-1', prompt: 'a'},
+    {role: 'role:led-2', prompt: 'b'},
+    {role: 'role:led-3', prompt: 'c'},
+  ])])));
+  assert.ok(ledOver.some(e => e.path === 'tasks.0.agents'));
+
+  // Mixed plan with container team and coordinator-less host team runs in one wave
+  const mixed = expectOk(checkPlan(org, 'tenant:main', makePlan([
+    makeTask({id: 'task:web-1', owns: ['src/web/a.ts']}),
+    hostTask([{role: 'role:host-1', prompt: '호스트 작업'}]),
+  ])));
+  assert.deepEqual(mixed.waves, [['task:web-1', 'task:host-1']]);
+});
