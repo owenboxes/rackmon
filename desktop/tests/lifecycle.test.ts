@@ -1,0 +1,72 @@
+import {test} from 'node:test';
+import {strict as assert} from 'node:assert';
+import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {createInterface} from 'node:readline';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {_electron} from 'playwright-core';
+import {readyMessage} from '../policy.js';
+const runtime=resolve('build/runtime'),exe=resolve('release/win-unpacked/Agent World.exe');
+const environment=(dir:string):Record<string,string>=>({...Object.fromEntries(Object.entries(process.env).filter((row):row is [string,string]=>typeof row[1]==='string'&&row[0]!=='ELECTRON_RUN_AS_NODE')),LOCALAPPDATA:dir,APPDATA:dir});
+const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
+async function gone(pid:number){for(let i=0;i<100&&alive(pid);i++)await delay(50);assert.equal(alive(pid),false,'owned process must exit');}
+function nextLine(child:ChildProcess,match:(line:string)=>boolean){return new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>{reject(Error('readiness timeout'));},15000);const lines=createInterface({input:child.stdout!});lines.on('line',line=>{if(match(line)){clearTimeout(timer);lines.close();accept(line);}});child.once('exit',()=>{clearTimeout(timer);reject(Error('exited before readiness'));});});}
+test('Windows job contains descendants on quit, backend crash and parent crash',{skip:process.platform!=='win32',timeout:40000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-job-'));
+ try{
+  const script=join(dir,'fixture.cjs');
+  await writeFile(script,"const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const pty=require(require('node:path').join(process.argv[2],'node_modules/node-pty'));const p=pty.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{cwd:process.cwd(),env:process.env,useConpty:true});console.log(JSON.stringify({pid:process.pid,child:c.pid,pty:p.pid}));process.stdin.on('data',()=>process.exit(0));setInterval(()=>{},1000);");
+  for(const mode of ['quit','backend','parent']){
+   const parent=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+   const guard=spawn(join(runtime,'job-guard.exe'),[String(parent.pid),process.execPath,script,runtime],{stdio:'pipe'});guard.stderr.resume();
+   try{const row=JSON.parse(await nextLine(guard,line=>line.startsWith('{')));assert.ok(alive(row.pid)&&alive(row.child)&&alive(row.pty));const exit=once(guard,'exit');if(mode==='quit')guard.stdin.end('quit\n');else if(mode==='backend')process.kill(row.pid);else parent.kill();await exit;await gone(row.pid);await gone(row.child);await gone(row.pty);}finally{guard.kill();parent.kill();}
+  }
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('real backend readiness and clean shutdown without exposing bootstrap token',{skip:process.platform!=='win32',timeout:30000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-backend-'));
+ const guard=spawn(join(runtime,'job-guard.exe'),[String(process.pid),join(runtime,'node.exe'),join(runtime,'desktop/backend.mjs'),dir,runtime],{cwd:dir,stdio:'pipe'});guard.stderr.resume();
+ try{const url=readyMessage(await nextLine(guard,line=>readyMessage(line)!==null))!;assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/bootstrap',{headers:{Origin:'https://example.com'}})).status,403);const exit=once(guard,'exit');guard.stdin.end('quit\n');await exit;await assert.rejects(fetch(url));}finally{guard.kill();await rm(dir,{recursive:true,force:true});}
+});
+test('unpacked Electron readiness, isolation, blocked navigation, second instance, backend crash',{skip:process.platform!=='win32',timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-window-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ try{
+  const start=performance.now();
+  const env=environment(dir);
+  electron=await _electron.launch({executablePath:exe,env,timeout:20000});
+  const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
+  const ms=Math.round(performance.now()-start);
+  assert.equal(await page.evaluate(()=>typeof (globalThis as {require?:unknown}).require),'undefined');
+  const secure=await electron.evaluate(({BrowserWindow})=>{const web=BrowserWindow.getAllWindows()[0].webContents as unknown as {getLastWebPreferences():{sandbox:boolean;contextIsolation:boolean;nodeIntegration:boolean}};const p=web.getLastWebPreferences();return {sandbox:p.sandbox,contextIsolation:p.contextIsolation,nodeIntegration:p.nodeIntegration};});
+  assert.deepEqual(secure,{sandbox:true,contextIsolation:true,nodeIntegration:false});
+  const before=page.url();await page.evaluate(()=>{location.href='http://example.com';});await delay(300);assert.equal(page.url(),before);
+  const second=spawn(exe,[],{env,stdio:'ignore'});await once(second,'exit');assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1);
+  await delay(2000);
+  const metrics=await electron.evaluate(({app})=>app.getAppMetrics().map(m=>({type:m.type,workingSetKB:m.memory.workingSetSize})));
+  const pid=await electron.evaluate(()=>process.pid);
+  const rows=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command','Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,WorkingSetSize | ConvertTo-Json -Compress'],{encoding:'utf8'})) as {ProcessId:number;ParentProcessId:number;Name:string;WorkingSetSize:number}[];
+  const owned=new Set([pid]);let changed=true;while(changed){changed=false;for(const row of rows)if(owned.has(row.ParentProcessId)&&!owned.has(row.ProcessId)){owned.add(row.ProcessId);changed=true;}}
+  console.log(JSON.stringify({measurement:'Electron unpacked',readyMs:ms,metrics,treeWorkingSetBytes:rows.filter(r=>owned.has(r.ProcessId)).reduce((s,r)=>s+Number(r.WorkingSetSize),0)}));
+  const guard=rows.find(r=>r.ParentProcessId===pid&&r.Name==='job-guard.exe');assert.ok(guard);
+  const backend=rows.find(r=>r.ParentProcessId===guard.ProcessId&&r.Name==='node.exe');assert.ok(backend);
+  process.kill(backend.ProcessId);
+  await page.getByRole('heading',{name:'실행 오류',exact:true}).waitFor();assert.match(await page.textContent('body')??'',/local service/);
+  await gone(guard.ProcessId);
+  await electron.evaluate(({app})=>app.exit());await gone(pid);
+ }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('window close asks, gracefully stops actual backend, and preserves user data',{skip:process.platform!=='win32',timeout:40000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-close-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ try{
+  electron=await _electron.launch({executablePath:exe,env:environment(dir)});
+  const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);const url=page.url(),pid=await electron.evaluate(()=>process.pid);
+  const marker=join(dir,'agent-world','keep.txt');await writeFile(marker,'keep');
+  await electron.evaluate(({dialog,BrowserWindow})=>{dialog.showMessageBox=async()=>({response:0,checkboxChecked:false});BrowserWindow.getAllWindows()[0].close();});
+  await delay(100);assert.equal(page.isClosed(),false);
+  await electron.evaluate(({dialog,BrowserWindow})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});BrowserWindow.getAllWindows()[0].close();}).catch(()=>{});
+  await gone(pid);await assert.rejects(fetch(url));assert.equal(await readFile(marker,'utf8'),'keep');
+ }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
