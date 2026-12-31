@@ -1,6 +1,7 @@
 // What really runs for one work: the top coordinator, then teams and their agents, and the picked session.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {GoalView, TaskView, OrgView} from '../../shared/app-api.js';
+import {inDesktop} from '../core/desktop.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
@@ -20,6 +21,8 @@ type Picked = {task: string | null; role: string} | null;
 /** The real server announces only goal status changes, so progress is read again while the work goes on. */
 const REFRESH = 3000;
 const PHONE_MEDIA = '(max-width: 779px), (max-height: 500px)';
+// The desktop app keeps its desktop layout down to its smallest window (app.tsx does the same).
+const onPhone = () => !inDesktop() && typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches;
 
 const Icon = ({path}: {path: string}) =>
   <svg viewBox="0 0 16 16" aria-hidden="true" className="rn-ico"><path d={path} /></svg>;
@@ -60,7 +63,7 @@ function Work({projectId, goal, view, names, reload, org, viewSwitch, rack, expa
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings')).data?.catalog;
   const [picked, setPicked] = useState<Picked>(null), [details, setDetails] = useState(false);
   const panel = useRef<HTMLElement>(null), action = useAction();
-  const savedScroll = useRef(0), wasExpanded = useRef(false);
+  const savedScroll = useRef(0), savedGraph = useRef(0), wasExpanded = useRef(false);
   const expandBtn = useRef<HTMLButtonElement>(null), backBtn = useRef<HTMLButtonElement>(null);
   const params = {id: projectId, goal: goal.id};
 
@@ -82,6 +85,9 @@ function Work({projectId, goal, view, names, reload, org, viewSwitch, rack, expa
     } else if (wasExpanded.current) {
       wasExpanded.current = false;
       if (main) main.scrollTop = savedScroll.current;
+      // On a tall window the graph scrolls by itself beside the panel (run.css).
+      const graph = main?.querySelector('.rn-graph');
+      if (graph) graph.scrollTop = savedGraph.current;
       if (hasPanel) expandBtn.current?.focus();
     }
   }, [isExpanded]);
@@ -90,7 +96,7 @@ function Work({projectId, goal, view, names, reload, org, viewSwitch, rack, expa
     if (!isExpanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
-      if (typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches) return;
+      if (onPhone()) return;
       event.preventDefault();
       setExpanded(false);
     };
@@ -102,12 +108,13 @@ function Work({projectId, goal, view, names, reload, org, viewSwitch, rack, expa
     setPicked(next);
     setDetails(open);
     // Below the graph on a narrow desktop window, so it is brought into view; live updates never scroll.
-    if (typeof matchMedia === 'function' && matchMedia('(max-width: 1000px)').matches && !matchMedia(PHONE_MEDIA).matches)
+    if (typeof matchMedia === 'function' && matchMedia('(max-width: 1000px)').matches && !onPhone())
       requestAnimationFrame(() => panel.current?.scrollIntoView({block: 'nearest'}));
   };
   const expand = () => {
     const main = panel.current?.closest('main');
     if (main) savedScroll.current = main.scrollTop;
+    savedGraph.current = main?.querySelector('.rn-graph')?.scrollTop ?? 0;
     wasExpanded.current = true;
     setExpanded(true);
   };

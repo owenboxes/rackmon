@@ -76,9 +76,9 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await sees(page, '먼저 맡긴 작업이 같은 파일을 고치고 있습니다.');
   const uncheckedRow = page.locator('.prj-rowb', {hasText: 'nocheck 목표'});
   await uncheckedRow.getByText('끝남, 검사 안 함').waitFor();
-  assert.equal(await uncheckedRow.locator('.st.done').count(), 0, 'unchecked must never be green');
+  assert.equal(await uncheckedRow.locator('.st.done').count(), 0, 'unchecked must never look done');
   const doneRow = page.locator('.prj-rowb', {hasText: 'done 목표'});
-  assert.equal(await doneRow.locator('.st.done').count(), 1, 'done is green');
+  assert.equal(await doneRow.locator('.st.done').count(), 1, 'done has the done dot');
   await shot(page, '01-project-working-ko-dark');
 
   // Ctrl+Enter starts a new work

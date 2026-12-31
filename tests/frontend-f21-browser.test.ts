@@ -231,3 +231,17 @@ test('settings: grouped surfaces without row bottom borders, readable column in 
   await page.setViewportSize({width: 390, height: 844});
   assert.ok(await fits(page));
 });
+
+test('smallest desktop window: picking an agent brings the panel input into view', {skip}, async t => {
+  const {page, go} = await open(t, 'working', {width: 720, height: 540});
+  // The desktop keeps its desktop layout at this size; only the bridge tells the page so.
+  await page.addInitScript({content: 'window.agentWorldDesktop={pickFolder:async()=>null,setTheme:async()=>{}}'});
+  await go(runHash('run'));
+  await page.locator('.rn-node').nth(1).click();
+  const input = page.locator('.rn-panel textarea'), send = page.locator('.rn-panel').getByRole('button', {name: '보내기'});
+  await input.waitFor();
+  for (const [name, part] of [['input', input], ['send', send]] as const) {
+    await page.waitForFunction(node => {const r = node!.getBoundingClientRect(); return r.top >= 40 && r.bottom <= innerHeight;},
+      await part.elementHandle(), {timeout: 3000}).catch(() => assert.fail(`the panel ${name} is off screen`));
+  }
+});

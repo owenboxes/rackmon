@@ -1,2 +1,2 @@
-// The product's name on the screens. Renaming it is this one line (desktop/product.ts is the other one).
-export const PRODUCT = 'Agent World';
+// The screens' name. One constant, shared with the service (shared/product.ts).
+export {PRODUCT} from '../../shared/product.js';

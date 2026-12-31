@@ -17,9 +17,15 @@ test('packing keeps each picture: bitmaps for the small sizes, the large one as 
  assert.equal(small!.data.length,40+16*16*4+16*4);
  assert.equal(large!.size,256);assert.deepEqual(large!.data,png);
 });
-test('the committed icon has every size from 16 to 256, drawn from the one SVG',async()=>{
+test('the committed icon has every size from 16 to 256',async()=>{
  const found=entries(await readFile('assets/icon.ico'));
  assert.deepEqual(found.map(e=>e.size),[16,20,24,32,40,48,64,128,256]);
  assert.equal(found.at(-1)!.data.subarray(1,4).toString(),'PNG');
- assert.match(await readFile('assets/icon.svg','utf8'),/<svg[^>]+viewBox="0 0 16 16"/);
+});
+test('the source is the chosen design; 16 to 24px have a form with a thicker arc, a larger knob and nothing thin',async()=>{
+ const [full,small,design]=await Promise.all(['assets/icon.svg','assets/icon-small.svg','../docs/design/icon.svg'].map(file=>readFile(file,'utf8')));
+ assert.equal(full!.trim(),design!.trim());
+ const widths=(svg:string)=>[...svg.matchAll(/stroke-width="([\d.]+)"/g)].map(m=>Number(m[1])),radius=(svg:string)=>Number(/<circle[^>]* r="([\d.]+)"/.exec(svg)![1]);
+ assert.ok(Math.min(...widths(small!))>=8&&Math.min(...widths(small!))>Math.max(...widths(full!)),String(widths(small!)));
+ assert.ok(radius(small!)>radius(full!));
 });

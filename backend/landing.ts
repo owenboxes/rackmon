@@ -7,6 +7,7 @@ import {chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, ren
 import {homedir} from 'node:os';
 import {dirname, join, resolve, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {PRODUCT} from '../shared/product.js';
 
 export type Check = (folder: string) => Promise<{ok: boolean; reason?: string}>;
 export type Row = [path: string, mode: string, base64: string];
@@ -410,7 +411,7 @@ export class Landing {
             }
             conflicts = result.conflicts;
             if (conflicts.length) parents = [state.line, tip];
-            start = await this.commit(git, result.tree, [state.line, tip], `Agent World: ${work} 최신 상태`);
+            start = await this.commit(git, result.tree, [state.line, tip], `${PRODUCT}: ${work} 최신 상태`);
           });
         }
         entry = state.tasks[task] = {start, folder: this.newFolder(), ready: false, conflicts, parents};
@@ -456,7 +457,7 @@ export class Landing {
   private async record(git: Git, state: State, task: string, entry: Task, tree: string) {
     const files = await this.vet(git, entry.start, tree);
     const changed = files.length || entry.parents;
-    entry.commit = changed ? await this.commit(git, tree, entry.parents ?? [entry.start], `Agent World: ${state.work} 과제 ${task}`) : undefined;
+    entry.commit = changed ? await this.commit(git, tree, entry.parents ?? [entry.start], `${PRODUCT}: ${state.work} 과제 ${task}`) : undefined;
     await this.keep(state.work, 'task/' + task, entry.commit ?? entry.start);
     await this.save(state);
     return {commit: entry.commit ?? null, files};
@@ -508,7 +509,7 @@ export class Landing {
           const conflicts = await this.shadow(repo, undefined, async git => {
             const result = await this.merged(git, state.line, commit);
             if (!result.conflicts.length)
-              state.line = await this.commit(git, result.tree, [state.line, commit], `Agent World: ${work} 과제 ${task} 합치기`);
+              state.line = await this.commit(git, result.tree, [state.line, commit], `${PRODUCT}: ${work} 과제 ${task} 합치기`);
             return result.conflicts;
           });
           if (conflicts.length) return {status: 'conflict' as const, files: conflicts};
@@ -580,7 +581,7 @@ export class Landing {
           if (await this.ancestor(onto, line)) return {commit: line, conflicts: []};
           const result = await this.merged(git, onto, line);
           return result.conflicts.length ? {commit: '', conflicts: result.conflicts}
-            : {commit: await this.commit(git, result.tree, [onto, line], `Agent World: 작업 ${work} 반영`), conflicts: []};
+            : {commit: await this.commit(git, result.tree, [onto, line], `${PRODUCT}: 작업 ${work} 반영`), conflicts: []};
         });
         if (built.conflicts.length) return {status: 'conflict', files: built.conflicts};
         const next = ready = {commit: built.commit, onto, line, check: 'unchecked' as Verdict};

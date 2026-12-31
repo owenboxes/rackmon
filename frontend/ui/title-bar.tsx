@@ -10,7 +10,7 @@ export function TitleBar({listOpen, toggle}: {listOpen: boolean; toggle(): void}
   const {route, navigate, projects} = useApp(), shared = useWords(common), t = useWords(shellWords), ends = useHistoryEnds();
   const label = listOpen ? t.closeList : t.openList;
   return <header className="aw-title">
-    <div className="aw-brand"><Icon name="logo" /><span>{PRODUCT}</span><span className="sp" />
+    <div className="aw-brand"><Icon name="brand" /><span>{PRODUCT}</span><span className="sp" />
       <button type="button" className="aw-ib" aria-label={label} title={label + ' (Ctrl+B)'} aria-expanded={listOpen} onClick={toggle}><Icon name="panel" /></button>
     </div>
     <button type="button" className="aw-ib" aria-label={t.back} title={t.back} disabled={!ends.back} onClick={() => history.back()}><Icon name="back" /></button>

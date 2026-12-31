@@ -4,6 +4,7 @@ import {readFile,readdir,lstat,realpath,appendFile,mkdir} from 'node:fs/promises
 import {join,dirname,isAbsolute} from 'node:path';
 import type {Project} from '../shared/workplace.js';
 import type {ErrorCode,GitState,ProjectPatch} from '../shared/app-api.js';
+import {PRODUCT} from '../shared/product.js';
 export type StoredProject=Project&{pinned:boolean;instructions:string;setup:string[]|null;check:string[]|null};
 export class ProjectError extends Error{constructor(readonly code:ErrorCode,message:string,readonly status=400){super(message);}}
 export function projectFields(value:unknown):ProjectPatch{
@@ -60,7 +61,7 @@ export async function initProjectGit(repo:string){
   await mkdir(dirname(file),{recursive:true});await appendFile(file,'\n'+excluded.join('\n')+'\n',{mode:0o600});
   const identity:string[]=[];
   try{await git(repo,['var','GIT_AUTHOR_IDENT']);await git(repo,['var','GIT_COMMITTER_IDENT']);}
-  catch{identity.push('-c','user.name=Agent World','-c','user.email=local');}
+  catch{identity.push('-c','user.name='+PRODUCT,'-c','user.email=local');}
   await git(repo,['add','--all']);await git(repo,[...identity,'-c','commit.gpgsign=false','commit','--allow-empty','-m','Initial project']);
  }
  catch{throw new ProjectError('WRITE_FAILED','변경 기록을 시작하지 못했습니다. 저장소 상태를 확인하세요.',409);}

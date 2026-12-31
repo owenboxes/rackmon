@@ -1,4 +1,5 @@
-// "npm run icon": draws assets/icon.svg at every size with the installed Edge and packs them into assets/icon.ico.
+// "npm run icon": draws the app icon at every size with the installed Edge and packs them into assets/icon.ico.
+// assets/icon.svg is docs/design/icon.svg; assets/icon-small.svg is its simpler form for the sizes where thin parts blur.
 import {readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,13 +23,12 @@ export function packIco(pictures:Picture[]):Buffer{
  return Buffer.concat([directory,...data]);
 }
 async function main(){
- const svg=await readFile(new URL('assets/icon.svg',import.meta.url),'utf8');
+ const [full,small]=await Promise.all(['icon.svg','icon-small.svg'].map(name=>readFile(new URL('assets/'+name,import.meta.url),'utf8')));
  const browser=await chromium.launch({channel:'msedge'});
  try{
   const page=await browser.newPage(),pictures:Picture[]=[];
   for(const size of SIZES){
-   // Thicker lines where one line would fade into the tile.
-   const drawn=(size<=24?svg.replace('stroke-width="1.2"','stroke-width="1.45"'):svg).replace('<svg ',`<svg width="${size}" height="${size}" `);
+   const drawn=(size<=24?small!:full!).replace('<svg ',`<svg width="${size}" height="${size}" `);
    // Script text: a bundled function could bring helpers the page does not have.
    const made=await page.evaluate<{png:string;rgba:number[]}>(`(async()=>{const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(${JSON.stringify(drawn)});await image.decode();
     const canvas=document.createElement('canvas');canvas.width=canvas.height=${size};const paper=canvas.getContext('2d');paper.drawImage(image,0,0,${size},${size});

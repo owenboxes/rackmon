@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {chromium, type Browser, type Page} from 'playwright-core';
 import {buildUi} from '../frontend/build.js';
 import {createClient} from '../frontend/core/client.js';
+import {PRODUCT} from '../frontend/core/product.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
 const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA]
@@ -52,7 +53,7 @@ const pick = (page: Page, next: Stub['next']) => page.evaluate(value => {(window
 test('the list closes by button and Ctrl+B, the main area takes the width, and it stays closed after a reload', {skip}, async t => {
   const {page, go} = await open(t, 'working');
   await go('#work');
-  await page.locator('.aw-title').getByText('Agent World').waitFor();
+  await page.locator('.aw-title').getByText(PRODUCT).waitFor();
   assert.equal(await page.locator('.aw').getAttribute('data-list'), null);
   assert.equal(await width(page, '.side'), 248);
   await button(page, '목록 접기').click();

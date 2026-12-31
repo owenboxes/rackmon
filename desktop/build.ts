@@ -4,6 +4,7 @@ import {mkdir,copyFile,cp,readFile,writeFile,readdir,rm} from 'node:fs/promises'
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {PRODUCT} from './product.js';
 const dir=fileURLToPath(new URL('.',import.meta.url)),root=resolve(dir,'..');
 export const runtime=join(dir,'build/runtime');
 export async function build(){
@@ -23,7 +24,7 @@ export async function build(){
  // The Linux tools for a project without packages of its own are installed from the app's package files (agent-runner.ts).
  const {author:_author,...manifest}=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
  await writeFile(join(runtime,'package.json'),JSON.stringify(manifest,null,2));await copyFile(join(root,'package-lock.json'),join(runtime,'package-lock.json'));
- let licenses='Agent World — MIT\n\n'+await readFile(join(root,'LICENSE'),'utf8');
+ let licenses=PRODUCT+' — MIT\n\n'+await readFile(join(root,'LICENSE'),'utf8');
  for(const name of ['ws','node-pty']){
   const source=join(root,'node_modules',name),target=join(runtime,'node_modules',name);await mkdir(target,{recursive:true});
   const pkg=JSON.parse(await readFile(join(source,'package.json'),'utf8'));

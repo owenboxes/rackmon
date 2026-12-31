@@ -49,7 +49,7 @@ export function Settings() {
           const status = p.available ? auth.status[p.id] ?? 'checking' : 'unavailable';
           return <div key={p.id} className="st-row wrap" data-ai={p.id}>
             <span className="grow">{AI_NAMES[p.id]}</span>
-            <Status kind={status === 'authenticated' ? 'done' : status === 'loggedOut' ? 'wait' : 'idle'}>{t[status]}</Status>
+            <Status kind={status === 'authenticated' ? 'ok' : status === 'loggedOut' ? 'wait' : 'idle'}>{t[status]}</Status>
             {(status === 'loggedOut' || status === 'unknown') && <SignIn provider={p.id} />}
             {status === 'authenticated' && <Button kind="sec" onClick={() => setLeaving(p.id)}>{t.signOut}</Button>}
             {status === 'unknown' && <Button onClick={() => void auth.check(p.id)}>{t.check}</Button>}
