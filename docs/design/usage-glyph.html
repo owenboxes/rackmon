@@ -1,0 +1,54 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>사용량 표시 시안</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+body{margin:0;padding:16px;background:var(--background,#fff);color:var(--foreground,#171717);font:14px/1.5 "Pretendard Variable",Pretendard,"Malgun Gothic",sans-serif}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:14px}.ctl div{display:flex;gap:4px;align-items:center}.ctl span{font-size:13px;color:var(--muted-foreground,#666);margin-right:4px}
+.ctl button{font:inherit;font-size:13px;padding:5px 11px;border-radius:7px;border:1px solid var(--border,#ddd);background:transparent;color:inherit;cursor:pointer}
+.ctl button[aria-pressed=true]{background:var(--primary,#171717);color:var(--primary-foreground,#fff);border-color:transparent}
+.t{--f:#191a1c;--c:#212225;--r:#292a2e;--l:#34363b;--i:#ececee;--m:#9fa1a8;--ok:#83c79a;--wn:#e9b765;--bd:#f08a7c;--h:#2b2d31;--tk:#3d4046;background:var(--f);color:var(--i)}
+.t.light{--f:#f1f1f2;--c:#fff;--r:#fff;--l:#e0e0e3;--i:#1d1e20;--m:#63656c;--ok:#2b7343;--wn:#a86a00;--bd:#b3392a;--h:#e6e6e9;--tk:#d5d6da}
+.t button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:8px}
+.key{display:flex;flex-wrap:wrap;gap:16px 30px;align-items:center;border-radius:12px;padding:18px 24px;margin-bottom:12px}
+.key .big svg{width:104px;height:104px;display:block}.key dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:5px 14px}.key dt{font-weight:600}.key dd{margin:0;color:var(--m)}
+.st{display:flex;gap:20px;flex-wrap:wrap;margin-left:auto}.st div{text-align:center;font-size:12.5px;color:var(--m)}.st svg{width:38px;height:38px;display:block;margin:0 auto 4px}
+#fit{overflow:hidden}
+.w{width:980px;height:560px;transform-origin:0 0;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--l);display:grid;grid-template:40px 1fr/248px 1fr;font-size:13.5px;position:relative}.w.shut{grid-template-columns:0 1fr}
+.tb{grid-column:1/3;display:flex;align-items:center;padding-left:14px;gap:10px}.tb b{font-weight:600}.tb i{flex:1}.tb .cap{letter-spacing:22px;color:var(--m);padding:0 0 0 14px}
+.ib{padding:4px 7px!important;color:var(--m)!important}.ib:hover{background:var(--h)!important}
+.sd{display:flex;flex-direction:column;padding:4px 10px 10px;gap:2px;overflow:hidden;min-width:0}.shut .sd{padding:0;visibility:hidden}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--h);padding:3px;border-radius:9px;margin-bottom:8px;text-align:center}.seg span{padding:5px;color:var(--m)}.seg .on{background:var(--c);color:var(--i);font-weight:600;border-radius:7px}
+.n{padding:6px 9px;border-radius:7px}.n.on{background:var(--h)}.sub{padding-left:22px;color:var(--m)}
+.mn{background:var(--c);border:1px solid var(--l);border-width:1px 0 0 1px;border-radius:10px 0 0 0;padding:26px 30px;color:var(--m)}.shut .mn{border-left:0;border-radius:0}
+.us{margin-top:auto;display:flex;gap:2px}.us button{flex:1;padding:7px 2px 5px;text-align:center;font-size:12px;color:var(--m);min-width:0}.us button:hover,.us [aria-expanded=true]{background:var(--h)}.us svg{width:34px;height:34px;display:block;margin:0 auto 3px}
+.us .one{display:flex;align-items:center;gap:11px;text-align:left;padding:7px 9px}.us .one svg{width:38px;height:38px;margin:0}.us .one b{display:block;color:var(--i);font-weight:550;font-size:13px}
+.tb .us{margin:0;gap:0}.tb .us button{padding:3px 6px;flex:none;font-size:0}.tb .us svg{width:28px;height:28px;margin:0}.tb .us .one div{display:none}
+.pop{position:absolute;left:10px;bottom:112px;width:330px;background:var(--r);border:1px solid var(--l);border-radius:12px;padding:14px 16px;box-shadow:0 10px 30px #0005;z-index:2}.shut .pop{left:auto;right:96px;bottom:auto;top:44px}
+.pop h3{margin:0 0 8px;font-size:13px;display:flex;justify-content:space-between}.pop h3 span{font-weight:400;color:var(--m)}
+.ac{display:grid;grid-template-columns:34px 1fr;gap:3px 11px;align-items:center;padding:9px 0}.ac+.ac{border-top:1px solid var(--l)}.ac svg{width:34px;height:34px;grid-row:1/3}.ac div{display:flex;justify-content:space-between}.ac small{color:var(--m);font-size:12.5px}.ac em{font-style:normal;font-size:12px;color:var(--ok)}
+</style>
+<div class="ctl"><div data-k="k"><span>모양</span><button data-v="A">A. AI마다 하나</button><button data-v="B">B. 하나로 합침</button></div>
+<div data-k="l"><span>왼쪽 목록</span><button data-v="open">열림</button><button data-v="shut">닫힘</button></div>
+<div data-k="t"><span>색</span><button data-v="dark">어둡게</button><button data-v="light">밝게</button></div></div>
+<div id="key"></div><div id="fit"><div id="w"></div></div>
+<script>
+const C={claude:['Claude','C'],codex:['Codex','X'],agy:['Antigravity','A']},s={k:'A',l:'open',t:'dark',p:1};
+const D={claude:[72,60],codex:[18,45],agy:[94,88]},col=v=>v<=5?'var(--bd)':v<=20?'var(--wn)':'var(--i)';
+function arc(r,v,w,from=-222,span=264){const L=2*Math.PI*r,a=L*span/360;return `<circle cx="20" cy="20" r="${r}" fill="none" stroke="var(--tk)" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${a} ${L}" transform="rotate(${from} 20 20)"/>`+(v>0?`<circle cx="20" cy="20" r="${r}" fill="none" stroke="${col(v)}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${a*v/100} ${L}" transform="rotate(${from} 20 20)"/>`:'')}
+const dots=v=>[0,1,2,3].map(i=>`<circle cx="${12.8+i*4.8}" cy="35.4" r="1.55" fill="${v!==null&&v>i*25?col(v):'var(--tk)'}"/>`).join('');
+function g(ch,f,w,off){return `<svg viewBox="0 0 40 40" role="img">${f===null?`<circle cx="20" cy="20" r="16.5" fill="none" stroke="var(--tk)" stroke-width="3" stroke-dasharray="2.5 4.2" pathLength="104" />`.replace('pathLength="104" ',''):arc(16.5,f,3)}<text x="20" y="25" text-anchor="middle" font-size="14" font-weight="650" fill="${off?'var(--m)':'var(--i)'}" opacity="${off?.55:1}">${ch}</text>${off?'<path d="M12.5 27.5 27.5 12.5" stroke="var(--m)" stroke-width="1.8" stroke-linecap="round"/>':''}${f===null?'':dots(w)}</svg>`}
+const one=()=>`<svg viewBox="0 0 40 40" role="img">${arc(17,72,3)}${arc(12.2,18,3)}${arc(7.4,94,3)}${dots(45)}</svg>`;
+const go=(k,v)=>{s[k]=v;draw()};
+function us(){return s.k==='A'?`<div class="us">${Object.entries(D).map(([k,[f,w]])=>`<button data-p aria-expanded="${!!s.p}" title="${C[k][0]}: 5시간 ${f}% 남음, 주간 ${w}% 남음">${g(C[k][1],f,w)}${f}%</button>`).join('')}</div>`:`<div class="us"><button class="one" data-p aria-expanded="${!!s.p}">${one()}<div><b>Codex 18% 남음</b>16:40에 다시 채워짐</div></button></div>`}
+function draw(){const A=s.k==='A';
+key.innerHTML=`<div class="key t ${s.t}"><div class="big">${A?g('C',72,60):one()}</div><dl>${A?'<dt>바깥 고리</dt><dd>5시간 한도에서 남은 양</dd><dt>가운데</dt><dd>어떤 AI인지와 연결 상태</dd><dt>아래 점 4개</dt><dd>주간 한도에서 남은 양</dd>':'<dt>고리 3개</dt><dd>밖부터 Claude, Codex, Antigravity의 5시간 한도</dd><dt>아래 점 4개</dt><dd>셋 중 가장 적게 남은 주간 한도</dd>'}</dl><div class="st"><div>${g('C',72,60)}여유</div><div>${g('X',18,45)}20% 이하</div><div>${g('X',4,20)}거의 끝</div><div>${g('A',null,null)}모름</div><div>${g('A',null,null,1)}연결 안 됨</div></div></div>`;
+w.className='w t '+s.t+(s.l==='shut'?' shut':'');
+const ac=(k,n,f,wk,r,on)=>`<div class="ac">${g(C[k][1],f,wk)}<div>${n}${on?'<em>사용 중</em>':''}</div><small>5시간 ${f}% · 주간 ${wk}% 남음<br>${r}</small></div>`;
+w.innerHTML=`<div class="tb"><b>앱 이름</b><button class="ib" data-l>목록 ${s.l==='shut'?'열기':'닫기'}</button><i></i>${s.l==='shut'?us():''}<span class="cap">–□×</span></div>
+<div class="sd"><div class="seg"><span>Chat</span><span class="on">Work</span></div><div class="n">+ 새 프로젝트</div><div class="n on">쇼핑몰</div><div class="n sub">검색 속도 높이기</div>${s.l==='open'?us():''}<div class="n">설정</div></div><div class="mn">작업 화면</div>
+${s.p?`<div class="pop"><h3>남은 사용량 <span>1분 전</span></h3>${ac('claude','Claude · 이 PC',72,60,'5시간 한도 18:10에 다시 채워짐',1)}${ac('claude','Claude · 계정 2',100,91,'컨테이너 팀이 이어서 쓸 계정')}${ac('codex','Codex · 이 PC',18,45,'5시간 한도 16:40에 다시 채워짐',1)}${ac('agy','Antigravity · 이 PC',94,88,'Gemini 기준. 다른 모델 97%',1)}</div>`:''}`;
+document.querySelectorAll('.ctl button').forEach(b=>b.setAttribute('aria-pressed',s[b.parentNode.dataset.k]===b.dataset.v));
+w.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>go('p',s.p?0:1));w.querySelector('[data-l]').onclick=()=>go('l',s.l==='open'?'shut':'open');fit()}
+const w=document.getElementById('w'),key=document.getElementById('key');
+function fit(){const f=document.getElementById('fit'),z=Math.min(1,(f.clientWidth-2)/980);w.style.transform=`translate(1px,1px) scale(${z})`;f.style.height=560*z+3+'px'}
+document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>go(b.parentNode.dataset.k,b.dataset.v));addEventListener('resize',fit);draw();
+</script></html>
