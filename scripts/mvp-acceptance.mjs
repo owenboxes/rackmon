@@ -328,8 +328,23 @@ async function gitChangedFiles(copyDir) {
     .filter(path => !path.startsWith('data/'));
 }
 
-async function readRunRecords(copyDir) {
-  const file = join(copyDir, 'data', 'teams', 'runs.jsonl');
+// Top coordinator calls are recorded beside their goal and are part of the ROI total.
+async function readTopRuns(copyDir) {
+  const folder = join(copyDir, 'data', 'goals');
+  let names = [];
+  try {names = await readdir(folder);}
+  catch (error) {if (error?.code !== 'ENOENT') throw error;}
+  const valid = [];
+  let invalidCount = 0;
+  for (const name of names.filter(n => n.endsWith('.runs.jsonl'))) {
+    const found = await readRunRecords(copyDir, join(folder, name));
+    valid.push(...found.valid);
+    invalidCount += found.invalidCount;
+  }
+  return {valid, invalidCount};
+}
+
+async function readRunRecords(copyDir, file = join(copyDir, 'data', 'teams', 'runs.jsonl')) {
   let text = '';
   try {text = await readFile(file, 'utf8');}
   catch (error) {
@@ -723,6 +738,7 @@ export async function runAcceptance(options = {}) {
     }
 
     state.runs = await readRunRecords(copyDir);
+    state.topRuns = await readTopRuns(copyDir);
     const roiRes = await api.getRoi();
     state.roi = roiRes.ok ? roiRes.body : {unsupported: isUnsupportedStatus(roiRes.status), status: roiRes.status};
   } catch (error) {
@@ -1013,7 +1029,10 @@ function evaluateAll(only, state, timedOut) {
           if (!ok) incompleteTasks.push(task.id);
         }
         const uniqueTasks = new Set(state.runs.valid.map(r => r.task).filter(Boolean)).size;
-        const sumUsd = state.runs.valid.reduce((sum, r) => sum + (r.usd ?? 0), 0);
+        // A refused top call is already in its task's records and is counted there.
+        const copied = new Set(state.runs.valid.map(r => r.id));
+        const top = (state.topRuns?.valid ?? []).filter(r => !copied.has(r.id.replace('run:goal_', 'run:verdict_')));
+        const sumUsd = [...state.runs.valid, ...top].reduce((sum, r) => sum + (r.usd ?? 0), 0);
         const roiUsd = state.roi?.costCoverage?.minimumUsd;
         const roiSamples = state.roi?.samples;
         const roiSkipped = state.roi?.skipped;
@@ -1023,7 +1042,7 @@ function evaluateAll(only, state, timedOut) {
         const facts = {
           runsFileExists: state.runs.exists,
           validRunRecords: state.runs.valid.length,
-          invalidRunRecords: state.runs.invalidCount,
+          invalidRunRecords: state.runs.invalidCount + (state.topRuns?.invalidCount ?? 0),
           executedTasks: executedTasks.length,
           missingTasks: missingTasks.length,
           incompleteTasks: incompleteTasks.length,
@@ -1032,8 +1051,9 @@ function evaluateAll(only, state, timedOut) {
           roiSkipped,
           usdMatches,
           goalCostOk,
+          topCalls: top.length,
         };
-        const pass = state.runs.exists && state.runs.valid.length > 0 && state.runs.invalidCount === 0 &&
+        const pass = state.runs.exists && state.runs.valid.length > 0 && facts.invalidRunRecords === 0 &&
           executedTasks.length > 0 && missingTasks.length === 0 && incompleteTasks.length === 0 &&
           roiSkipped === 0 && roiSamples === uniqueTasks && usdMatches && goalCostOk;
         out[id] = resultEntry(id, pass ? 'pass' : 'fail',

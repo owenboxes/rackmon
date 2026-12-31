@@ -277,6 +277,20 @@ test('a rejected result is not a success in the run records and keeps its cost',
   assert.ok(summarizeRuns(rows).costCoverage.minimumUsd > 0);
 });
 
+test('the approval log names the chosen model and the ROI counts every top call once, as the goal does', async t => {
+  for (const verdict of ['approve', 'reject']) {
+    const f = await fixture(t, {tasks: [work('price')], verdict: () => ({decision: verdict, reason: '확인했습니다.'})});
+    const goal = await f.settled(await f.start(), verdict === 'approve' ? 'done' : 'failed');
+    const logged = (await readFile(join(f.repo, 'data', 'approvals.jsonl'), 'utf8')).trim().split('\n').map((line: string) => JSON.parse(line));
+    assert.deepEqual([...new Set(logged.map((row: any) => row.model))], ['claude-haiku-5-5']);
+    const {body: roi} = await f.call('GET', '/api/roi');
+    // The fake runner writes no team records, so what the goal spent beyond its task runs is all the ROI can hold.
+    const tasks = new Set(f.fake.runs.map(run => run.task.id)).size;
+    assert.equal(Number((goal.cost.usd - 0.1 * tasks).toFixed(9)), Number(roi.costCoverage.minimumUsd.toFixed(9)));
+    assert.equal(roi.samples, verdict === 'approve' ? 0 : tasks, 'a top call is not a task');
+  }
+});
+
 const verdicts = async (repo: string) => (await readFile(join(repo, 'data', 'teams', 'runs.jsonl'), 'utf8').catch(() => ''))
   .split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.step === 'review');
 

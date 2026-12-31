@@ -52,6 +52,35 @@ echo "$2  $tmp" | sha256sum -c - >/dev/null
 chmod 755 "$tmp"
 mv -Tf "$tmp" "$1"`;
 
+// Agents run the checks their brief asks for with the same node and packages as the final check. Root owns every
+// byte and every link; /usr/local is not used because it belongs to the agent user. /tmp/aw must not exist yet,
+// so the packages are linked one folder above the work folders.
+const nodeInstall = `set -eu
+PATH=/usr/bin:/bin
+umask 022
+test ! -L /opt
+test "$(stat -c %u /opt)" = 0
+test -z "$(find /opt -maxdepth 0 -perm /022)"
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+echo "$1  $tmp" | sha256sum -c - >/dev/null
+rm -rf /opt/aw-node
+mkdir -m 755 /opt/aw-node
+tar -xzf "$tmp" -C /opt/aw-node --no-same-owner
+chmod -R u=rwX,go=rX /opt/aw-node
+ln -sfnT /opt/aw-node/node_modules /tmp/node_modules
+ln -sfnT /opt/aw-node/bin/node /usr/bin/node
+ln -sfnT /opt/aw-node/bin/npm /usr/bin/npm
+for file in /opt/aw-node/node_modules/.bin/*; do
+  test -e "$file" || continue
+  target=/usr/bin/\${file##*/}
+  if test -e "$target" || test -L "$target"; then
+    case $(readlink "$target") in /opt/aw-node/*) ;; *) continue;; esac
+  fi
+  ln -sfnT "$file" "$target"
+done`;
+
 async function run(child: ReturnType<Launch>, input: string | ReturnType<typeof createReadStream>, output?: string) {
   const done = new Promise<void>((resolve, reject) => {
     child.once('error', reject);
@@ -181,11 +210,13 @@ echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
 
   async install(name: string) {
     const {dir, hashes} = this.ready();
-    for (const file of cliFiles) verify(await digest(join(dir, file)), hashes[file]);
+    for (const file of files) verify(await digest(join(dir, file)), hashes[file]);
     for (const file of cliFiles) {
       await run(this.box.execRoot(name, ['/bin/sh', '-c', install, 'install', file, hashes[file]]),
         createReadStream(join(dir, file)));
     }
+    await run(this.box.execRoot(name, ['/bin/sh', '-c', nodeInstall, 'install', hashes[archive]]),
+      createReadStream(join(dir, archive)));
     return Object.fromEntries(cliFiles.map(file => [file, hashes[file]])) as Record<typeof cliFiles[number], string>;
   }
 }

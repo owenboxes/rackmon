@@ -108,6 +108,7 @@ interface Scenario {
   a6NoSessionFile?: boolean;
   a7RerunFinishedTask?: boolean;
   a8WrongRoi?: boolean;
+  topCalls?: 'counted' | 'omitted';
   a9NoAudit?: boolean;
   stallPrimary?: boolean;
 }
@@ -285,6 +286,9 @@ function createFakeServerFactory(scenario: Scenario = {}) {
             try {const parsed = JSON.parse(line); validateRun(parsed); runs.push(parsed);} catch {skipped++;}
           }
           const summary = {...summarizeRuns(runs), skipped};
+          if (scenario.topCalls === 'counted') {
+            summary.costCoverage = {...summary.costCoverage, minimumUsd: summary.costCoverage.minimumUsd + 0.5};
+          }
           if (scenario.a8WrongRoi) {
             summary.costCoverage = {...summary.costCoverage, minimumUsd: summary.costCoverage.minimumUsd + 99};
           }
@@ -315,6 +319,13 @@ function createFakeServerFactory(scenario: Scenario = {}) {
           }
           const goals = await loadGoals();
           const id = 'goal:' + randomUUID().slice(0, 8);
+          if (scenario.topCalls) {
+            // One top coordinator call, and one refused call that the task records already hold.
+            const call = (run: string, usd: number) => JSON.stringify({...makeRunRecord({id: run, task: 'task:x', team: 'team:price',
+              performedBy: 'role:top', agent: 'claude', model: 'claude-haiku-5-5', usd}), task: null, team: null, step: null, quality: 'partial', usdSource: 'cli'});
+            await mkdir(join(copyDir, 'data', 'goals'), {recursive: true});
+            await writeFile(join(copyDir, 'data', 'goals', 'fake.runs.jsonl'), call('run:goal_a', 0.5) + '\n');
+          }
           const baseTime = Date.now();
           const isA4 = body.check.some(c => c.includes('check-a4'));
           const isA9 = /반복/.test(body.text);
@@ -681,6 +692,14 @@ test('A-8 fails when /api/roi total does not match runs.jsonl', async () => {
   const report = await runAcceptance({yes: true, only: ['A-8'], pollMs: 5, serverFactory: factory, log: () => {}});
   assert.equal(report.results['A-8'].status, 'fail');
   assert.equal(report.exitCode, 1);
+});
+
+test('A-8 counts the top coordinator calls of goals in the ROI total', async () => {
+  for (const [topCalls, status] of [['counted', 'pass'], ['omitted', 'fail']] as const) {
+    const {factory} = createFakeServerFactory({topCalls});
+    const report = await runAcceptance({yes: true, only: ['A-8'], pollMs: 5, serverFactory: factory, log: () => {}});
+    assert.equal(report.results['A-8'].status, status, topCalls);
+  }
 });
 
 test('A-9 fails when repeated command task completes with no audit intervention', async () => {

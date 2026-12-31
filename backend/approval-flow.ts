@@ -117,13 +117,16 @@ const usable = (role: Role, excluded: Set<string>): role is Approver =>
   (role.agent === 'claude' || role.agent === 'antigravity') && !excluded.has(role.id);
 type Outcome = {status: Decision['status']; reason: string; level: ApprovalLevel | null; asked: Approver[]};
 
-export function createApprovals({ask, readOrg, now = () => new Date(), file = resolve('data', 'approvals.jsonl'), maxPart = 60_000}: {
+export function createApprovals({ask, readOrg, now = () => new Date(), file = resolve('data', 'approvals.jsonl'), maxPart = 60_000, models}: {
   ask: Ask;
   readOrg: () => Promise<{org: Org | null}>;
   now?: () => Date;
   file?: string;
   maxPart?: number;
+  /** The models the project chose; the app defaults stand in for the others. */
+  models?: Partial<Record<Approver['agent'], string>>;
 }) {
+  const modelOf = (cli: Approver['agent']) => models?.[cli] ?? DEFAULT_MODELS[cli];
   // noted receives the action names first, so that a decision stopped early is still audited with them.
   async function judge(input: ApprovalInput, noted: string[]): Promise<Outcome> {
     const stop = (status: Outcome['status'], reason: string, level: ApprovalLevel | null = null, asked: Approver[] = []) =>
@@ -180,7 +183,7 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
         asked.push(role);
         for (const question of questions) {
           let reply: Awaited<ReturnType<Ask>>;
-          try {reply = await ask({role: role.id, cli: role.agent, model: DEFAULT_MODELS[role.agent]}, question, schema);}
+          try {reply = await ask({role: role.id, cli: role.agent, model: modelOf(role.agent)}, question, schema);}
           catch {reply = {ok: false, reason: ''};}
           if (!reply?.ok) {excluded.add(role.id); answered = false; break;}
           const value = reply.value as {decision?: unknown; reason?: unknown} | null;
@@ -217,7 +220,7 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
       try {
         await mkdir(dirname(file), {recursive: true});
         await appendFile(file, JSON.stringify({task: clean(String(input?.task?.id ?? '')), hash: clean(hash), actions: actions.map(clean), level: outcome.level,
-          role: roles, cli: outcome.asked.map(r => r.agent).join(', '), model: outcome.asked.map(r => DEFAULT_MODELS[r.agent]).join(', '),
+          role: roles, cli: outcome.asked.map(r => r.agent).join(', '), model: outcome.asked.map(r => modelOf(r.agent)).join(', '),
           decision: decision.status, reason: decision.reason, time: now().toISOString()}) + '\n', {mode: 0o600});
       } catch {
         return {...decision, status: 'needs-user', reason: '승인 기록을 저장하지 못해 승인으로 처리하지 않았습니다.'};

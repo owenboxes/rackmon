@@ -69,7 +69,7 @@ export function createGoalApi({repo, runner, ask, head, project}: Deps) {
     const antigravity = org?.tenants.some(t => t.topCoordinator.agent === 'antigravity' ||
       t.teams.some(team => [team.coordinator, ...team.members].some(r => r.agent === 'antigravity')));
     const approvals = createApprovals({ask: decider, readOrg: () => readOrg(orgFile), file: approvalsFile,
-      maxPart: antigravity ? 14000 : 60000});
+      maxPart: antigravity ? 14000 : 60000, models: await models()});
     const decision = await approvals.decide({goal: goal.text, task: {id: task.id, team: task.team, risk: task.risk, owns: task.owns},
       hash: changes.hash, diff: changes.diff, files: changes.files, authors: task.agents.map(a => a.role),
       checks: [{ok: true, name: '과제 검사', command: task.check.join(' '), result: '프로그램이 새 샌드박스에서 이 명령을 직접 실행했고 통과했습니다.',

@@ -15,6 +15,7 @@ function fixture(t: test.TestContext, missing?: string) {
   writeFileSync(join(dir, 'package-lock.json'), '{}\r\n');
   const images: string[] = [];
   const installs: Buffer[] = [];
+  const commands: string[][] = [];
   const data = Buffer.from([0, 255, 13, 10]);
   const hash = createHash('sha256').update(data).digest('hex');
   let fail = false;
@@ -23,7 +24,7 @@ function fixture(t: test.TestContext, missing?: string) {
     const child = Object.assign(new EventEmitter(), {stdin, stdout, stderr, kill: () => true});
     const chunks: Buffer[] = [];
     stdin.on('data', c => chunks.push(c)).on('end', () => {
-      if (name === 'work') installs.push(Buffer.concat(chunks));
+      if (name === 'work') {installs.push(Buffer.concat(chunks)); commands.push(args);}
       stdout.end(name === 'work' ? '' : args[0] === 'cat' ? data : hash + '  binary\r\n1.2.3\r\n');
       stderr.end();
       setImmediate(() => child.emit('close', fail || (missing && args.some(a => a.includes(missing))) ? 1 : 0));
@@ -38,7 +39,7 @@ function fixture(t: test.TestContext, missing?: string) {
     execRoot: exec, exec,
   };
   const tools = new SandboxTools(dir, box);
-  return {dir, tools, images, installs, data, hash, stop(value: boolean) { fail = value; }};
+  return {dir, tools, images, installs, commands, data, hash, stop(value: boolean) { fail = value; }};
 }
 
 test('only fresh images supply binaries, same lock reuses validated cache', async t => {
@@ -50,7 +51,7 @@ test('only fresh images supply binaries, same lock reuses validated cache', asyn
   assert.deepEqual(await tools.install('work'), {
     claude: hash, codex: hash, 'codex-exec-server': hash, 'codex-code-mode-host': hash,
   });
-  assert.deepEqual(installs, [data, data, data, data]);
+  assert.deepEqual(installs, [data, data, data, data, data]);
   writeFileSync(join(dir, 'package-lock.json'), '{"version":1}');
   await tools.prepare(dir);
   assert.equal(images.length, 6);
@@ -100,4 +101,20 @@ test('changed archive and CLI fail closed before use', async t => {
   await assert.rejects(tools.install('work'), /^Error: Linux 도구/);
   await assert.rejects(tools.prepare(dir), /^Error: Linux 도구/);
   await assert.rejects(tools.check(), /먼저/);
+});
+
+test('node and the packages of the checked archive go in read-only and on the PATH', async t => {
+  const {dir, tools, commands, hash} = fixture(t);
+  await tools.prepare(dir);
+  await tools.install('work');
+  // The last root script unpacks the archive whose hash the manifest recorded.
+  const [shell, flag, script, , expected] = commands.at(-1)!;
+  assert.deepEqual([shell, flag, expected], ['/bin/sh', '-c', hash]);
+  assert.match(script, /sha256sum -c/);
+  assert.match(script, /tar -xzf "\$tmp" -C \/opt\/aw-node --no-same-owner/);
+  assert.match(script, /chmod -R u=rwX,go=rX \/opt\/aw-node/);
+  assert.match(script, /ln -sfnT \/opt\/aw-node\/node_modules \/tmp\/node_modules/);
+  assert.match(script, /\/usr\/bin\//);
+  // /usr/local belongs to the agent user, so nothing is put there; /tmp/aw is made later with the work folders.
+  assert.doesNotMatch(script, /\/usr\/local|\/tmp\/aw\b/);
 });

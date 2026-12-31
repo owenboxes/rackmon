@@ -254,3 +254,15 @@ test('changing the input while an approver is thinking does not move the decisio
   assert.equal((await approvals.decide(value)).hash, 'abc123');
   rmSync(dir, {recursive: true, force: true});
 });
+
+test('the chosen models are asked and written to the approval log', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'approval-')), file = join(dir, 'approvals.jsonl'), asked: string[] = [];
+  try {
+    const approvals = createApprovals({file, readOrg: async () => ({org: example()}), models: {claude: 'claude-haiku-5-5'},
+      ask: async who => {asked.push(who.model); return {ok: true, value: {decision: 'approve', reason: '확인'}};}});
+    assert.equal((await approvals.decide(input())).status, 'approved');
+    assert.deepEqual(asked, ['claude-haiku-5-5']);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).model, 'claude-haiku-5-5');
+  } finally {rmSync(dir, {recursive: true, force: true});}
+});
+

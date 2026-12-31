@@ -221,3 +221,26 @@ test('organisation settings are read only, apply again on resume; ROI reads reco
   assert.deepEqual([roi.status, roi.body.skipped], [200, 1]);
   for (const query of ['0', '-1', 'x', '', '1&hourlyValue=2']) assert.equal((await call('GET', '/api/roi?hourlyValue=' + query)).status, 400, query);
 });
+
+test('ROI adds the top coordinator calls of goals to the cost, not to the tasks', async t => {
+  const {call, repo} = await fixture(t);
+  const record = (id: string, task: string | null, usd: number | null, result: string) => JSON.stringify({id, task, tenant: 'tenant:main',
+    team: task ? 'team:a' : null, performedBy: 'role:top', agent: 'claude', model: 'claude-haiku-5-5', effort: null,
+    step: task ? 'review' : null, startedAt: '2026-01-01T00:00:00Z', seconds: 1, toolCalls: null, input: null, cached: null,
+    cacheWrite: null, cacheWrite1h: null, output: null, usd, usdSource: usd === null ? 'unknown' : 'cli', result, quality: 'partial',
+    firstPass: null, rework: null, tag: null, lessons: null});
+  await mkdir(join(repo, 'data', 'teams'), {recursive: true});
+  await mkdir(join(repo, 'data', 'goals'), {recursive: true});
+  // A refused approval is already part of its task: the same call must not be added again.
+  await writeFile(join(repo, 'data', 'teams', 'runs.jsonl'),
+    record('run:one', 'task:one', 0.1, 'pass') + '\n' + record('run:verdict_b', 'task:two', 0.02, 'fail') + '\n');
+  await writeFile(join(repo, 'data', 'goals', 'demo.runs.jsonl'),
+    [record('run:goal_a', null, 0.01, 'unknown'), record('run:goal_b', null, 0.02, 'unknown'), record('run:goal_c', null, 0.04, 'fail'), 'broken'].join('\n'));
+  await writeFile(join(repo, 'data', 'goals', 'demo.json'), '{}');
+  const {body} = await call('GET', '/api/roi?hourlyValue=10');
+  assert.equal(Number(body.costCoverage.minimumUsd.toFixed(9)), 0.17);
+  assert.deepEqual([body.samples, body.success.samples, body.success.rate, body.skipped], [2, 2, 0.5, 1]);
+  assert.deepEqual(body.coordinator, {calls: 2, usd: 0.05, unknown: 0});
+  assert.deepEqual([body.costPerSuccess, body.breakEvenMinutes], [null, null], 'partial costs give no price per success');
+});
+

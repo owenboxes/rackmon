@@ -224,7 +224,9 @@ export function createCoordinator({repo, ask, runner, approve, readOrg, lessons,
       toolCalls: null, ...emptyUsage(), usd: null, usdSource: 'unknown' as const};
     for (const call of calls.length ? calls : [unpaid]) {
       try {
-        await appendRun(join(repo, 'data', 'teams', 'runs.jsonl'), {...call, id: 'run:verdict_' + randomUUID(), task: r.id,
+        // The id names the goal call it copies, so that the ROI does not add the same call twice.
+        const id = 'id' in call ? call.id.replace('run:goal_', 'run:verdict_') : 'run:verdict_' + randomUUID();
+        await appendRun(join(repo, 'data', 'teams', 'runs.jsonl'), {...call, id, task: r.id,
           tenant: state.tenant, team: r.team, step: 'review', result: 'fail', quality: 'partial', firstPass: false,
           rework: r.rework ? 1 : 0, tag: 'review-defect', lessons: null} as RunRecord);
       } catch {state.usage.partial = true;}

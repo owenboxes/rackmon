@@ -168,18 +168,39 @@ export function createTeamApi({repo, runner: injected, stopWaitMs = 20000, goals
       warnings: org ? validateOrg(org).warnings : []};
   }
 
-  async function roi(params: URLSearchParams) {
-    const values = params.getAll('hourlyValue'), hourly = values.length ? Number(values[0]) : undefined;
-    if (values.length > 1 || (hourly !== undefined && !(Number.isFinite(hourly) && hourly > 0))) throw new Reply(400, '시간당 가치는 양수로 입력하세요.');
+  // A line that cannot be read is counted, never guessed.
+  async function recorded(file: string) {
     let text = '', skipped = 0;
-    try {text = await readFile(join(teams, 'runs.jsonl'), 'utf8');} catch (error) {if (!missing(error)) throw error;}
+    try {text = await readFile(file, 'utf8');} catch (error) {if (!missing(error)) throw error;}
     const runs: RunRecord[] = [];
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       try {const run: unknown = JSON.parse(line); validateRun(run); runs.push(run as RunRecord);}
       catch {skipped++;}
     }
-    return {...summarizeRuns(runs, hourly), skipped};
+    return {runs, skipped};
+  }
+
+  async function roi(params: URLSearchParams) {
+    const values = params.getAll('hourlyValue'), hourly = values.length ? Number(values[0]) : undefined;
+    if (values.length > 1 || (hourly !== undefined && !(Number.isFinite(hourly) && hourly > 0))) throw new Reply(400, '시간당 가치는 양수로 입력하세요.');
+    const team = await recorded(join(teams, 'runs.jsonl')), goals = join(repo, 'data', 'goals');
+    let names: string[] = [];
+    try {names = await readdir(goals);} catch (error) {if (!missing(error)) throw error;}
+    // Top coordinator calls are kept with their goal. A refused one was already copied into its task.
+    const copied = new Set(team.runs.map(r => r.id)), top: RunRecord[] = [];
+    let skipped = team.skipped;
+    for (const name of names.filter(name => name.endsWith('.runs.jsonl'))) {
+      const found = await recorded(join(goals, name));
+      skipped += found.skipped;
+      top.push(...found.runs.filter(r => !copied.has(r.id.replace('run:goal_', 'run:verdict_'))));
+    }
+    const summary = summarizeRuns(team.runs, hourly);
+    const usd = Number(top.reduce((sum, r) => sum + (r.usd ?? 0), 0).toFixed(12));
+    summary.costCoverage.minimumUsd += usd;
+    // A goal call never has a complete cost, so no price per success can be told with one.
+    if (top.length) {summary.costPerSuccess = null; summary.breakEvenMinutes = null;}
+    return {...summary, coordinator: {calls: top.length, usd, unknown: top.filter(r => r.usd === null).length}, skipped};
   }
 
   async function route(method: string, path: string, params: URLSearchParams, body: () => Promise<unknown>): Promise<[number, unknown]> {
