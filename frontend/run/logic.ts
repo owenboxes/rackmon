@@ -21,6 +21,11 @@ export function graph(goal: GoalView, org: AppOrg | null): Graph {
     })};
 }
 
+/** The names the user gave, by role id. A role without one is labelled from its id. */
+export const roleNames = (org: AppOrg | null): Map<string, string> => new Map((org?.tenants ?? [])
+  .flatMap(t => [t.topCoordinator, ...t.teams.flatMap(x => [...(x.coordinator ? [x.coordinator] : []), ...x.members])])
+  .flatMap(r => r.name ? [[r.id, r.name]] : []));
+
 /** The server may keep an order with another task of the same role, or with the goal. */
 export const ordersFor = (goal: GoalView, role: string): OrderView[] =>
   [...goal.orders, ...goal.tasks.flatMap(t => t.orders)].filter(o => o.role === role).sort((a, b) => a.at.localeCompare(b.at));

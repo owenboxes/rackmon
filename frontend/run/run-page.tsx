@@ -7,8 +7,8 @@ import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
 import {AGENT_NAMES, roleLabel} from '../team/logic.js';
 import {Tree} from '../team/tree.js';
 import {Button, Failed, Money, Status, Time} from '../ui/index.js';
-import {agentKind, graph, isActive, type Graph, type GraphTeam} from './logic.js';
-import {AgentPanel, modelName, TopPanel, useAction, useQueueText, useTyped, typed, type Catalog} from './panel.js';
+import {agentKind, graph, isActive, roleNames, type Graph, type GraphTeam} from './logic.js';
+import {AgentPanel, modelName, TopPanel, useAction, useQueueText, useTyped, typed, type Catalog, type Label} from './panel.js';
 import {words} from './words.js';
 
 /** task null is the top coordinator. */
@@ -38,11 +38,13 @@ export function RunPage({projectId, goalId}: {projectId: string; goalId: string}
     {goal.error !== undefined && <Failed error={goal.error} retry={() => void reload()} />}
     {org.error !== undefined && <Failed error={org.error} retry={() => void org.reload()} />}
     {goal.loading && <div className="mute sm" role="status">{shared.loading}</div>}
-    {goal.data && <Work projectId={projectId} goal={goal.data} view={graph(goal.data, org.data ?? null)} reload={reload} />}
+    {goal.data && <Work projectId={projectId} goal={goal.data} view={graph(goal.data, org.data ?? null)} names={roleNames(org.data ?? null)}
+      reload={reload} />}
   </section>;
 }
 
-function Work({projectId, goal, view, reload}: {projectId: string; goal: GoalView; view: Graph; reload(): Promise<unknown>}) {
+function Work({projectId, goal, view, names, reload}:
+  {projectId: string; goal: GoalView; view: Graph; names: Map<string, string>; reload(): Promise<unknown>}) {
   const {api, lang, navigate} = useApp(), t = useWords(words), status = useWords(goalWords), queued = useQueueText();
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings')).data?.catalog;
   const [picked, setPicked] = useState<Picked>(null), [details, setDetails] = useState(false);
@@ -61,6 +63,8 @@ function Work({projectId, goal, view, reload}: {projectId: string; goal: GoalVie
   const agent = task?.agents.find(a => a.role === picked!.role);
   const team = task && view.teams.find(x => x.id === task.team);
   const shared = {projectId, goal, reload};
+  const label: Label = id => names.get(id) ?? (id === view.top.id ? t.top : roleLabel(id, lang));
+  const topText = [view.top.id && names.get(view.top.id), view.top.agent && AGENT_NAMES[view.top.agent]].filter(Boolean).join(' · ');
 
   return <>
     <div className="bar">
@@ -91,17 +95,17 @@ function Work({projectId, goal, view, reload}: {projectId: string; goal: GoalVie
           <button type="button" className="tm-node tm-topnode rn-node" aria-pressed={!!picked && picked.task === null}
             onClick={() => pick({task: null, role: view.top.id ?? ''})}>
             <b>{t.top}</b>
-            {view.top.agent && <span className="mute sm">{AGENT_NAMES[view.top.agent]}</span>}
+            {topText && <span className="mute sm">{topText}</span>}
             <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>
           </button>}
-          teams={view.teams.map(x => ({key: x.id, node: <TeamBox team={x} catalog={catalog} picked={picked} pick={pick} />}))} />
+          teams={view.teams.map(x => ({key: x.id, node: <TeamBox team={x} label={label} catalog={catalog} picked={picked} pick={pick} />}))} />
         {!view.teams.length && <div className="mute sm rn-center">{t.noTasks}</div>}
       </div>
-      <aside className="rn-panel" ref={panel} aria-label={!picked ? t.work : picked.task === null ? t.top : roleLabel(picked.role, lang)}>
+      <aside className="rn-panel" ref={panel} aria-label={!picked ? t.work : picked.task === null ? t.top : label(picked.role)}>
         {picked && picked.task === null
-          ? <TopPanel {...shared} role={view.top.id} agent={view.top.agent ? AGENT_NAMES[view.top.agent] : ''} />
+          ? <TopPanel {...shared} role={view.top.id} agent={topText} />
           : task && agent && team
-            ? <AgentPanel key={`${task.id} ${agent.role}`} {...shared} task={task} agent={agent} team={team} catalog={catalog}
+            ? <AgentPanel key={`${task.id} ${agent.role}`} {...shared} label={label} task={task} agent={agent} team={team} catalog={catalog}
                 details={details} setDetails={setDetails} />
             : <p className="mute">{t.pick}</p>}
       </aside>
@@ -153,25 +157,26 @@ function Waiting({projectId, goal, reload, view, pick}: {projectId: string; goal
   </div>;
 }
 
-function TeamBox({team, catalog, picked, pick}: {team: GraphTeam; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
+function TeamBox({team, label, catalog, picked, pick}:
+  {team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
   const t = useWords(words), [shown, setShown] = useState(false);
   // The picked session is never folded away.
   const open = shown || team.done.some(x => x.id === picked?.task);
   const unchecked = team.done.filter(x => x.status === 'unchecked').length, applied = team.done.length - unchecked;
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name}>
     <div className="tm-head"><b className="tm-grow">{team.name}</b><span className="mute sm">{team.container ? t.container : t.host}</span></div>
-    {team.open.map(task => <TaskBlock key={task.id} task={task} team={team} catalog={catalog} picked={picked} pick={pick} />)}
+    {team.open.map(task => <TaskBlock key={task.id} task={task} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
     {team.done.length > 0 && <Button className="rn-done sm" aria-expanded={open} onClick={() => setShown(!open)}>
       <span className={'dot ' + (unchecked ? 'wait' : 'done')} aria-hidden="true" />
       {[t.finished(team.done.length), applied && t.finishedApplied(applied), unchecked && t.finishedUnchecked(unchecked)].filter(Boolean).join(' · ')}
     </Button>}
-    {open && team.done.map(task => <TaskBlock key={task.id} task={task} team={team} catalog={catalog} picked={picked} pick={pick} />)}
+    {open && team.done.map(task => <TaskBlock key={task.id} task={task} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
   </div>;
 }
 
-function TaskBlock({task, team, catalog, picked, pick}:
-  {task: TaskView; team: GraphTeam; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
-  const {lang} = useApp(), t = useWords(words), tasks = useWords(taskWords), agents = useWords(agentWords), queued = useQueueText();
+function TaskBlock({task, team, label, catalog, picked, pick}:
+  {task: TaskView; team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
+  const t = useWords(words), tasks = useWords(taskWords), agents = useWords(agentWords), queued = useQueueText();
   // Tasks that have not started take one line per agent, so a long queue stays readable.
   const waiting = task.status === 'pending' || task.status === 'queued' || task.status === 'blocked';
   return <div className="rn-task" role="group" aria-label={task.title}>
@@ -181,7 +186,7 @@ function TaskBlock({task, team, catalog, picked, pick}:
       : task.reason && <span className="note sm rn-clamp" title={task.reason}>{task.reason}</span>}
     {task.agents.map(agent => <button type="button" key={agent.role} className="tm-node rn-node"
       aria-pressed={picked?.task === task.id && picked.role === agent.role} onClick={() => pick({task: task.id, role: agent.role})}>
-      <span className="tm-head"><b className="tm-grow">{roleLabel(agent.role, lang)}</b>
+      <span className="tm-head"><b className="tm-grow">{label(agent.role)}</b>
         {agent.role === team.coordinator && <span className="rn-tag">{t.coordinator}</span>}</span>
       {!waiting && <>
         <span className="mute sm">{modelName(catalog, agent)}</span>

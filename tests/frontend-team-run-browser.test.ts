@@ -70,6 +70,13 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   assert.ok(await page.getByLabel('팀장 AI').locator('option', {hasText: '설치되지 않음'}).isDisabled());
   assert.deepEqual(await page.getByLabel('최상위 코디네이터 AI').locator('option').allTextContents(), ['Claude', 'Antigravity (설치되지 않음)']);
   await shot(page, '01-build-new-ko-dark');
+  // The chosen text of every list fits, also the longest default model name. 20px is the arrow.
+  assert.deepEqual(await page.locator('[data-screen] .tm-node select').evaluateAll(list => list.flatMap(e => {
+    const select = e as HTMLSelectElement, style = getComputedStyle(select), pen = document.createElement('canvas').getContext('2d')!;
+    pen.font = `${style.fontSize} ${style.fontFamily}`;
+    const text = select.selectedOptions[0]!.text, room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+    return pen.measureText(text).width > room ? [text] : [];
+  })), []);
   await box(page, '검토').getByText('다른 AI를 고르거나 삭제하세요.', {exact: false}).waitFor();
   const save = page.getByRole('button', {name: '이 팀으로 저장'});
 
@@ -128,6 +135,10 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
   await go(build);
   await box(page, 'web').waitFor();
   await shot(page, '05-build-working-en-light');
+  await box(page, 'web-1').getByRole('button', {name: 'Details'}).click();
+  await box(page, 'web-1').getByRole('combobox', {name: 'web-1 effort'}).waitFor();
+  await shot(page, '24-build-details-en-light');
+  await box(page, 'web-1').getByRole('button', {name: 'Details'}).click();
   const name = box(page, 'web').getByRole('textbox', {name: 'Team name'});
   await name.fill('Storefront');
   const save = page.getByRole('button', {name: 'Save team'});
@@ -359,4 +370,95 @@ test('many teams and tasks, long names and markup in text stay readable', {skip}
   await page.locator('.rn-panel').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
   await page.keyboard.press('Tab');
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle), 'none');
+});
+
+test('names and models chosen in the builder are saved and shown on the work screen', {skip}, async t => {
+  const {api, page, go} = await open(t, 'working');
+  await go(build);
+  await box(page, 'web').waitFor();
+  assert.equal(await page.getByText('아직 없습니다', {exact: false}).count(), 0);
+  await page.getByRole('textbox', {name: 'web-1 이름'}).fill('버튼 담당');
+  const card = box(page, '버튼 담당'), model = card.getByRole('combobox', {name: '버튼 담당 모델'});
+  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (gpt-6.1-sol)');
+  await model.selectOption('gpt-6-astra');
+  assert.equal(await card.getByRole('combobox', {name: '버튼 담당 effort'}).count(), 0, 'effort is behind the details step');
+  await card.getByRole('button', {name: '세부 설정'}).click();
+  const effort = card.getByRole('combobox', {name: '버튼 담당 effort'});
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['기본 effort', 'effort low', 'effort medium', 'effort high']);
+  await effort.selectOption('high');
+  // Another AI starts from its own defaults, and the name stays.
+  await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('claude');
+  assert.equal(await model.inputValue(), '');
+  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (Opus 5.5)');
+  await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('codex');
+  await model.selectOption('gpt-6-astra');
+  await effort.selectOption('high');
+
+  await page.getByRole('textbox', {name: 'web-lead 이름'}).fill('화면 대장');
+  await page.getByRole('combobox', {name: '화면 대장 모델'}).selectOption('claude-sonnet-5-5');
+  await page.getByRole('textbox', {name: '최상위 코디네이터 이름'}).fill('총괄');
+  await page.getByRole('combobox', {name: '최상위 코디네이터 모델'}).selectOption({label: 'Fable 5.2'});
+  await shot(page, '20-build-models-ko-dark');
+  await page.getByRole('button', {name: '이 팀으로 저장'}).click();
+  await sees(page, '팀을 저장했습니다. 다음 작업부터 적용됩니다.');
+  const tenant = (await api.call('GET /api/projects/:id/org', {params})).org!.tenants[0]!, web = tenant.teams[0]!;
+  assert.deepEqual(tenant.topCoordinator, {id: 'role:top', kind: 'top', agent: 'claude', name: '총괄', model: 'claude-fable-5-2'});
+  assert.deepEqual(web.coordinator, {id: 'role:web-lead', kind: 'team-coordinator', agent: 'claude', name: '화면 대장', model: 'claude-sonnet-5-5'});
+  assert.deepEqual(web.members, [{id: 'role:web-1', kind: 'worker', agent: 'codex', name: '버튼 담당', model: 'gpt-6-astra', effort: 'high'}]);
+
+  await page.reload();
+  await card.waitFor();
+  assert.equal(await model.inputValue(), 'gpt-6-astra');
+  await card.getByRole('button', {name: '세부 설정 · effort high'}).waitFor();
+
+  // The catalogue fails to load: what is stored stays on screen, and it can be read again.
+  await page.route('**/model-settings', route => route.fulfill({status: 500, json: {error: '요청 처리 실패'}}));
+  await page.reload();
+  await card.waitFor();
+  await page.getByRole('button', {name: '다시 시도'}).waitFor();
+  assert.equal(await model.inputValue(), 'gpt-6-astra');
+  await card.getByRole('button', {name: '세부 설정 · effort high'}).waitFor();
+  await page.unroute('**/model-settings');
+  await page.getByRole('button', {name: '다시 시도'}).click();
+  await card.getByRole('combobox', {name: '버튼 담당 모델'}).locator('option', {hasText: 'gpt-6-sol'}).waitFor({state: 'attached'});
+
+  await go(run('run'));
+  const agent = box(page, 'api 작업').getByRole('button', {name: /버튼 담당/});
+  await agent.click();
+  const panel = page.locator('.rn-panel');
+  await panel.getByRole('heading', {name: '버튼 담당'}).waitFor();
+  assert.equal(await panel.getAttribute('aria-label'), '버튼 담당');
+  await box(page, 'api 작업').getByRole('button', {name: /화면 대장/}).waitFor();
+  await page.locator('.rn-graph .tm-topnode').getByText('총괄 · Claude').waitFor();
+  await box(page, 'audit 작업').getByRole('button', {name: /버튼 담당/}).click();
+  await panel.getByRole('button', {name: '자세히'}).click();
+  await panel.getByRole('listitem').filter({hasText: '같은 명령을 되풀이했습니다.'}).getByText('버튼 담당', {exact: false}).waitFor();
+  await shot(page, '21-run-names-ko-dark');
+  await go(run('done'));
+  await box(page, 'web').getByRole('button', {name: /끝난 과제/}).click();
+  await box(page, 'login 작업').getByRole('button', {name: /화면 대장/}).click();
+  await panel.getByRole('button', {name: '자세히'}).click();
+  await panel.getByText('결정: 화면 대장').waitFor();
+
+  // The longest name stays inside its boxes.
+  await page.setViewportSize({width: 780, height: 900});
+  await go(build);
+  await card.waitFor();
+  await page.getByRole('textbox', {name: 'web-1 이름'}).fill('가'.repeat(80));
+  assert.ok(await fits(page));
+  await shot(page, '22-build-long-name-ko-dark-780');
+
+  // Saved unbroken names on the work screen: beside the tag, in the panel heading and in the top card.
+  const long = 'x'.repeat(80);
+  await page.getByRole('textbox', {name: 'web-lead 이름'}).fill(long);
+  await page.getByRole('textbox', {name: '최상위 코디네이터 이름'}).fill(long);
+  await page.getByRole('button', {name: '이 팀으로 저장'}).click();
+  await sees(page, '팀을 저장했습니다. 다음 작업부터 적용됩니다.');
+  await go(run('run'));
+  await box(page, 'api 작업').getByRole('button', {name: new RegExp(long)}).click();
+  await panel.getByRole('heading', {name: long}).waitFor();
+  assert.ok(await fits(page));
+  // Nothing inside a card, the top card or the panel is wider than it.
+  assert.equal(await page.locator('.rn-node, .rn-panel').evaluateAll(list => list.filter(e => e.scrollWidth > e.clientWidth + 1).length), 0);
+  await shot(page, '23-run-long-name-ko-dark-780');
 });

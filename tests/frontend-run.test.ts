@@ -3,7 +3,7 @@ import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {AGENT_STATUSES, TASK_STATUSES, type GoalView, type TaskView} from '../shared/app-api.js';
 import {createClient} from '../frontend/core/client.js';
-import {agentKind, canChangeModel, canDecide, graph, isActive, ordersFor} from '../frontend/run/logic.js';
+import {agentKind, canChangeModel, canDecide, graph, isActive, ordersFor, roleNames} from '../frontend/run/logic.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
 async function load(t: TestContext, scenario: Scenario) {
@@ -57,4 +57,14 @@ test('actions are offered only where they apply', () => {
   assert.ok(!canDecide(task, undefined));
   assert.ok(!canDecide({...task, status: 'running'} as TaskView, {hash: 'h1'}));
   assert.ok(!canDecide({...task, container: false, approval: null} as TaskView, {hash: 'h1'}), 'host teams have no approval');
+});
+
+test('stored names are found by role id, for the top coordinator too', async t => {
+  const {org} = await load(t, 'working'), tenant = org!.tenants[0]!;
+  assert.equal(roleNames(org).size, 0);
+  tenant.topCoordinator.name = '총괄';
+  tenant.teams[0]!.coordinator!.name = 'Lead';
+  tenant.teams[1]!.members[0]!.name = '정리 담당';
+  assert.deepEqual([...roleNames(org)], [['role:top', '총괄'], ['role:web-lead', 'Lead'], ['role:docs-1', '정리 담당']]);
+  assert.equal(roleNames(null).size, 0);
 });

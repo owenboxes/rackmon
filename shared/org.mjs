@@ -1,4 +1,4 @@
-import {AGENTS} from './model-settings.mjs';
+import {AGENTS, resolve, validateModelId} from './model-settings.mjs';
 
 export const RELATIONS = Object.freeze(['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
   'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn']);
@@ -75,11 +75,15 @@ export function validateOrg(value) {
     else ids.add(value);
   }
   function role(r, path, positions) {
-    if (!object(r, path, ['id', 'kind', 'agent', 'fallback'])) return;
+    if (!object(r, path, ['id', 'kind', 'agent', 'fallback', 'name', 'model', 'effort'])) return;
     id(r.id, path, 'role');
     const result = allowed(r.kind, r.agent);
     if (!positions.includes(r.kind)) error(path + '.kind', '이 자리에 맞지 않는 역할 종류입니다.');
     else if (!result.ok) error(path + '.agent', result.reason);
+    if (r.name !== undefined && (!nonempty(r.name) || r.name.length > 80 || /\p{Cc}/u.test(r.name))) {
+      error(path + '.name', '에이전트 이름은 제어 문자 없이 80자 이내로 입력하세요.');
+    }
+    if (AGENTS.includes(r.agent)) chosen(r, path);
     if (r.fallback === undefined) return;
     const seen = new Set();
     each(r.fallback, path + '.fallback', (agent, p) => {
@@ -89,6 +93,14 @@ export function validateOrg(value) {
       else if (seen.has(agent)) error(p, '넘길 AI가 중복되었습니다.');
       seen.add(agent);
     });
+  }
+  // The model and effort of a role's own AI, judged by the model settings rules. 'cli' is left out: absent means default.
+  function chosen({agent, model, effort}, path) {
+    if (model !== undefined && (model === 'cli' || !validateModelId(agent, model).ok)) {
+      error(path + '.model', '모델 이름을 확인하세요.');
+    } else if (effort !== undefined && resolve({agent, task: {model, effort}}).effortArg !== effort) {
+      error(path + '.effort', '이 모델에서 쓸 수 없는 effort입니다.');
+    }
   }
   function limits(obj, path, keys) {
     if (obj === undefined || !object(obj, path, keys)) return;
