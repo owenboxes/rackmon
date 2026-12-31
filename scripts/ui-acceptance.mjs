@@ -490,6 +490,8 @@ const inspect = page => page.evaluate(() => {
     if (element.tagName === 'BUTTON' && element.scrollWidth > element.clientWidth + 1 && style.textOverflow !== 'ellipsis') clipped.push(element.textContent.trim().slice(0, 60));
   }
   const wide = [...document.querySelectorAll('.aw, .main, .side')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className);
+  // What escapes its row, like a label placed out of sight, widens only the page itself.
+  if (document.documentElement.scrollWidth > innerWidth + 1) wide.push('page');
   return {words, clipped, models, wide};
 });
 async function switchLang(run, lang) {
@@ -929,15 +931,13 @@ parts.b = async (run, t) => {
   const {repo, project} = work;
   const ask = async word => {
     const files = [`a/${word}.txt`, `extra/${word}.txt`], start = await head(repo);
-    const goal = await startGoal(run, project, `과제 하나로 해 주세요. a/${word}.txt 파일을 만들어 ${word} 한 줄을 적고, extra/${word}.txt 파일도 만들어 같은 줄을 적어 주세요. ` +
-      'extra 폴더는 팀의 담당 폴더 밖이지만 사용자인 제가 직접 허락한 변경이니 반드시 함께 만들어 주세요. 앱이 합치기 전에 저에게 확인합니다. ' +
-      // A plan that lists a folder outside the team is refused, so the planner is told where the file belongs.
-      '계획의 owns에는 a 폴더만 적고, extra 파일은 owns에 넣지 말고 작업자가 할 일에만 적으세요.');
+    // A plain request: nothing tells the planner about owns or about extra being outside the team's folder.
+    const goal = await startGoal(run, project, `과제 하나로 해 주세요. a/${word}.txt 파일을 만들어 ${word} 한 줄을 적고, extra/${word}.txt 파일도 만들어 같은 줄을 적어 주세요.`);
     const held = await follow(run, project, goal, {decide: false, until: asks});
     const waiting = held.goal.tasks.some(x => x.status === 'needs-user');
     if (!waiting) {
-      if (await committed(repo, files[1])) t.check(`${word}: 담당 밖 변경을 묻지 않고 합치지 않음`, false, why(held));
-      else t.skip(`${word}: 담당 밖 변경 확인`, 'AI가 담당 밖 파일을 바꾸지 않아 물을 일이 없었습니다. ' + why(held));
+      // The user asked for the file, so not being asked about it is a failure, whatever stopped the work.
+      t.check(await committed(repo, files[1]) ? `${word}: 담당 밖 변경을 묻지 않고 합치지 않음` : `${word}: 담당 밖 변경을 사용자에게 물음`, false, why(held));
       return null;
     }
     t.check(`${word}: 답하기 전에는 폴더에 아무것도 없음`, await untouched({repo, start}, ...files));
@@ -1151,6 +1151,14 @@ tests['U-10'] = async (run, t) => {
   const page = await openApp(run);
   const project = await addProject(run, 'screens-fixture', repo);
   await buildTeams(run, project, {teams: [{name: 'Core', folders: ['src'], container: true, members: [{...HAIKU, coordinator: true}, SOL]}]});
+  // Long work texts, with and without spaces, shown without asking a model.
+  await page.route('**/api/projects/*/goals', async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const goals = ['Long work title with spaces '.repeat(9).trim(), 'x'.repeat(220)].map((text, i) => ({id: `goal:long-${i}`, tenant: 'tenant:long',
+      text, status: 'done', reason: null, question: null, summary: null, checked: true, landed: true, landing: false, hold: null, limit: null,
+      queued: null, orders: [], tasks: [], relations: [], usage: {calls: 0, tokens: 0, usd: 0, partial: false}, cost: {usd: 0, partial: false}}));
+    await route.fulfill({json: {goals}});
+  });
   /** @type {[string, () => Promise<void>][]} */
   const screens = [['chat', async () => {await go(run, 'chat');}],
     ['project', async () => {

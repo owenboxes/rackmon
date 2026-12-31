@@ -33,8 +33,9 @@ export const ordersFor = (goal: GoalView, role: string): OrderView[] =>
 /** Sentences of backend/coordinator.ts for an order it keeps and hands over later. A test holds them to the server's. */
 const LATER = ['다음 차례에 전달합니다.', '다음에 부를 때 전달합니다.'];
 export const isQueued = (reason: string | null) => reason !== null && LATER.includes(reason);
-export const orderState = (order: Pick<OrderView, 'delivered' | 'reason'>, goal: GoalStatus): 'delivered' | 'queued' | 'undelivered' =>
-  order.delivered ? 'delivered' : isQueued(order.reason) && isActive(goal) ? 'queued' : 'undelivered';
+/** held: the work is stopped or paused, and resuming it hands the order over. */
+export const orderState = (order: Pick<OrderView, 'delivered' | 'reason'>, goal: GoalStatus): 'delivered' | 'queued' | 'held' | 'undelivered' =>
+  order.delivered ? 'delivered' : !isQueued(order.reason) ? 'undelivered' : isActive(goal) ? 'queued' : goal === 'stopped' ? 'held' : 'undelivered';
 
 export function agentKind(status: AgentStatus, task: TaskStatus): StatusKind {
   if (status === 'working') return 'work';

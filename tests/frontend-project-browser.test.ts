@@ -402,3 +402,51 @@ test('keyboard reaches composer, work items and right-column controls with visib
   assert.deepEqual(seen.filter(x => x.startsWith('no outline')), []);
   assert.ok(seen.some(x => x.includes('New work')), seen.join(' | '));
 });
+
+test('a long work text never scrolls a screen sideways: list, project and run screens at 1280, 780 and 390 px', {skip}, async t => {
+  const {fake, page, start} = await open(t, 'working', {width: 1280});
+  const headers = {origin: fake.url, 'content-type': 'application/json'};
+  const {token} = await (await fetch(fake.url + '/api/bootstrap', {headers})).json() as {token: string};
+  const api = async (path: string, body?: unknown) => (await fetch(`${fake.url}/api/projects/${FAKE_PROJECT}${path}`, {
+    method: body ? 'POST' : 'GET', headers: {...headers, 'x-agent-world-token': token}, body: body ? JSON.stringify(body) : undefined,
+  })).json() as Promise<any>;
+  const tenant = (await api('/org')).org.tenants[0].id;
+  const texts = ['아주 긴 작업 설명을 띄어쓰기와 함께 적습니다 '.repeat(8).trim(), 'x'.repeat(220)];
+  for (const text of texts) await api('/goals', {tenant, text});
+  const ids = (await api('/goals')).goals.filter((g: {text: string}) => texts.includes(g.text)).map((g: {id: string}) => g.id) as string[];
+  assert.equal(ids.length, 2);
+  // Task titles of a run are as long as the server lets them be.
+  await page.route('**/api/projects/*/goals/*', async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const goal = await (await route.fetch()).json() as {tasks: {title: string}[]};
+    goal.tasks.forEach((task, i) => {task.title = texts[i % 2]!.slice(0, 200);});
+    await route.fulfill({json: goal});
+  });
+  await start();
+  // The page itself and every part that may scroll on its own.
+  const wide = () => page.evaluate(() => [
+    ...document.documentElement.scrollWidth > innerWidth ? [`page ${document.documentElement.scrollWidth}`] : [],
+    ...[...document.querySelectorAll('.aw, .main, .side, [data-screen]')].filter(e => e.scrollWidth > e.clientWidth + 1)
+      .map(e => `${e.className || e.getAttribute('data-screen')} ${e.scrollWidth}/${e.clientWidth}`),
+  ]);
+  const screens: [string, string, string][] = [
+    ['project', `#project/${FAKE_PROJECT}`, '[data-screen=project] .prj-rowb'],
+    ...[...ids, 'goal:g-run'].map((id): [string, string, string] =>
+      [`run ${id}`, `#run/${FAKE_PROJECT}/${encodeURIComponent(id)}`, '[data-screen=run] h1']),
+  ];
+  for (const width of [1280, 780, 390]) {
+    await page.setViewportSize({width, height: 860});
+    for (const [name, hash, ready] of screens) {
+      await page.goto(`${fake.url}/${hash}`);
+      await page.locator(ready).first().waitFor();
+      if (name === 'run goal:g-run') await page.locator('.rn-task').first().waitFor();
+      assert.deepEqual(await wide(), [], `${name} ${width}px`);
+      // On a phone the list is a drawer.
+      if (width < 780) await page.locator('.aw-menu').click();
+      await page.locator('.side .nest', {hasText: texts[1]}).waitFor();
+      assert.deepEqual(await wide(), [], `${name} ${width}px, list`);
+      await shot(page, `long-${name.replace(/\W+/g, '-')}-${width}`);
+      if (width < 780) await page.keyboard.press('Escape');
+    }
+  }
+});
