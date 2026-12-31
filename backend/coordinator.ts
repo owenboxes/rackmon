@@ -4,6 +4,7 @@ import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileS
 import {freemem, homedir} from 'node:os';
 import {join, resolve, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {hostChanges} from './host-runner.js';
 import {configuredTask, type Task} from './agent-runner.js';
 import {readImports, type ImportGraph} from './import-graph.js';
 import {Landing, LandingError, type LandResult, type Row as PatchRow} from './landing.js';
@@ -56,7 +57,7 @@ export type LandingPort = Pick<Landing, 'open' | 'folder' | 'collect' | 'addPatc
 export type Command = (argv: string[], cwd: string, signal: AbortSignal) => Promise<boolean>;
 // The runner's changes(task.id) gives the files and diff of exactly state.hash.
 // ask: the metered model call for this one decision, so that its cost can be tied to the task.
-export type Approve = (input: {goal: Goal & {base: string}; task: GoalTask & {risk: PlanTask['risk']}; state: RunState; answer?: string; ask: Ask}) =>
+export type Approve = (input: {goal: Goal & {base: string}; task: GoalTask & {risk: PlanTask['risk']}; state: RunState; changes?: ReturnType<typeof hostChanges>; answer?: string; ask: Ask}) =>
   Promise<{status: 'approved' | 'rejected' | 'needs-user'; by: string; reason: string; hash?: string; level?: string}>;
 export type Ended = {tenant: string; goal: string; id: string; status: 'pass' | 'failed'; rework: number;
   task: {id: string; title: string; team: string; owns: string[]; difficulty?: PlanTask['difficulty']}};
@@ -82,6 +83,7 @@ type Deps = {
 type Row = {
   id: string; team: string; title: string; risk: PlanTask['risk']; owns: string[]; after: string[]; agents: Task['agents'];
   status: 'pending' | 'running' | 'approval' | 'paused' | 'stopped' | 'done' | 'failed' | 'blocked' | 'replaced';
+  hostCommit?:string; hostLimits?:Task['limits']; approvalUsage?:{tokens:number|null;usd:number|null}; hostApproval?: boolean; outside?: string[]; resultHash?: string;
   container: boolean; latest?: boolean; base?: string; commit?: string; repair?: boolean; prepared?: boolean;
   was?: string; difficulty?: PlanTask['difficulty']; check?: string[]; startedAt?: string; endedAt?: string; followUp?: string; pauses?: number; waits?: {at: string; reason: string; freeGB: number}[];
   wait?: {code: 'memory' | 'team-limit' | 'account-limit'; reason: string; resetsAt: number | null};
@@ -449,7 +451,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   }
 
   const build = (state: State, r: Row): GoalTask => ({id: r.id, tenant: state.tenant, team: r.team, base: r.base ?? state.base,
-    owns: r.owns, check: r.check ?? state.check, agents: r.agents, ...(r.container ? {limits: state.limits} : {}),
+    owns: r.owns, check: r.check ?? state.check, agents: r.agents, limits: state.limits,
     goal: state.id, title: r.title, difficulty: r.difficulty});
 
   const rowId = (state: State, suffix: string) => {
@@ -614,19 +616,19 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   async function merge(j: Job, r: Row, hash?: string) {
     const state = j.state;
     try {
-      if (!r.commit) {
-        if (r.container) {
-          const {base, rows} = await runner.patch(r.id, hash!);
-          r.commit = (await landing().addPatch(work(state), short(r), base, rows)).commit ?? undefined;
-        } else {
-          const {commit, files} = await landing().collect(work(state), short(r));
-          if (!commit) return failed(j, r, '변경한 파일이 없어 완료로 처리하지 않았습니다.');
-          r.commit = commit;
-          const outside = files.filter(path => !within(r.owns, path));
-          // Nothing keeps a team without a container inside its files; the change is kept and noted.
-          if (outside.length) {r.owns = [...r.owns, ...outside]; r.reason = scrub(`담당 밖 파일도 바꿨습니다: ${outside.join(', ')}`);}
+      if(!r.container){
+        const changes=await collectHost(state,r);
+        if(!changes)return failed(j,r,'변경한 파일이 없습니다.');
+        const outside=changes.files.filter(path=>!within(r.owns,path));
+        if(changes.hash!==(hash??r.resultHash)||((outside.length||r.hostApproval)&&r.approved?.hash!==changes.hash)){
+          askHost(j.state,r,changes,'결과가 바뀌었습니다. 바뀐 내용을 다시 확인해 주세요.');return;
         }
-        save(state);
+        if(outside.length&&hostOverlap(j,r,outside))return holdHost(j,r);
+        r.commit=r.hostCommit;
+        r.owns=[...new Set([...r.owns,...outside])];save(state);
+      }else if(!r.commit){
+        const {base,rows}=await runner.patch(r.id,hash!);
+        r.commit=(await landing().addPatch(work(state),short(r),base,rows)).commit??undefined;save(state);
       }
       const merged = await landing().mergeTask(work(state), short(r));
       if (merged.status === 'conflict') {
@@ -638,6 +640,30 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (r.container) await runner.apply(r.id, hash!);
       finished(j, r);
     } catch (error) {pause(j, plain(error, '변경분을 작업에 합치지 못했습니다. 상태를 확인한 뒤 재개하세요.'));}
+  }
+
+  // This work's settled tasks share its line; future tasks start there. Other unfinished works still reserve their files.
+  const hostOverlap=(j:Job,r:Row,paths:string[])=>[...waiting().values(),...[...jobs.values()].map(job=>job.state)].some(other=>
+    !other.landed&&other.rows.some(row=>row!==r&&!(other.id===j.state.id&&(row.status==='done'||!j.running.has(row.id)))&&
+      !['replaced','failed','stopped','blocked'].includes(row.status)&&overlap(paths,row.owns).length));
+  function holdHost(j:Job,r:Row){r.status='stopped';r.reason='담당 밖 변경이 다른 과제와 겹쳐 결과를 보관했습니다. 상대 과제가 끝나면 재개해 주세요.';save(j.state);}
+  async function collectHost(state:State,r:Row){
+    const {commit}=await landing().collect(work(state),short(r));r.hostCommit=commit??undefined;
+    if(!commit){save(state);return;}
+    const changes=hostChanges(repo,r.base!,commit);save(state);return changes;
+  }
+  function askHost(state:State,r:Row,changes:ReturnType<typeof hostChanges>,reason:string){
+    r.resultHash=changes.hash;r.outside=changes.files.filter(path=>!within(r.owns,path));
+    r.status='approval';r.question=reason+(r.outside.length?'\n'+r.outside.join(', '):'');
+    r.approval={status:'needs-user',level:'human',by:'program',reason:r.question,hash:changes.hash};save(state);
+  }
+  async function hostDecision(j:Job,r:Row,state:RunState){
+    const changes=await collectHost(j.state,r);if(!changes)return failed(j,r,'변경한 파일이 없습니다.');r.resultHash=changes.hash;
+    const outside=changes.files.filter(path=>!within(r.owns,path));r.outside=outside;
+    if(outside.length&&r.approved?.hash!==changes.hash){askHost(j.state,r,changes,'담당 밖 파일을 바꾸었습니다. 반영할지 결정해 주세요.');return;}
+    if(outside.length&&hostOverlap(j,r,outside))return holdHost(j,r);
+    if(r.hostApproval&&r.approved?.hash!==changes.hash){await decide(j,r,{...state,hash:changes.hash});return;}
+    await merge(j,r,changes.hash);
   }
 
   // Returns true when the same task has to run again (one rework).
@@ -652,10 +678,12 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       const calls: RunRecord[] = [];
       try {
         const told = ordered(goalState, tenantOf(await organisation(), tenant).topCoordinator.id);
-        answer = await approve({ask: (who, prompt, schema) => meter(id)(who, prompt, schema, run => calls.push(run)),
+        answer = await approve({ask: (who, prompt, schema) => {
+          if(!r.container){for(const key of ['tokens','usd'] as const){const cap=r.hostLimits?.[key],used=state.usage?.[key],extra=r.approvalUsage?.[key]??0;if(cap!=null&&(used==null||r.approvalUsage?.[key]===null||used+extra>=cap))throw Error('host-limit');}}
+          return meter(id)(who,prompt,schema,run=>{calls.push(run);if(!r.container){r.approvalUsage??={tokens:0,usd:0};for(const key of ['tokens','usd'] as const){const used=key==='tokens'?totalTokens(run):run.usd;r.approvalUsage[key]=used===null||r.approvalUsage[key]===null?null:r.approvalUsage[key]+used;}save(goalState);}});},
         goal: {id, tenant, text: goalText + answered(goalState) + (told.length ? '\n\n' + told.join('\n') : ''), base: r.base ?? goalState.base, check: check, limits},
-        task: {...r.task!, risk: r.risk}, state, answer: r.answer});}
-      catch {pause(j, '승인 절차를 실행하지 못했습니다.'); return false;}
+        task: {...r.task!, risk: r.risk}, state, ...(!r.container?{changes:hostChanges(repo,r.base!,r.hostCommit!)}:{}), answer: r.answer});}
+      catch {pause(j, r.container?'승인 절차를 실행하지 못했습니다.':'한도 또는 사용량을 확인할 수 없어 승인 차례를 정지했습니다.'); return false;}
       if (halted(j)) return false;
       delete r.answer;
       const verdict = (status: string) => r.approval = {status, level: answer.level ? scrub(answer.level, 20) : null,
@@ -670,6 +698,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (answer?.status !== 'approved' || (answer.hash !== undefined && answer.hash !== hash)) {
         const reason = scrub(answer?.reason) || '승인이 거부되었습니다.';
         if (answer) {verdict('rejected'); await refused(goalState, r, calls);}
+        if(!r.container){r.status='stopped';r.reason=reason;save(goalState);return false;}
         if (r.rework) {failed(j, r, reason); return false;}
         r.rework = {from: hash, reason, ran: false};
         save(goalState);
@@ -753,6 +782,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
           // Orders kept for a role that had no task are used when it gets one.
           const orders = (goalState.orders ?? []).filter(o => !o.delivered && r.agents.some(a => a.role === o.role));
           const built = build(goalState, r);
+          if(!r.container)r.hostApproval=!!tenantOf(await organisation(),goalState.tenant).teams.find(t=>t.id===r.team)?.approvals;
           r.task = {...built, lessons: notes.text ? notes.ids : [], agents: built.agents.map(a => ({...a, prompt: a.prompt + marked +
             orders.filter(o => o.role === a.role).map(o => '\n\n' + ORDER + o.text).join('') + (notes.text ? data('이전 교훈', notes.text) : '')}))};
           for (const order of orders) {order.delivered = true; order.reason = null;}
@@ -793,7 +823,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (state.status === 'pass') {
         delete r.followUp;
         if (r.container) continue;
-        // No approval and no limits here: the project's check, then the folder's changes.
+        // Check the host result before its approval and collection.
         if (goalState.check.length) {
           let passed = false;
           try {passed = await command(goalState.check, cwd!, j.abort.signal);}
@@ -801,7 +831,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
           if (halted(j)) return;
           if (!passed) return failed(j, r, '작업 폴더에서 검사를 통과하지 못했습니다.');
         }
-        return merge(j, r);
+        return hostDecision(j,r,state);
       }
       if (state.status === 'paused') continue;
       // Memory, the team setting or an account limit: a wait, not a failure. The task keeps its files meanwhile.
@@ -823,7 +853,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         return;
       }
       // A limit or a stop request is not a failure of the work. Other teams go on; resume starts this one again.
-      // A host session waits only for its account limit and says no time: it stops until the user resumes.
+      // Host limits wait for an explicit resume too.
       if (state.status === 'stopped' || state.status === 'waiting') {
         r.status = 'stopped';
         r.reason = scrub(state.reason) || '과제가 정지되었습니다.';
@@ -836,7 +866,10 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
 
   // The team's coordinator leads the host session; a lead without workers does the work itself.
   async function hosted(state: State, r: Row, task: GoalTask): Promise<HostTask> {
-    const leadId = tenantOf(await organisation(), state.tenant).teams.find(t => t.id === r.team)?.coordinator?.id;
+    const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===r.team)!,rules=effectiveLimits(org,r.team);
+    const cap=(a:number|null|undefined,b:number|null)=>a==null?b:b==null?a:Math.min(a,b);
+    task={...task,limits:{...task.limits,tokens:cap(task.limits?.tokens,rules.tokensPerTask.value),usd:cap(task.limits?.usd,rules.usdPerTask.value)}};r.hostLimits=task.limits;
+    const leadId = team.coordinator?.id;
     const lead = task.agents.find(a => a.role === leadId), others = task.agents.filter(a => a !== lead);
     // Antigravity cannot lead a host session.
     const coordinator = others.length && lead && (lead.cli as string) !== 'antigravity' ? lead : undefined;
@@ -1121,6 +1154,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       tasks: new Set([...jobs.values()].flatMap(j => j.state.rows.filter(r => j.running.has(r.id)).map(r => idOf(r).toLowerCase()))),
     }),
     /** Anything that still needs the folder: running, queued, landing or waiting for the user. */
+    async changes(id:string,task:string){const state=current(id),r=state.rows.find(r=>r.id===task);if(!r||r.container||!r.base)throw Error('과제를 찾을 수 없습니다.');return r.hostCommit||r.commit?hostChanges(repo,r.base!,r.hostCommit??r.commit):hostChanges((await landing().folder(work(state),short(r))).cwd,r.base!);},
     active: () => jobs.size > 0 || waiting().size > 0,
     // launched: called as soon as the goal runs, long before the returned promise settles.
     async start(goal: Goal, launched?: () => void) {
@@ -1163,6 +1197,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       const state = current(id);
       if (state.status !== 'needs-user' || !state.question || jobs.has(id)) throw Error('답을 기다리는 질문이 없습니다.');
       const asking = state.rows.find(r => r.question);
+      if (asking&&!asking.container&&asking.approval?.status==='needs-user')throw Error('결과의 해시와 함께 승인하거나 반려해 주세요.');
       if (asking) {
         asking.answer = value.trim();
         delete asking.question;
@@ -1179,13 +1214,19 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       const r = state.rows.find(r => r.id === task);
       if (!r) throw Error('과제를 찾을 수 없습니다.');
       if (!r.question || r.approval?.status !== 'needs-user') throw Error('결정을 기다리는 과제가 없습니다.');
-      if (hash !== r.approval.hash || peek(r)?.hash !== hash) throw Error('보여 드린 결과와 다릅니다. 다시 확인한 뒤 결정하세요.');
+      const collected=r.container?undefined:await collectHost(state,r);
+      const actual=r.container?peek(r)?.hash:collected?.hash;
+      if(hash!==r.approval.hash||actual!==hash){
+        if(!r.container&&collected)askHost(state,r,collected,'결과가 바뀌었습니다. 바뀐 내용을 다시 확인해 주세요.');
+        throw Error('보여 드린 결과와 다릅니다. 다시 확인한 뒤 결정하세요.');
+      }
       if (running && (running.state.status !== 'running' || halted(running))) throw Error('목표를 마무리하는 중입니다. 잠시 뒤 다시 시도하세요.');
       if (!running && state.status !== 'needs-user') throw Error('결정을 기다리는 과제가 없습니다.');
       const reason = decision === 'approve' ? '사용자가 승인했습니다.' : '사용자가 반려했습니다.';
       delete r.question;
       r.approval = {status: decision === 'approve' ? 'approved' : 'rejected', level: 'human', by: 'user', reason, hash};
       if (decision === 'approve') r.approved = {hash, by: 'user', reason};
+      else if (!r.container) {r.status = 'stopped'; r.reason = reason;}
       else if (r.rework) {r.status = 'failed'; r.reason = reason;}
       else r.rework = {from: hash, reason, ran: false};
       save(state);

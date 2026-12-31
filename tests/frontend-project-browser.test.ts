@@ -130,9 +130,9 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
 
   // Right column: limits - only container team shown, host team explained, ORG_CONFLICT reloads & keeps typed value
   await aside.locator('[data-setting=limits] button').click();
-  await aside.locator('[data-setting=limits]').getByText(/컨테이너가 없는 팀/).waitFor();
-  assert.equal(await aside.locator('[data-setting=limits]').getByText('docs').count(), 0, 'host team has no limit inputs');
-  const usdInput = aside.locator('[data-setting=limits]').getByLabel(/작업당 비용/);
+  await aside.locator('[data-setting=limits]').getByText(/한 차례 안에서는/).waitFor();
+  assert.equal(await aside.locator('[data-setting=limits]').getByText('docs', {exact:true}).count(), 1, 'host team has limit inputs');
+  const usdInput = aside.locator('[data-setting=limits]').getByLabel(/작업당 비용/).first();
   await usdInput.fill('12');
 
   // Bump org revision on server concurrently via API (change preset to strict)
@@ -153,7 +153,7 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await shot(page, '02-project-limits-conflict-ko-dark');
   // Retry save now succeeds with fresh revision and keeps concurrent strict preset
   await aside.locator('[data-setting=limits]').getByRole('button', {name: '저장'}).click();
-  await aside.locator('[data-setting=limits]').getByText(/\$12/).waitFor();
+  await aside.locator('[data-setting=limits]').getByText(/팀별 설정/).waitFor();
   await aside.locator('[data-setting=approval]').getByText('꼼꼼하게').waitFor();
 
   // Right column: approval rule mentions container-only guarantee
@@ -374,11 +374,11 @@ test('failed, limit-paused, large and host-only scenarios in English/light and a
     await page.locator('[data-screen=project]').waitFor();
     const aside = page.locator('aside');
     await aside.locator('[data-setting=limits] button').click();
-    await aside.locator('[data-setting=limits]').getByText(/only record usage/i).waitFor();
-    assert.equal(await aside.locator('[data-setting=limits] input').count(), 0);
+    await aside.locator('[data-setting=limits]').getByText(/one turn can go over/i).waitFor();
+    assert.equal(await aside.locator('[data-setting=limits] input').count(), 3);
     await aside.locator('[data-setting=approval] button').click();
-    await aside.locator('[data-setting=approval]').getByText(/no pre-merge approval/i).waitFor();
-    assert.equal(await aside.locator('[data-setting=approval] select').count(), 0);
+    await aside.locator('[data-setting=approval]').getByText(/Enable pre-merge approval per host team/i).waitFor();
+    assert.equal(await aside.locator('[data-setting=approval] input[type=checkbox]').count(), 1);
     await shot(page, '10-project-host-only-en-light');
   }
 });

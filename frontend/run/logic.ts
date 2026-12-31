@@ -47,6 +47,6 @@ export function agentKind(status: AgentStatus, task: TaskStatus): StatusKind {
 
 export const isActive = (status: GoalStatus) => ['planning', 'queued', 'running', 'waiting', 'needs-user', 'landing'].includes(status);
 export const canChangeModel = (status: TaskStatus) => status === 'running' || status === 'waiting' || status === 'paused';
-/** A decision is for the result on screen only, and only container teams have approvals. */
+/** A decision is for the result on screen only, including host teams that requested approval. */
 export const canDecide = (task: TaskView, changes: Pick<TaskChanges, 'hash'> | undefined) =>
-  task.container && task.status === 'needs-user' && !!task.hash && changes?.hash === task.hash;
+  (task.container || !!task.approval) && task.status === 'needs-user' && !!task.hash && changes?.hash === task.hash;

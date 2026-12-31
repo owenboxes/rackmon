@@ -550,6 +550,109 @@ const hostOrg = () => {
 };
 const hostModels = (org: any) => {Object.assign(org.tenants[0].teams[0].members[0], {model: 'claude-haiku-5-5', effort: 'high'});};
 
+function writingHost(write:(task:GoalTask)=>void|Promise<void>):HostRunner{
+  const states=new Map<string,RunState>();return {status(id){const s=states.get(id);if(!s)throw Object.assign(Error(),{code:'ENOENT'});return s;},stop(){},async run(task){
+    states.set(task.id,{status:'running'});await write(task);const s:RunState={status:'pass',usage:{tokens:7,usd:0.5}};states.set(task.id,s);return s;
+  }};
+}
+
+for(const mode of ['off','outside','on','changed'] as const)test(`F15 review: autocrlf canonical result ${mode}`,async t=>{
+  const org=hostOrg();if(mode==='on'||mode==='changed')(org.tenants[0]!.teams[0] as any).approvals={};let folder='';
+  const host=writingHost(task=>{folder=task.folder!;mkdirSync(join(folder,'src/web'),{recursive:true});writeFileSync(join(folder,'src/web/web.ts'),'first\r\nsecond\r\n');if(mode==='outside')writeFileSync(join(folder,'README.md'),'outside\r\n');});
+  const env=setup(t,{org,host,command:async()=>true,files:mode==='on'||mode==='changed'?{'.gitattributes':'*.ts text eol=lf\n'}:{},
+    approve:async input=>mode==='changed'?{status:'needs-user',by:'program',reason:'확인',hash:input.state.hash}:{status:'approved',by:'role:top',reason:'확인',hash:input.state.hash}});
+  env.git('config','core.autocrlf','true');env.git('config','core.eol','crlf');
+  let result=await env.co.start(goal);
+  if(mode==='outside'||mode==='changed'){
+    assert.equal(result.status,'needs-user');const task=result.tasks[0]!,shown=await env.co.changes(goal.id,task.id);assert.ok(!shown.diff.includes('\r'));
+    if(mode==='changed'){writeFileSync(join(folder,'src/web/web.ts'),'changed\r\n');await assert.rejects(env.co.userDecision(goal.id,task.id,'approve',shown.hash));
+      result=env.co.status(goal.id);assert.equal(result.status,'needs-user');const latest=await env.co.changes(goal.id,task.id);assert.notEqual(latest.hash,shown.hash);
+      result=await env.co.userDecision(goal.id,task.id,'approve',latest.hash);
+    }else result=await env.co.userDecision(goal.id,task.id,'approve',shown.hash);
+  }
+  assert.equal(result.status,'done',String(result.reason));assert.equal(env.git('show','HEAD:src/web/web.ts'),mode==='changed'?'changed':'first\nsecond');
+});
+
+test('F15 review: an approved outside edit may replace a completed task of its own goal',async t=>{
+  const host=writingHost(task=>{mkdirSync(join(task.folder!,'src/web'),{recursive:true});writeFileSync(join(task.folder!,task.owns[0]!),task.title+'\n');if(task.title?.startsWith('two'))writeFileSync(join(task.folder!,'src/web/one.ts'),'two replaces one\n');});
+  const env=setup(t,{org:hostOrg(),host,plans:[plan(work('one','web'),work('two','web',['one']))],command:async()=>true});
+  const pending=await env.co.start(goal);assert.equal(pending.status,'needs-user');const task=pending.tasks.find(r=>r.asking)!;
+  const shown=await env.co.changes(goal.id,task.id),done=await env.co.userDecision(goal.id,task.id,'approve',shown.hash);
+  assert.equal(done.status,'done',String(done.reason));assert.equal(env.read('src/web/one.ts'),'two replaces one\n');
+});
+test('F15 review: a dependent task not yet running starts from an approved outside edit',async t=>{
+  const host=writingHost(task=>{mkdirSync(join(task.folder!,'src/web'),{recursive:true});
+    if(task.title?.startsWith('two'))assert.equal(readFileSync(join(task.folder!,'src/web/two.ts'),'utf8'),'from one\n');
+    writeFileSync(join(task.folder!,task.owns[0]!),task.title+'\n');if(task.title?.startsWith('one'))writeFileSync(join(task.folder!,'src/web/two.ts'),'from one\n');});
+  const env=setup(t,{org:hostOrg(),host,plans:[plan(work('one','web'),work('two','web',['one']))],command:async()=>true});
+  const pending=await env.co.start(goal),task=pending.tasks[0]!;assert.equal(pending.status,'needs-user');const shown=await env.co.changes(goal.id,task.id);
+  assert.equal((await env.co.userDecision(goal.id,task.id,'approve',shown.hash)).status,'done');
+});
+
+test('F15 review: overlap with another running goal clears on resume without another approval',async t=>{
+  const started=gate(),release=gate();const org=organisation();org.tenants[0]!.teams=org.tenants[0]!.teams.slice(0,2);for(const team of org.tenants[0]!.teams)(team as any).container=false;
+  const host=writingHost(async task=>{if(task.team==='team:api'){started.open();await release.wait;}
+    const dir=task.team==='team:api'?'src/api':'src/web';mkdirSync(join(task.folder!,dir),{recursive:true});writeFileSync(join(task.folder!,task.owns[0]!),task.team==='team:api'?'api\nkeep1\nkeep2\nkeep3\nbase\n':task.team+'\n');
+    if(task.team==='team:web'){mkdirSync(join(task.folder!,'src/api'),{recursive:true});writeFileSync(join(task.folder!,'src/api/shared.ts'),'base\nkeep1\nkeep2\nkeep3\nhost outside\n');}
+  });
+  const env=setup(t,{org,host,plans:[plan(work('shared','api')),plan(work('own','web'))],files:{'src/api/shared.ts':'base\nkeep1\nkeep2\nkeep3\nbase\n'},command:async()=>true});
+  const other=env.co.start(second);await started.wait;
+  try{const pending=await env.co.start(first),task=pending.tasks[0]!;assert.equal(pending.status,'needs-user');const shown=await env.co.changes(first.id,task.id);
+    const held=await env.co.userDecision(first.id,task.id,'approve',shown.hash);assert.equal(held.status,'stopped');assert.equal(held.tasks[0]!.approval?.status,'approved');
+    release.open();assert.equal((await other).status,'done');
+    const done=await env.co.resume(first.id);assert.equal(done.status,'done',String(done.reason));assert.equal(done.tasks[0]!.approval?.hash,shown.hash);assert.equal(env.read('src/api/shared.ts'),'api\nkeep1\nkeep2\nkeep3\nhost outside\n');
+  }finally{release.open();await other;}
+});
+
+test('F15 review: a running sibling finishes while the approved overlapping task is held',async t=>{
+  const started=gate(),release=gate();const org=organisation();org.tenants[0]!.teams=org.tenants[0]!.teams.slice(0,2);for(const team of org.tenants[0]!.teams)(team as any).container=false;
+  const host=writingHost(async task=>{if(task.team==='team:api'){started.open();await release.wait;}mkdirSync(join(task.folder!,task.team==='team:api'?'src/api':'src/web'),{recursive:true});
+    writeFileSync(join(task.folder!,task.owns[0]!),task.team==='team:api'?'api\nkeep1\nkeep2\nkeep3\nbase\n':'web\n');
+    if(task.team==='team:web'){mkdirSync(join(task.folder!,'src/api'),{recursive:true});writeFileSync(join(task.folder!,'src/api/shared.ts'),'base\nkeep1\nkeep2\nkeep3\noutside\n');}});
+  const env=setup(t,{org,host,plans:[plan(work('own','web'),work('shared','api'))],files:{'src/api/shared.ts':'base\nkeep1\nkeep2\nkeep3\nbase\n'},command:async()=>true});
+  let collected=0;const collect=env.landing.collect.bind(env.landing);env.landing.collect=async(...args)=>{const result=await collect(...args);collected++;return result;};
+  const pending=env.co.start(goal);await started.wait;
+  try{await until(()=>env.co.status(goal.id).tasks.some(task=>task.asking));const task=env.co.status(goal.id).tasks.find(task=>task.asking)!;
+    const shown=await env.co.changes(goal.id,task.id);await env.co.userDecision(goal.id,task.id,'approve',shown.hash);
+    await until(()=>collected>=3&&env.co.activity().tasks.size===1);release.open();const held=await pending;
+    assert.equal(held.status,'stopped');assert.equal(held.tasks.find(task=>task.team==='team:api')!.status,'done');
+    const done=await env.co.resume(goal.id);assert.equal(done.status,'done',String(done.reason));assert.equal(done.tasks.find(row=>row.id===task.id)!.approval?.hash,shown.hash);
+    assert.equal(env.read('src/api/shared.ts'),'api\nkeep1\nkeep2\nkeep3\noutside\n');
+  }finally{release.open();await pending;}
+});
+
+test('F15 review: bytes changed during approval ask again instead of a bare return',async t=>{
+  const org=hostOrg();(org.tenants[0]!.teams[0] as any).approvals={};let folder='',changed=false;
+  const host=writingHost(task=>{folder=task.folder!;mkdirSync(join(folder,'src/web'),{recursive:true});writeFileSync(join(folder,'src/web/web.ts'),'shown\n');});
+  const env=setup(t,{org,host,command:async()=>true,approve:async input=>{if(!changed){changed=true;writeFileSync(join(folder,'src/web/web.ts'),'new bytes\n');}return {status:'approved',by:'role:top',reason:'확인',hash:input.state.hash};}});
+  const pending=await env.co.start(goal);assert.equal(pending.status,'needs-user');const task=pending.tasks[0]!;assert.equal(task.approval?.status,'needs-user');assert.ok(task.asking);
+  const shown=await env.co.changes(goal.id,task.id);assert.match(shown.diff,/new bytes/);assert.equal((await env.co.userDecision(goal.id,task.id,'approve',shown.hash)).status,'done');
+});
+
+for(const mode of ['approve','reject','restart','stop','changed'] as const)test(`host outside files wait before collect: ${mode}`,async t=>{
+  const states=new Map<string,RunState>();let folder='';
+  const host:HostRunner={status(id){const s=states.get(id);if(!s)throw Object.assign(Error(),{code:'ENOENT'});return s;},stop(){},async run(task){
+    folder=task.folder!;writeFileSync(join(folder,'README.md'),'outside change');mkdirSync(join(folder,'src/web'),{recursive:true});
+    writeFileSync(join(folder,'src/web/web.ts'),'inside change');const s:RunState={status:'pass',usage:{tokens:7,usd:0.5}};states.set(task.id,s);return s;
+  }};
+  const env=setup(t,{org:hostOrg(),host,command:async()=>true});const first=await env.co.start(goal),task=first.tasks[0]!;
+  assert.equal(first.status,'needs-user');assert.equal(task.approval?.status,'needs-user');assert.equal(env.read('README.md'),'readme\n');assert.equal(env.co.activity().goals,0);
+  const shown=await env.co.changes(goal.id,task.id);assert.ok(shown.files.includes('README.md'));
+  if(mode==='stop'){env.co.stop(goal.id);await assert.rejects(env.co.userDecision(goal.id,task.id,'approve',shown.hash));return;}
+  if(mode==='changed'){writeFileSync(join(folder,'README.md'),'different bytes');await assert.rejects(env.co.userDecision(goal.id,task.id,'approve',shown.hash));return;}
+  const co=mode==='restart'?env.make():env.co;
+  const result=await co.userDecision(goal.id,task.id,mode==='reject'?'reject':'approve',shown.hash);
+  assert.equal(result.status,mode==='reject'?'stopped':'done');assert.equal(env.read('README.md'),mode==='reject'?'readme\n':'outside change');
+});
+
+test('host opt-in uses the existing approval flow and binds the result hash',async t=>{
+  const org=hostOrg();(org.tenants[0]!.teams[0] as any).approvals={};const states=new Map<string,RunState>();
+  const host:HostRunner={status(id){const s=states.get(id);if(!s)throw Object.assign(Error(),{code:'ENOENT'});return s;},stop(){},async run(task){
+    mkdirSync(join(task.folder!,'src/web'),{recursive:true});writeFileSync(join(task.folder!,'src/web/web.ts'),'change');const s:RunState={status:'pass',usage:{tokens:1,usd:0.001}};states.set(task.id,s);return s;}};
+  const env=setup(t,{org,host,command:async()=>true});const result=await env.co.start(goal);
+  assert.equal(result.status,'done');assert.equal(env.approvals.length,1);assert.equal(result.tasks[0]!.approval?.status,'approved');assert.ok(env.approvals[0]!.changes?.hash);
+});
+
 test('a host team works in its own folder, the project check runs there and no approval is asked', async t => {
   const commands: {argv: string[]; inside: boolean}[] = [], tasks: GoalTask[] = [];
   const states = new Map<string, RunState>();

@@ -194,7 +194,7 @@ function Details({projectId, goal, reload, label, task}: Shared & {label: Label;
       <div className="mute">{[a.decision, a.nudged ? (a.delivered === false ? t.notNudged : t.nudged) : null, a.fallback].filter(Boolean).join(' · ')}</div>
     </li>)}</ul> : <div className="mute sm">{t.noAudits}</div>}
 
-    {task.container && <>
+    {(task.container || task.approval) && <>
       <h3>{t.approval}</h3>
       {task.approval ? <div className="sm">
         <b>{({approved: t.approved, rejected: t.rejected, 'needs-user': t.needsUser} as Record<string, string>)[task.approval.status] ?? task.approval.status}</b>

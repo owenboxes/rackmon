@@ -147,7 +147,7 @@ function Waiting({projectId, goal, reload, view, pick}: {projectId: string; goal
     {waiting.map(task => <div key={task.id} className="bar rn-waiting">
       <span className="grow rn-name">{t.needsYou(task.title)}{view.teams.find(x => x.id === task.team) && task.reason
         && <span className="mute sm"> {task.reason}</span>}</span>
-      <Button kind="sec" onClick={() => open(task)}>{task.container ? t.decide : t.look}</Button>
+      <Button kind="sec" onClick={() => open(task)}>{task.approval ? t.decide : t.look}</Button>
     </div>)}
     {goal.hold && <div className="stack">
       <span>{t.held}</span>

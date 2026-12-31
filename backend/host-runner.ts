@@ -19,18 +19,41 @@ export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host
   owner?:{pid:number;start:string};
   changed?:boolean;
   agents:Member[];cursor:number;phase:'assign'|'members'|'review'|'rework'|'done';retryRole?:string;
+  elapsedMs?:number;
   usage:{tokens:number|null;usd:number|null;knownUsd:number};};
 type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
   providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;};
 /** sent is called once a turn that carried the order has ended well. */
 type Queued={text:string;sent?:()=>void};
 type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
-  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;};
+  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;reason?:string;};
 const clean=(text:string)=>redactTerminal(text).replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/g,'***').slice(0,32768);
 const safeRef=(id:string)=>identifier(id.replace(/^(task|role):/,''));
 const ref=(kind:string,id:string)=>id.startsWith(kind+':')?id:kind+':'+id;
 const ps=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
 const execute=promisify(execFile);
+
+/** Compare with the task base, never the agent-controlled index or HEAD. No filters or hooks run. */
+export function hostChanges(folder:string,base:string,commit?:string){
+  const git=(args:string[])=>execFileSync('git',['--no-replace-objects','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',...args],
+    {cwd:folder,windowsHide:true,maxBuffer:64*2**20,env:{...childEnvironment(),GIT_OPTIONAL_LOCKS:'0'},stdio:['ignore','pipe','ignore']});
+  const files=[...new Set([...git(['diff','--no-renames','--name-only','-z',base,...commit?[commit]:[],'--']).toString('utf8').split('\0'),
+    ...commit?[]:git(['ls-files','--others','--exclude-standard','-z']).toString('utf8').split('\0')].filter(Boolean))].sort();
+  const hash=createHash('sha256');
+  for(const path of files){
+    hash.update(JSON.stringify(path));
+    if(commit){const entry=git(['ls-tree',commit,'--',path]).toString('utf8');if(!entry){hash.update('deleted');continue;}
+      const mode=entry.split(' ')[0];if(!['100644','100755'].includes(mode))throw Error('링크나 하위 저장소는 반영할 수 없습니다.');hash.update(mode);hash.update(createHash('sha256').update(git(['show',commit+':'+path])).digest());
+    }else{let at=folder;for(const part of path.split('/').slice(0,-1)){at=join(at,part);if(existsSync(at)&&lstatSync(at).isSymbolicLink())throw Error('링크나 하위 저장소는 반영할 수 없습니다.');}const full=join(folder,path);let info;try{info=lstatSync(full);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;hash.update('deleted');continue;}
+      if(!info.isFile()||info.isSymbolicLink())throw Error('링크나 하위 저장소는 반영할 수 없습니다.');
+      // Windows does not expose executable mode; take the tracked mode there.
+      const mode=process.platform==='win32'?(git(['ls-tree',base,'--',path]).toString('utf8').split(' ')[0]||'100644'):(info.mode&0o111?'100755':'100644');
+      hash.update(mode);hash.update(createHash('sha256').update(readFileSync(full)).digest());}
+  }
+  let diff=git(['diff','--no-ext-diff','--no-textconv','--no-color','--no-renames',base,...commit?[commit]:[],'--']).toString('utf8');
+  if(!commit)for(const path of files)if(!git(['ls-tree',base,'--',path]).length){const content=readFileSync(join(folder,path));diff+='\n'+(content.includes(0)?'Binary files '+JSON.stringify(path):'New file '+JSON.stringify(path)+'\n'+content.toString('utf8'));}
+  return {hash:hash.digest('hex'),files,diff};
+}
 type ProcessIdentity={pid:number;parent:number;start:string};
 // One asynchronous query reads identities and parentage together, with no command lines.
 async function processes():Promise<Map<number,ProcessIdentity>>{
@@ -110,7 +133,7 @@ export function createHostRunner(deps:Deps){
       if(!provider?.file)throw Error('설치된 AI CLI를 찾을 수 없습니다.');
       const claude=agent.cli==='claude',initial=member.session??randomUUID();
       // Same exec/resume shape as desk-turn; resume does not accept --cwd.
-      const args=claude?[...provider.args,'-p','--verbose','--input-format','stream-json','--output-format','stream-json',...modelArgs,member.session?'--resume':'--session-id',initial]
+      const args=claude?[...provider.args,'-p','--verbose','--input-format','stream-json','--output-format','stream-json',...modelArgs,...(task.limits?.usd!=null?['--max-budget-usd',String(Math.max(0,task.limits.usd-(j.state.usage.usd??0)))]:[]),member.session?'--resume':'--session-id',initial]
         :['exec',...(member.session?['resume']:[]),'--json',...provider.args,...modelArgs,...(member.session?[member.session]:[]),'-'];
       if(j.stopped)return {ok:false,answer:''};
       const child=(deps.spawn??spawn)(provider.file,args,{cwd:folder,env:childEnvironment(),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
@@ -175,21 +198,27 @@ export function createHostRunner(deps:Deps){
     const state:HostState=previous??{host:true,status:'running',agents:all.map(({role,cli,model})=>({role,cli,model})),cursor:0,phase:task.coordinator?'assign':'members',usage:{tokens:0,usd:0,knownUsd:0}};
     const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
     const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
+    const started=Date.now();let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
+    const expire=(reason:string)=>{if(j.stopped)return;j.reason=reason;j.stopped=true;j.abort.abort();j.stop=(async()=>{try{await j.ownership;await endTrees(state.agents);}finally{j.askAbort?.abort();}})();void j.stop.catch(()=>{});};
+    const budget=()=>{for(const [key,label] of [['tokens','토큰'],['usd','비용']] as const){const cap=task.limits?.[key],used=state.usage[key];if(cap!=null&&(used===null||used>=cap)){state.status='stopped';state.reason=used===null?`${label} 사용량을 알 수 없어 다음 차례를 시작하지 않습니다. 한도를 확인하세요.`:`${label} 한도에 도달했습니다. 한도를 높인 뒤 재개하세요.`;save(task.id,state);return false;}}return true;};
     j.done=(async()=>{let writable=true;
       try{
         await unlessStopped(j,recovery);
+        if(!budget())return state;
+        // Each explicit resume gets fresh task time; token and cost usage above stays cumulative.
+        const taskMs=task.limits?.taskMs===null?null:task.limits?.taskMs??3600000;if(taskMs!==null){deadline=started+taskMs;timer=setTimeout(()=>expire('과제 시간 한도에 도달해 정지했습니다.'),Math.max(0,deadline-Date.now()));}
         const snapshot=await processes();
         if(j.stopped)return state;
         if(previous?.status==='running'&&previous.owner&&snapshot.get(previous.owner.pid)?.start===previous.owner.start&&previous.agents.some(m=>m.pid&&m.start&&snapshot.get(m.pid)?.start===m.start)){writable=false;throw Error('이 과제는 다른 실행기에서 아직 작업 중입니다.');}
         await endTrees(state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;}
         if(j.stopped)return state;
         state.status='running';const ownerStart=snapshot.get(process.pid)?.start;if(ownerStart)state.owner={pid:process.pid,start:ownerStart};delete state.reason;state.sessionContinued=!!previous&&state.agents.some(a=>!!a.session);
-        if(state.phase==='done'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
+        if(state.phase==='done'&&previous?.status==='pass'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
         const folder=await unlessStopped(j,typeof deps.folder==='function'?deps.folder(task):task.folder??deps.folder);if(j.stopped)return state;folders.set(task.id,folder);save(task.id,state);
         const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
         if(j.stopped)return state;
         const prelude=`프로젝트 지침:\n${instructions}\n담당 경로: ${JSON.stringify(task.owns)}\n담당 경로만 수정하세요. git commit과 push는 하지 마세요.\n`;
-        const invoke=async(agent:HostAgent,prompt:string)=>{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;};
+        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);}};
         if(state.phase==='assign'&&task.coordinator){const a=await invoke(task.coordinator,'팀원별 짧은 작업 지시를 작성하세요.\n'+JSON.stringify(task.agents.map(({role,prompt})=>({role,prompt}))));if(!a.ok)return state;j.context.push(a.answer);state.phase='members';save(task.id,state);}
         while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);}
         // A print CLI closes stdin while working. Give queued orders a real next turn.
@@ -202,9 +231,9 @@ export function createHostRunner(deps:Deps){
         if(state.phase==='rework'){const a=await invoke(task.agents.find(a=>a.role===state.retryRole)!,'코디네이터의 수정 지시를 반영하세요.');if(!a.ok)return state;
           j.context.push(a.answer);const reviewed=await invoke(task.coordinator!,'수정 결과를 확인하고 통과하면 PASS라고 답하세요.');if(!reviewed.ok)return state;if(!/^PASS\b/.test(reviewed.answer))throw Error('수정 후 확인을 통과하지 못했습니다.');state.phase='done';}
         if(task.requiresChanges!==false&&task.owns.length&&!state.changed)throw Error('수정해야 할 파일에 변경이 없어 완료하지 못했습니다.');
-        state.status='pass';return state;
+        if(Date.now()>=deadline)expire('과제 시간 한도에 도달해 정지했습니다.');if(j.stopped||!budget())return state;state.status='pass';return state;
       }catch(error){if(!writable)throw error;if(!j.stopped){state.status='failed';state.reason=error instanceof Error&&/^[가-힣 ][가-힣 .]*$/.test(error.message)?error.message:'호스트 작업을 완료하지 못했습니다. CLI와 작업 폴더를 확인하세요.';}return state;}
-      finally{let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason='사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);}
+      finally{clearTimeout(timer);state.elapsedMs=(state.elapsedMs??0)+Date.now()-started;let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason=j.reason??'사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);}
     })();return j.done.then(()=>status(task.id));
   }
   async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}

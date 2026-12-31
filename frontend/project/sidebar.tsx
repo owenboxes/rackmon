@@ -201,7 +201,7 @@ export function ProjectSidebar({
 
   const approvalBrief = !tenant || tenant.teams.length === 0
     ? t.approvalNone
-    : containerTeams.length === 0
+    : containerTeams.length === 0 && !hostTeams.some(team=>!!team.approvals)
       ? t.approvalNone
       : presetLabel(tenant.preset, t);
 
@@ -253,8 +253,6 @@ export function ProjectSidebar({
       >
         {!tenant || tenant.teams.length === 0 ? (
           <div className="mute sm">{t.limitsNoTeam}</div>
-        ) : containerTeams.length === 0 ? (
-          <div className="mute sm">{t.limitsHostNote}</div>
         ) : <>
           <label className="prj-field sm">
             <span>{t.teamsRunningLabel}</span>
@@ -265,14 +263,14 @@ export function ProjectSidebar({
               onChange={event => setLimitDraft(old => ({...old, teamsRunning: event.target.value}))}
             />
           </label>
-          {containerTeams.map(team => {
+          {tenant.teams.map(team => {
             const values = limitDraft.teams[team.id] ?? {usdPerTask: '', tokensPerTask: ''};
             const update = (key: 'usdPerTask' | 'tokensPerTask', value: string) =>
               setLimitDraft(old => ({...old, teams: {...old.teams, [team.id]: {...values, [key]: value}}}));
             return <div key={team.id} className="prj-team-box">
-              {containerTeams.length > 1 && <b className="sm">{team.name}</b>}
+              {tenant.teams.length > 1 && <b className="sm">{team.name}</b>}
               <label className="prj-field sm">
-                <span>{containerTeams.length > 1 ? `${team.name} · ${t.usdPerTaskLabel}` : t.usdPerTaskLabel}</span>
+                <span>{tenant.teams.length > 1 ? `${team.name} · ${t.usdPerTaskLabel}` : t.usdPerTaskLabel}</span>
                 <input
                   inputMode="decimal"
                   placeholder={t.leaveBlankDefault}
@@ -281,7 +279,7 @@ export function ProjectSidebar({
                 />
               </label>
               <label className="prj-field sm">
-                <span>{containerTeams.length > 1 ? `${team.name} · ${t.tokensPerTaskLabel}` : t.tokensPerTaskLabel}</span>
+                <span>{tenant.teams.length > 1 ? `${team.name} · ${t.tokensPerTaskLabel}` : t.tokensPerTaskLabel}</span>
                 <input
                   inputMode="numeric"
                   placeholder={t.leaveBlankDefault}
@@ -351,9 +349,8 @@ export function ProjectSidebar({
       >
         {!tenant || tenant.teams.length === 0 ? (
           <div className="mute sm">{t.approvalNoTeam}</div>
-        ) : containerTeams.length === 0 ? (
-          <div className="mute sm">{t.approvalHostOnly}</div>
         ) : <>
+          {hostTeams.map(team=><label key={team.id} className="prj-field sm"><span>{team.name} · {t.approval}</span><input type="checkbox" checked={!!team.approvals} onChange={event=>{const enabled=event.target.checked;void saveOrg(base=>{const next=structuredClone(base),saved=next.tenants[0]?.teams.find(t=>t.id===team.id);if(saved){if(enabled)saved.approvals={};else delete saved.approvals;}return next;});}} /></label>)}
           <Select
             label={t.approval}
             value={presetDraft}
@@ -365,6 +362,7 @@ export function ProjectSidebar({
             ]}
           />
           <div className="mute sm">{t.approvalContainerNote}</div>
+          {hostTeams.length>0&&<div className="mute sm">{t.approvalHostOnly}</div>}
           {error && <div role="alert" className="err sm">{error}</div>}
           <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void saveOrg(base => applyApprovalPreset(base, presetDraft))}>
             {shared.save}

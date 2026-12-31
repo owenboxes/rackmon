@@ -1,4 +1,3 @@
-import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import type {IncomingMessage, ServerResponse} from 'node:http';
@@ -64,9 +63,9 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
   const records = () => lines(join(data, 'teams', 'runs.jsonl')).flatMap(row => {
     try {validateRun(row); return [row as RunRecord];} catch {return [];}
   });
-  const approve: Approve = async ({goal, task, state, ask: decider}) => {
+  const approve: Approve = async ({goal, task, state, changes:hostResult, ask: decider}) => {
     const by = 'program';
-    const changes = runner().changes(task.id);
+    const changes = hostResult??runner().changes(task.id);
     if (changes.hash !== state.hash) return {status: 'rejected', by, reason: '검사한 결과와 반영할 변경분이 다릅니다.'};
     if (changes.files.some(path => /^data(\/|$)/i.test(path))) return {status: 'rejected', by, reason: '앱의 data 폴더는 에이전트가 바꿀 수 없습니다.'};
     if (/^Binary files /m.test(changes.diff))
@@ -79,7 +78,7 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
       maxPart: antigravity ? 14000 : 60000, policy: await policy()});
     const decision = await approvals.decide({goal: goal.text, task: {id: task.id, team: task.team, risk: task.risk, owns: task.owns},
       hash: changes.hash, diff: changes.diff, files: changes.files, authors: task.agents.map(a => a.role),
-      checks: [task.check.length ? {ok: true, name: '과제 검사', command: task.check.join(' '), result: '프로그램이 새 샌드박스에서 이 명령을 직접 실행했고 통과했습니다.',
+      checks: [task.check.length ? {ok: true, name: '과제 검사', command: task.check.join(' '), result: hostResult?'프로그램이 작업 폴더에서 이 명령을 실행했고 통과했습니다.':'프로그램이 새 샌드박스에서 이 명령을 직접 실행했고 통과했습니다.',
         later: `목표 전체 검사(${goal.check.join(' ')})는 모든 과제를 반영한 뒤 프로그램이 따로 실행하며, 그 전에는 실행하지 않는 것이 정상입니다.`}
         : {ok: true, name: '검사 없음', result: '이 프로젝트에는 검사 명령이 없어 아무 검사도 실행하지 않았습니다. 변경 내용만 보고 판단하세요.'}],
       // The old bytes stay in the base commit.
@@ -199,9 +198,8 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
         sessionContinued: run?.sessionContinued ?? null,
         queued: t.queued ?? (t.wait ? {code: t.wait.code, message: t.wait.reason, goal: null, task: null, files: []} : null)};
       const {approval} = t;
-      return t.container ? {...base, container: true, approval: approval
-        ? {status: approval.status, level: approval.level, by: approval.by, reason: approval.reason} : null}
-        : {...base, container: false, approval: null};
+      return {...base, container: t.container, approval: approval
+        ? {status: approval.status, level: approval.level, by: approval.by, reason: approval.reason} : null};
     });
     // A finished goal still writes its lessons and summary; until then it counts as running.
     let status: GoalStatus = busy && ['done', 'unchecked', 'failed'].includes(goal.status) ? 'running' : goal.status;
@@ -219,18 +217,13 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
   }
 
   // The diff of one task's result. Secrets and home paths are masked here; the approver saw the real bytes.
-  function changes(id: string, task: string): TaskChanges {
+  async function changes(id: string, task: string): Promise<TaskChanges> {
     const found = coordinator.status(id).tasks.find(t => t.id === task);
     if (!found) throw new Reply(404, '과제를 찾을 수 없습니다.');
     let result: {hash: string | null; files: string[]; diff: string} = {hash: null, files: [], diff: ''};
     try {
       if (found.container) result = runner().changes(task);
-      else if (found.commit && found.base) {
-        const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff',
-          '--no-textconv', '--no-color', '--no-renames', ...args, found.base!, found.commit!, '--'],
-          {cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 2 ** 20, stdio: ['ignore', 'pipe', 'ignore']});
-        result = {hash: found.commit, files: git('--name-only', '-z').split('\0').filter(Boolean), diff: git()};
-      }
+      else result=await coordinator.changes(id,task);
     } catch { /* No checked result yet. */ }
     const diff = redact(result.diff);
     return {hash: result.hash, files: result.files, diff: diff.slice(0, DIFF_LIMIT), truncated: diff.length > DIFF_LIMIT};
@@ -289,7 +282,7 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
     allow(!action || action === 'changes' ? 'GET' : 'POST');
     const current = show(id);
     if (!action) return [200, current];
-    if (action === 'changes') return [200, changes(id, task)];
+    if (action === 'changes') return [200, await changes(id, task)];
     const input = fields(await body(), action === 'answer' ? ['text'] : action === 'decision' ? ['decision', 'hash']
       : action === 'orders' ? ['role', 'text'] : action === 'model' ? ['role', 'model', 'context', 'handoff'] : []);
     if (action === 'orders') {
