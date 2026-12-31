@@ -4,6 +4,8 @@
 
 점선과 `추가 필요`는 백엔드에 아직 없는 기능이다. 나머지는 현재 코드에 있다.
 
+그림 파일: [기능 지도](1-features.svg), [목표 흐름](2-goal-flow.svg), [화면 구조](3-screens.svg), [직접 지시와 보고](4-direct-instruction.svg). 원본은 이 문서의 Mermaid 코드다.
+
 ## 1. 기능 지도
 
 ```mermaid

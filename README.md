@@ -51,16 +51,26 @@ Claude Code, Codex, Antigravity(AGY) 세 CLI 에이전트를 한 환경에서 �
 
 규칙 문서: [`OPERATING_RULES.md`](OPERATING_RULES.md), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md)
 
-## 팀 설정, ROI 기록, 교훈 (0.2.0)
+## 계층형 멀티 에이전트 (0.3.0)
 
-계층형 멀티 에이전트 구조의 기초입니다. **지금은 설정을 정의하고 검사하는 단계이며, 한도로 작업을 멈추거나 승인 단계를 강제하지는 않습니다.** 샌드박스 실행과 한도 적용은 다음 버전에서 만듭니다.
+목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 각자의 Docker Sandbox에서 동시에 일합니다. 새 샌드박스의 검사와 승인을 통과한 결과만 프로젝트에 반영합니다. **지금은 API만 있고 화면은 없습니다.**
 
 | 기능 | 내용 |
 |---|---|
+| 목표 처리 | 계획, 계획 검사, 팀 배정, 결과 합치기, 재시작 뒤 이어가기 (`backend/coordinator.ts`, `goal-api.ts`) |
+| 팀 실행 | 팀마다 샌드박스 하나, 하위 에이전트, 토큰·비용·시간 한도, 같은 세션으로 재개 (`backend/agent-runner.ts`) |
+| 승인 | 결과를 만든 AI는 승인할 수 없고, 승인은 결과의 해시에 묶임 (`backend/approval-flow.ts`) |
+| 실행 중 감사 | 반복, 담당 밖 변경, 금지된 명령을 찾아 멈춤 (`backend/auditor.ts`) |
+| 계정 전환 | 사용자 본인의 Claude 계정 사이에서 같은 세션으로 전환. 기본값은 꺼짐 (`backend/account-switch.ts`) |
 | 팀 설정 | 테넌트·팀·역할·한도·승인 단계를 JSON으로 정하고 잘못된 설정을 이유와 함께 거부 (`shared/org.mjs`, 예시 `config/org.example.json`) |
-| 실행 기록과 ROI | 과제 단위로 성공률, 성공 1건당 비용, 손익분기 시간을 계산. 모르는 값은 0이 아니라 "모름"으로 표시 (`backend/run-records.ts`) |
-| 교훈 저장소 | 실패, 재작업, 사용자 정정처럼 근거가 있는 교훈만 에이전트에게 전달 (`scripts/lessons.mjs`) |
-| 기록 연결 검사 | 결정, 근거, 교훈의 번호가 실제로 있는지 확인 (`scripts/records-check.mjs`) |
+| 실행 기록과 ROI | 성공률, 성공 1건당 비용, 손익분기 시간을 계산. 모르는 값은 "모름"으로 표시 (`shared/run-usage.mjs`) |
+| 교훈 | 근거가 있는 실패와 성공에서 교훈을 만들어 관련 과제에 전달 (`backend/lesson-flow.ts`) |
+
+그림: [`docs/design/app-map.md`](docs/design/app-map.md) · API: [`docs/specs/mvp.md`](docs/specs/mvp.md) 3절 · 알려진 약점: [`docs/BUGS.md`](docs/BUGS.md)
+
+목표 기능을 쓰려면 Windows, Docker Sandboxes(`sbx`), 등록된 계정, `data/org/org.json`이 필요합니다. 팀 두 개를 동시에 돌리려면 빈 메모리가 약 13.4GB 있어야 합니다. 앱은 git 커밋을 하지 않으므로 목표가 끝나면 직접 확인하고 커밋해야 다음 목표를 시작할 수 있습니다.
+
+`node scripts/mvp-acceptance.mjs`는 실제 모델로 합격 시험 9개를 돌리는 도구입니다. `--yes`를 붙이지 않으면 예상 비용만 보여줍니다.
 
 ```bash
 node scripts/org.mjs check config/org.example.json
