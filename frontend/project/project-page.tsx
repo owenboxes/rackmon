@@ -169,7 +169,6 @@ export function ProjectPage({projectId}: {projectId: string}) {
         {notGit && (
           <div className="prj-banner prj-warn sm">
             <span>{project.git.state === 'empty' ? t.emptyGitBanner : t.notGitBanner}</span>
-            {project.team.containerTeams > 0 && <span className="note">{t.notGitContainerHint}</span>}
             <div className="bar">
               <Button kind="sec" onClick={() => setConfirmGit(true)}>{t.initGit}</Button>
             </div>

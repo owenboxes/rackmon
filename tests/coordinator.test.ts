@@ -45,6 +45,8 @@ function fakeAsk(...plans: unknown[]) {
 
 function setup(t: TestContext, options: {plans?: unknown[]; script?: Script; approve?: Approve; top?: string; verify?: Verify;
   writes?: Writes; org?: unknown; files?: Record<string, string>; host?: HostRunner; command?: (argv: string[], cwd: string) => Promise<boolean>;
+  /** How long a wait for a resource lasts; a tick when not given. */
+  sleep?: () => Promise<void>;
   roles?: (org: any) => void} = {}) {
   const git = tempRepo(t, {'src/web/a.ts': 'a\n', 'README.md': 'readme\n', ...options.files});
   const {repo, landing} = git;
@@ -64,7 +66,7 @@ function setup(t: TestContext, options: {plans?: unknown[]; script?: Script; app
     return result;
   };
   const make = () => createCoordinator({repo, ask: top.ask, runner: fake.runner, readOrg: organised, approve, landing, host: options.host,
-    command: options.command, lessons: () => '교훈: 먼저 시험을 만든다', sleep: async ms => { sleeps.push(ms); await tick(); }});
+    command: options.command, lessons: () => '교훈: 먼저 시험을 만든다', sleep: async ms => { sleeps.push(ms); await (options.sleep?.() ?? tick()); }});
   return {...git, top, ...fake, approvals, sleeps, make, co: make()};
 }
 const statuses = (view: {tasks: {id: string; status: string}[]}) => Object.fromEntries(view.tasks.map(t => [t.id, t.status]));
@@ -83,6 +85,10 @@ test('runs waves at once, applies before dependents start, checks the whole resu
   const view = await env.co.start(goal);
   assert.equal(view.status, 'done');
   assert.equal(view.summary, '요약입니다.');
+  // The screen may be English: what the top coordinator writes follows the language of the goal.
+  assert.match(env.top.prompts[0]!, /summary, title, question은 사용자의 목표를 쓴 언어로/);
+  assert.match(env.top.prompts.at(-1)!, /사실의 goal을 쓴 언어로/);
+  assert.equal(env.top.prompts.some(p => /한국어/.test(p)), false);
   assert.deepEqual(env.events.slice(0, 2).sort(), ['run task:demo_api', 'run task:demo_web']);
   assert.equal(started, 2);
   // Docs starts from the line that already holds both results; the user's folder is written once, at the end.
@@ -99,7 +105,7 @@ test('runs waves at once, applies before dependents start, checks the whole resu
   const api = env.runs.find(r => r.task.id === 'task:demo_api')!.task;
   assert.deepEqual([api.agents[0].cli, api.agents[0].model, api.base], ['codex', GOAL_MODELS.codex, env.base]);
   assert.match(api.agents[0].prompt, /api 지시[\s\S]*src\/api\/api\.ts[\s\S]*교훈: 먼저 시험을 만든다/);
-  assert.deepEqual(env.top.whos[0], {role: 'role:top', cli: 'claude', model: 'claude-opus-5-5'});
+  assert.deepEqual(env.top.whos[0], {role: 'role:top', cli: 'claude', model: 'claude-opus-5-6'});
   assert.match(env.top.prompts[0], /team:web[\s\S]*src\/web\/a\.ts[\s\S]*교훈/);
   assert.ok(view.relations.some(r => r.join(' ') === 'task:demo_web partOf goal:demo'));
   assert.ok(view.relations.some(r => r.join(' ') === 'task:demo_docs dependsOn task:demo_api'));
@@ -439,6 +445,32 @@ test('two works overlap in time and both land', async t => {
   assert.equal(env.co.active(), false);
 });
 
+test('activity counts the works this process is executing, never ones that only wait or have ended', async t => {
+  const release = gate();
+  const env = setup(t, {plans: [plan(work('web', 'web')), plan(work('api', 'api'))], script: async () => {await release.wait; return {};}});
+  assert.equal(env.co.activity().goals, 0);
+  const works = await pair(env);
+  await until(() => env.runs.length === 2);
+  assert.deepEqual([env.co.activity().goals, env.co.activity().tasks.size], [2, 2]);
+  release.open();
+  await Promise.all(works);
+  assert.deepEqual([env.co.activity().goals, env.co.activity().tasks.size], [0, 0]);
+});
+
+test('activity is zero for a work that waits for an answer, for memory or was stopped', async t => {
+  const asking = setup(t, {plans: [{question: '웹만 만들까요?'}]});
+  assert.equal((await asking.co.start(goal)).status, 'needs-user');
+  assert.equal(asking.co.activity().goals, 0);
+  // The wait itself does not end, as a real one between two tries lasts for seconds.
+  const waiting = setup(t, {script: () => ({status: 'waiting', reason: '메모리 부족', hash: undefined}), sleep: () => new Promise<void>(() => {})});
+  const running = waiting.co.start(goal);
+  await until(() => waiting.runs.length > 0 && waiting.co.activity().goals === 0);
+  assert.equal(waiting.co.busy(goal.id), true, 'it is still a live work');
+  waiting.co.stop(goal.id);
+  assert.equal((await running).status, 'stopped');
+  assert.equal(waiting.co.activity().goals, 0);
+});
+
 test('a task that needs the same file waits, starts on the first result and lands without a repair', async t => {
   const release = gate();
   const env = setup(t, {files: {'src/web/web.ts': 'line\n'}, plans: [plan(work('web', 'web')), plan(work('web', 'web'))],
@@ -547,6 +579,40 @@ test('a host team works in its own folder, the project check runs there and no a
   assert.equal(commands.length, 2, 'the task folder and the merged result are both checked');
   assert.equal(env.verified.length, 0, 'work of host teams alone needs no sandbox');
   assert.ok(commands.every(c => !c.inside && c.argv.join(' ') === 'npm test'));
+});
+
+test('an order to a host agent is kept as queued and shown as delivered once a turn has carried it', async t => {
+  const states = new Map<string, RunState>(), running = gate(), finish = gate();
+  let handed: (() => void) | undefined;
+  const host: HostRunner = {
+    status(id) {
+      const state = states.get(id);
+      if (!state) throw Object.assign(Error('없음'), {code: 'ENOENT'});
+      return state;
+    },
+    async run(task) {
+      states.set(task.id, {status: 'running', agents: [{role: 'role:web-lead'}]} as never);
+      running.open();
+      await finish.wait;
+      mkdirSync(join(task.folder!, 'src', 'web'), {recursive: true});
+      writeFileSync(join(task.folder!, 'src', 'web', 'web.ts'), 'written on this PC\n');
+      states.set(task.id, {status: 'pass'});
+      return states.get(task.id)!;
+    },
+    stop() {},
+    async order(_id, _role, _text, sent) {handed = sent; return {delivered: false};},
+  };
+  const env = setup(t, {org: hostOrg(), roles: hostModels, host, command: async () => true});
+  const started = env.co.start(goal);
+  await running.wait;
+  const id = goal.id;
+  assert.deepEqual(await env.co.order(id, 'role:web-lead', '짧게'), {delivered: false, reason: '다음 차례에 전달합니다.'});
+  const order = () => env.co.status(id).tasks[0]!.orders[0]!;
+  assert.equal(order().delivered, false);
+  handed!();
+  assert.deepEqual([order().delivered, order().reason], [true, null]);
+  finish.open();
+  assert.equal((await started).status, 'done');
 });
 
 test('without a host runner a host team is refused in plain words before any paid call', async t => {

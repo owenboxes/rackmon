@@ -8,7 +8,7 @@ import {useApp, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
 import {Button, Failed, Select, Status, Time} from '../ui/index.js';
-import {agentKind, canChangeModel, canDecide, ordersFor, type GraphTeam} from './logic.js';
+import {agentKind, canChangeModel, canDecide, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
 import {queueWords, words} from './words.js';
 
 export type Catalog = ModelSettingsView['catalog'] | undefined;
@@ -55,7 +55,7 @@ export function TopPanel({projectId, goal, reload, role, agent}: Shared & {role:
     <div><Status kind={statusKind(goal.status)}>{status[goal.status]}</Status></div>
     <h3>{t.asked}</h3>
     <div className="prewrap rn-long">{goal.text}</div>
-    {role && <><Orders orders={ordersFor(goal, role)} />
+    {role && <><Orders orders={ordersFor(goal, role)} status={goal.status} />
       <OrderBox key={role} projectId={projectId} goal={goal} reload={reload} role={role} note={t.toTop} /></>}
   </>;
 }
@@ -79,7 +79,7 @@ export function AgentPanel({projectId, goal, reload, label, task, agent, team, c
     {task.queued && <div className="note sm">{t.queued}: {queued(task.queued)}</div>}
     {after.length > 0 && <div className="mute sm rn-name">{t.after}: {after.join(', ')}</div>}
 
-    <Orders orders={ordersFor(goal, agent.role)} />
+    <Orders orders={ordersFor(goal, agent.role)} status={goal.status} />
     <OrderBox key={agent.role} projectId={projectId} goal={goal} reload={reload} role={agent.role}
       note={!coordinator && (team.coordinator || team.container) ? t.toPair : t.toAgent} />
     <ModelBox projectId={projectId} goal={goal} reload={reload} task={task} agent={agent} catalog={catalog} />
@@ -88,13 +88,15 @@ export function AgentPanel({projectId, goal, reload, label, task, agent, team, c
   </>;
 }
 
-function Orders({orders}: {orders: OrderView[]}) {
+function Orders({orders, status}: {orders: OrderView[]; status: GoalView['status']}) {
   const t = useWords(words);
   if (!orders.length) return null;
   return <><h3>{t.orders}</h3><ul className="rn-orders">
     {orders.map((o, i) => <li key={i}>
       <div className="prewrap">{o.text}</div>
-      <div className={'sm ' + (o.delivered ? 'mute' : 'note')}>{o.delivered ? t.delivered : `${t.undelivered}${o.reason ? ': ' + o.reason : ''}`}
+      <div className={'sm ' + (orderState(o, status) === 'undelivered' ? 'note' : 'mute')}>{{delivered: t.delivered, queued: t.later,
+        // A sentence about a next turn is not shown once there is none.
+        undelivered: t.undelivered + (o.reason && !isQueued(o.reason) ? ': ' + o.reason : '')}[orderState(o, status)]}
         {' · '}<Time at={o.at} /></div>
     </li>)}
   </ul></>;
@@ -112,11 +114,11 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
     await run(async () => {
       const answer = await api.call('POST /api/projects/:id/goals/:goal/orders',
         {params: {id: projectId, goal: goal.id}, request: {role, text: value}});
-      if (!answer.delivered) setSaid({ok: false, text: t.notSent(answer.reason)});
+      if (!answer.delivered && !isQueued(answer.reason)) setSaid({ok: false, text: t.notSent(answer.reason)});
       else {
-        // Text typed while sending stays.
+        // The server has it, so sending it again would double it. Text typed while sending stays.
         if (typed.get(`order:${goal.id}:${role}`) === value) setText('');
-        setSaid({ok: true, text: t.sent});
+        setSaid({ok: true, text: answer.delivered ? t.sent : t.kept});
       }
       await reload();
     });

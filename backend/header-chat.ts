@@ -30,6 +30,10 @@ export const HEADER_CHAT_LEAN_ARGS=[
  '--mcp-config',
  '{"mcpServers":{}}',
 ] as const;
+// A personal chat is plain conversation: its CLI may offer web search and nothing else.
+const beyondChat=(event:any)=>event?.type==='system'&&event.subtype==='init'
+ ?Array.isArray(event.tools)&&event.tools.some((tool:unknown)=>tool!=='WebSearch')||Array.isArray(event.mcp_servers)&&event.mcp_servers.length>0
+ :event?.type==='assistant'&&Array.isArray(event.message?.content)&&event.message.content.some((block:any)=>block?.type==='tool_use'&&block.name!=='WebSearch');
 export class HeaderChat {
  readonly events=new EventEmitter();
  private items:ChatItem[]=[];private state:ChatSnapshot['state']='idle';private reason='';
@@ -540,6 +544,8 @@ export class HeaderChat {
  }
  private parse(value:any){
   if(this.personalClosing)return;
+  // A CLI that did not keep to that is stopped, never used with more access.
+  if(this.options.personal&&beyondChat(value)){this.exited('파일이나 명령 도구를 막지 못해 대화를 중지했어요.');this.kill();return;}
   if((value?.type==='result'||value?.type==='system'&&value.subtype==='init')&&value.session_id!==undefined&&value.session_id!==this.currentSessionId){
    this.stopSwitch();return;
   }

@@ -260,6 +260,8 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   // Unchecked is its own state, never green.
   await go(run('nocheck'));
   await sees(page, '성공으로 세지 않습니다');
+  // The server's reason only repeats the status (and is not translated), so the status alone says it.
+  assert.equal(await page.locator('.main .note.prewrap').filter({hasText: '끝남, 검사 안 함'}).count(), 0);
   assert.equal(await page.locator('.main .st.done, .main .dot.done').count(), 0);
   await page.getByRole('button', {name: /끝난 과제 1개 · 검사 안 함 1/}).click();
   await box(page, 'notes 작업').waitFor();
@@ -389,7 +391,7 @@ test('names and models chosen in the builder are saved and shown on the work scr
   // Another AI starts from its own defaults, and the name stays.
   await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('claude');
   assert.equal(await model.inputValue(), '');
-  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (Opus 5.5)');
+  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (Opus 5.6)');
   await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('codex');
   await model.selectOption('gpt-6-astra');
   await effort.selectOption('high');

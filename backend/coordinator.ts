@@ -49,7 +49,7 @@ export type HostRunner = {
   status: (id: string) => RunState;
   stop: (id: string) => unknown;
   /** Text for a working agent is kept for its next turn; it is never taken in the middle of one. */
-  order?: (id: string, role: string, text: string) => Promise<{delivered: boolean}>;
+  order?: (id: string, role: string, text: string, sent?: () => void) => Promise<{delivered: boolean}>;
 };
 export type LandingPort = Pick<Landing, 'open' | 'folder' | 'collect' | 'addPatch' | 'mergeTask' | 'land' | 'discard'>;
 /** Runs the user's setup or check command in a folder on this PC. */
@@ -106,6 +106,8 @@ type State = Goal & {
 };
 type Job = {state: State; stopped: boolean; paused?: string; abort: AbortController; running: Map<string, Promise<void>>;
   queued: Map<string, QueueInfo>; landing: boolean; error?: unknown; done: Promise<void>; after: Promise<unknown>[];
+  /** Set while the work has nothing to do but wait for something from outside. */
+  idle?: boolean;
   wake: () => void; landed: () => void};
 
 const text = {type: 'string'}, list = {type: 'array', items: text}, level = {type: 'string', enum: ['low', 'mid', 'high']};
@@ -436,7 +438,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       (state.check.length
         ? `목표의 검사 명령은 ${JSON.stringify(state.check)}입니다. 그 과제만 끝낸 상태에서 이 명령이 다른 과제의 미완성 부분 때문에 통과할 수 없으면, 과제의 check에 이 명령을 그대로 쓰고 뒤에 그 과제의 시험 파일 경로만 덧붙인 배열을 넣으세요. 그 밖에는 check를 쓰지 마세요.\n`
         : '이 프로젝트에는 검사 명령이 없습니다. check를 쓰지 마세요.\n') +
-      '각 prompt에는 그 에이전트가 할 일을 구체적으로 씁니다. summary와 title은 한국어로 씁니다.\n' +
+      '각 prompt에는 그 에이전트가 할 일을 구체적으로 씁니다. summary, title, question은 사용자의 목표를 쓴 언어로 씁니다.\n' +
       `\n[사용자의 목표]\n${state.text}` + (rules ? `\n\n[프로젝트 지침]\n${rules}` : '') +
       answered(state) +
       data('팀', teams) + data(`저장소 파일 이름${cut ? ` (${cut}개는 생략)` : ''}`, shown) + (notes ? data('이전 교훈', notes) : '') +
@@ -941,7 +943,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         : state.status === 'unchecked' ? '검사 명령이 없어 아무 검사도 하지 않고 반영했습니다.' : '끝까지 검사를 통과하지 못한 부분이 있습니다.',
       tasks: state.rows.map(r => ({title: r.title, team: r.team, status: r.status, reason: r.reason, files: r.owns, tokens: r.tokens, usd: r.usd})),
       ...(orders.length ? {orders} : {}), coordinatorCost: state.usage};
-    const answer = await call(j, '아래는 프로그램이 확인한 사실입니다. 사실만으로 사용자에게 보여줄 짧은 한국어 요약을 써 주세요. ' +
+    const answer = await call(j, '아래는 프로그램이 확인한 사실입니다. 사실만으로 사용자에게 보여줄 짧은 요약을 사실의 goal을 쓴 언어로 써 주세요. ' +
       'status가 done이 아니면 성공했다고 쓰지 마세요.' + data('사실', facts), summarySchema);
     if (answer.ok) {
       state.summary = scrub(record(answer.value).summary, 2000) || undefined;
@@ -1053,7 +1055,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       // Running, waiting for a resource or for another work's files.
       const open = j.running.size || state.rows.some(r => ['pending', 'running', 'approval', 'paused'].includes(r.status) && !r.question &&
         r.after.every(id => state.rows.find(o => o.id === id)?.status === 'done'));
-      if (open) {await woken; continue;}
+      if (open) {j.idle = true; await woken; j.idle = false; continue;}
       const asking = state.rows.find(r => r.question);
       if (asking) {
         state.question = asking.question;
@@ -1113,6 +1115,11 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   return {
     meter,
     busy: (id: string) => jobs.has(id),
+    /** What this process is executing now. A work that only waits (an answer, an approval, memory, a limit, another work's files) is not counted. */
+    activity: () => ({
+      goals: [...jobs.values()].filter(j => j.running.size || !j.idle).length,
+      tasks: new Set([...jobs.values()].flatMap(j => j.state.rows.filter(r => j.running.has(r.id)).map(r => idOf(r).toLowerCase()))),
+    }),
     /** Anything that still needs the folder: running, queued, landing or waiting for the user. */
     active: () => jobs.size > 0 || waiting().size > 0,
     // launched: called as soon as the goal runs, long before the returned promise settles.
@@ -1222,7 +1229,13 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         if (target.container === false) {
           // The host runner keeps the words for the next turn and hands the lead its copy itself.
           const working = !!live && peek(target)?.status === 'running' && !!peek(target)?.agents?.some(a => a.role === role);
-          if (working) await host?.order?.(idOf(target), role, ORDER + text);
+          // Looked up again when it is handed over: the goal may have been started anew meanwhile.
+          const sent = () => {
+            const now = jobs.get(id)?.state;
+            const order = now?.rows.flatMap(r => r.orders ?? []).find(o => o.role === role && o.at === kept.at && o.text === kept.text);
+            if (order) {order.delivered = true; order.reason = null; save(now!);}
+          };
+          if (working) await host?.order?.(idOf(target), role, ORDER + text, sent);
           kept.reason = working ? QUEUED : '지금 실행 중이 아닙니다.';
         } else {
           const send = async (to: string) => !!live && await runner.order?.(target.id, to, ORDER + text).catch(() => false) === true;

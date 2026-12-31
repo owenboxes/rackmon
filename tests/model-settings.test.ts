@@ -90,7 +90,7 @@ test('resolution selects each field and its source independently', () => {
 });
 
 test('catalog entries and argument fallbacks reflect known support', () => {
-  assert.equal(CATALOG.length, 47);
+  assert.equal(CATALOG.length, 49);
   assert.deepEqual(supportedEfforts('claude', 'fable'), EFFORTS);
   assert.deepEqual(supportedEfforts('antigravity', 'cli'), EFFORTS);
   assert.deepEqual(supportedEfforts('codex', 'cli'), ['low', 'medium', 'high']);
@@ -253,7 +253,7 @@ test('load failures return the default policy and preserve invalid files on save
 });
 
 
-test('exact catalog IDs declare provider and effort support', () => {
+test('exact catalog IDs declare provider and effort support', async () => {
   const ids = [
     ['claude','claude-fable-5-2',EFFORTS], ['claude','claude-opus-5-5',EFFORTS],
     ['claude','claude-sonnet-5-5',EFFORTS], ['claude','claude-haiku-5-5',EFFORTS],
@@ -278,6 +278,15 @@ test('exact catalog IDs declare provider and effort support', () => {
     assert.deepEqual(entry.efforts,efforts);
     assert.equal(entry.source,'설치본 확인 2026-11-26(agy models·codex models_cache)');
   }
+  // Added later, each confirmed by the installed CLI answering with it. The older ones stay selectable.
+  for(const modelId of ['claude-opus-5-6','claude-sonnet-5-6']){
+    const entry=CATALOG.find(entry=>entry.modelId===modelId);
+    assert.ok(entry,modelId);
+    assert.deepEqual([entry.provider,entry.efforts,entry.source],['claude',EFFORTS,'설치본 확인 2026-12-31(claude -p 응답)']);
+  }
+  // The default moved after both a chat and a sandbox team answered on it, and only with a price to count it by.
+  assert.equal(DEFAULT_MODELS.claude,'claude-opus-5-6');
+  assert.ok(JSON.parse(await readFile(new URL('../config/prices.json',import.meta.url),'utf8')).models?.[DEFAULT_MODELS.claude]);
   assert.equal(CATALOG.find(entry=>entry.modelId==='opus')?.label,'Opus (별칭)');
   assert.equal(CATALOG.find(entry=>entry.modelId==='gemini-4-neon-medium')?.label,'Gemini 4 Neon (Medium) · gemini-4-neon-medium');
   assert.ok(!CATALOG.some(entry=>['gpt-reserve','codex-auto-review'].includes(entry.modelId)));

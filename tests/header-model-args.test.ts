@@ -68,7 +68,7 @@ test('omitting model settings keeps the existing argument array',t=>{
 
 test('the app default is fixed medium even for spec',t=>{
  const {chat,calls}=fixture({policy:{version:1},workType:'spec'});t.after(()=>chat.stop());
- assert.deepEqual(calls[0],[...legacyArgs,'--model','claude-opus-5-5','--effort','medium']);
+ assert.deepEqual(calls[0],[...legacyArgs,'--model','claude-opus-5-6','--effort','medium']);
 });
 
 test('auto spec appends Claude model and effort after settings',t=>{

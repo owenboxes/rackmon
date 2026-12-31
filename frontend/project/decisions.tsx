@@ -1,5 +1,5 @@
 // "Needs your decision" cards: questions, hash-bound container approvals, and held unsaved-file merges.
-import {useState} from 'react';
+import {useState, useSyncExternalStore} from 'react';
 import type {GoalView, LandingHold, TaskChanges, TaskView} from '../../shared/app-api.js';
 import {ApiFailure, errorText} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
@@ -195,6 +195,20 @@ function ApprovalCard({
   </div>;
 }
 
+// A work is "running" while it tries to merge, so its card is taken away and comes back as a new one. What the attempt
+// is doing and what the server said are kept here, for whichever card is on the screen.
+type Merge = {busy: boolean; error: unknown};
+const merges = new Map<string, Merge>(), watching = new Set<() => void>(), idle: Merge = {busy: false, error: null};
+const watch = (listener: () => void) => {
+  watching.add(listener);
+  return () => void watching.delete(listener);
+};
+function setMerge(key: string, merge: Merge | null) {
+  if (merge) merges.set(key, merge);
+  else merges.delete(key);
+  for (const listener of watching) listener();
+}
+
 function HoldCard({
   projectId,
   goal,
@@ -207,23 +221,21 @@ function HoldCard({
   onChanged(): Promise<void>;
 }) {
   const {api, lang, navigate} = useApp(), t = useWords(words);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const key = `${projectId} ${goal.id}`;
+  const {busy, error} = useSyncExternalStore(watch, () => merges.get(key) ?? idle);
 
   async function land() {
     if (busy) return;
-    setBusy(true);
-    setError(null);
+    setMerge(key, {busy: true, error: null});
     try {
       await api.call('POST /api/projects/:id/git', {
         params: {id: projectId},
         request: {action: 'land', goal: goal.id},
       });
+      setMerge(key, null);
       await onChanged();
     } catch (failure) {
-      setError(failure);
-    } finally {
-      setBusy(false);
+      setMerge(key, {busy: false, error: failure});
     }
   }
 

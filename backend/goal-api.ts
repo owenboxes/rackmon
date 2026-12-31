@@ -321,6 +321,7 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
     audit, judge,
     subscribe(listener: (id: string, status: GoalStatus) => void) {listeners.push(listener);},
     active: () => coordinator.active(),
+    activity: () => coordinator.activity(),
     /** "저장한 뒤 합치기". Throws a coded error while the files are still not saved. */
     async land(id: string) {
       try {await coordinator.merge(id);}

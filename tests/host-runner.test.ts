@@ -41,6 +41,16 @@ test('host sessions edit sequentially, retain args, record usage and resume',asy
   }finally{f.clean();}
 });
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};};
+test('a queued order is reported as handed over only after the turn that carried it',async()=>{
+  const f=fixture(),entered=deferred<void>(),gate=deferred<void>();let first=true,sent=0;
+  try{
+    const r=createHostRunner({...f.deps,providers:async()=>{if(first){first=false;entered.resolve();await gate.promise;}return f.deps.providers();}});
+    const done=r.run(f.task);await entered.promise;
+    assert.deepEqual(await r.order(f.task.id,'writer','second',()=>{sent++;}),{delivered:false});assert.equal(sent,0);
+    gate.resolve();assert.equal((await done).status,'pass');
+    assert.equal(sent,1);assert.equal(readFileSync(join(f.folder,'result.txt'),'utf8'),'second');
+  }finally{f.clean();}
+});
 for(const stage of ['folder','instructions','providers','agy-providers'] as const)test(`stop while awaiting ${stage} prevents launch`,async()=>{
   const f=fixture(),entered=deferred<void>(),gate=deferred<void>();let spawned=0;
   const blocked=async()=>{entered.resolve();await gate.promise;};

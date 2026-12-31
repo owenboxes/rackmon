@@ -22,8 +22,10 @@ export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host
   usage:{tokens:number|null;usd:number|null;knownUsd:number};};
 type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
   providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;};
+/** sent is called once a turn that carried the order has ended well. */
+type Queued={text:string;sent?:()=>void};
 type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
-  orders:Map<string,string[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;};
+  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;};
 const clean=(text:string)=>redactTerminal(text).replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/g,'***').slice(0,32768);
 const safeRef=(id:string)=>identifier(id.replace(/^(task|role):/,''));
 const ref=(kind:string,id:string)=>id.startsWith(kind+':')?id:kind+':'+id;
@@ -61,7 +63,7 @@ function unlessStopped<T>(j:Job,value:Promise<T>|T):Promise<T>{
 
 export function createHostRunner(deps:Deps){
   const dir=join(deps.data,'host-runs'),jobs=new Map<string,Job>(),folders=new Map<string,string>();
-  const pending=new Map<string,{orders:Map<string,string[]>;coordinatorOrders:string[];context:string[]}>();
+  const pending=new Map<string,{orders:Map<string,Queued[]>;coordinatorOrders:string[];context:string[]}>();
   const file=(id:string)=>{if(!safeRef(id))throw Error('과제 번호를 확인하세요.');return join(dir,id.replace(':','_')+'.json');};
   const save=(id:string,state:HostState)=>{mkdirSync(dir,{recursive:true,mode:0o700});const dest=file(id),temp=dest+'.tmp';writeFileSync(temp,JSON.stringify(state),{mode:0o600,flush:true});renameSync(temp,dest);};
   const load=(id:string):HostState=>JSON.parse(readFileSync(file(id),'utf8'));
@@ -87,7 +89,7 @@ export function createHostRunner(deps:Deps){
     const startedAt=new Date().toISOString();let usage:Usage=emptyUsage(),usd:number|undefined,answer='',ok=false,reason='AI 세션이 정상적으로 끝나지 않았습니다.',limited=false;
     const modelArgs=toArgs(agent.cli,{modelArg:agent.model,effortArg:agent.effort??null});
     const queued=j.orders.get(agent.role)??[];j.orders.delete(agent.role);let cleanup:Promise<void>|undefined;
-    const text=[prompt,...queued.map(t=>'\n[사용자 직접 지시]\n'+t)].join('\n');
+    const text=[prompt,...queued.map(q=>'\n[사용자 직접 지시]\n'+q.text)].join('\n');
     if(j.stopped)return {ok:false,answer:''};
     if(agent.cli==='antigravity'){
       // top-agent owns strict text-only mode and validates that tools were unavailable.
@@ -155,6 +157,8 @@ export function createHostRunner(deps:Deps){
       step:task.coordinator?.role===agent.role?'review':'implementation',startedAt,seconds:(Date.now()-Date.parse(startedAt))/1000,toolCalls:null,result:j.stopped?'stopped':ok?'pass':'fail',
       firstPass:null,rework:task.rework??0,tag:null,quality:'partial',lessons:task.lessons??null};
     await appendRun(join(deps.data,'runs.jsonl'),record);
+    // An order that did not get through waits for the next turn of this agent.
+    if(ok)for(const q of queued)q.sent?.();else if(queued.length)j.orders.set(agent.role,[...queued,...j.orders.get(agent.role)??[]]);
     const tokens=totalTokens(usage);j.state.usage.tokens=j.state.usage.tokens===null||tokens===null?null:j.state.usage.tokens+tokens;
     j.state.usage.usd=j.state.usage.usd===null||cost.usd===null?null:j.state.usage.usd+cost.usd;j.state.usage.knownUsd+=cost.usd??0;
     if(!ok&&!j.stopped){j.state.status=limited?'waiting':'failed';j.state.reason=reason;}
@@ -169,7 +173,7 @@ export function createHostRunner(deps:Deps){
     const all=[...task.agents,...task.coordinator?[task.coordinator]:[]];
     if(previous&&(previous.agents.length!==all.length||previous.agents.some((m,i)=>m.role!==all[i].role||m.cli!==all[i].cli||m.model!==all[i].model)))throw Error('저장된 세션의 에이전트 구성이 다릅니다.');
     const state:HostState=previous??{host:true,status:'running',agents:all.map(({role,cli,model})=>({role,cli,model})),cursor:0,phase:task.coordinator?'assign':'members',usage:{tokens:0,usd:0,knownUsd:0}};
-    const memory=pending.get(task.id)??{context:[],orders:new Map<string,string[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
+    const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
     const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
     j.done=(async()=>{let writable=true;
       try{
@@ -206,10 +210,10 @@ export function createHostRunner(deps:Deps){
   async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}
     j.stopped=true;j.stop??=(async()=>{await j.ownership;await endTrees(j.state.agents);j.askAbort?.abort();})();j.abort.abort();await j.stop;await j.done;
   }
-  async function order(id:string,role:string,text:string){
+  async function order(id:string,role:string,text:string,sent?:()=>void){
     const j=jobs.get(id);if(!j||j.stopped||!j.state.agents.some(a=>a.role===role)||!text.trim())return {delivered:false};
     // exec and a closed stream-json stdin cannot acknowledge input mid-turn. Queue it honestly.
-    const orders=j.orders.get(role)??[];orders.push(text);j.orders.set(role,orders);if(j.coordinator&&role!==j.coordinator)j.coordinatorOrders.push(text);return {delivered:false};
+    const orders=j.orders.get(role)??[];orders.push({text,sent});j.orders.set(role,orders);if(j.coordinator&&role!==j.coordinator)j.coordinatorOrders.push(text);return {delivered:false};
   }
   let recovery:Promise<void>=Promise.resolve();
   function recover(){recovery=recovery.then(async()=>{

@@ -64,6 +64,19 @@ const until = async (check: () => boolean | Promise<boolean>) => {
   assert.fail('timeout');
 };
 
+test('activity counts the runs that are live in this process and nothing that is only saved', async t => {
+  const {call, fake, teams} = await fixture(t);
+  assert.equal(teams.activityCount(), 0);
+  assert.equal((await call('POST', '/api/teams/start', task('task:one'))).status, 202);
+  assert.equal((await call('POST', '/api/teams/start', task('task:two'))).status, 202);
+  assert.equal(teams.activityCount(), 2);
+  fake.runs[0]!.save();
+  fake.runs[0]!.end('waiting');
+  await until(() => teams.activityCount() === 1);
+  fake.runs[1]!.end();
+  await until(() => teams.activityCount() === 0);
+});
+
 test('every team route needs the token, a local origin for writes and strict input', async t => {
   const {call, fake, base} = await fixture(t);
   const routes = [['GET', '/api/org'], ['GET', '/api/teams'], ['POST', '/api/teams/start'], ['GET', '/api/teams/task:one'],

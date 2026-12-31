@@ -191,7 +191,8 @@ export function canStartGoal(
 ): {ok: true} | {ok: false; reason: 'no-team' | 'missing-folder' | 'not-git'} {
   if (project.git.state === 'missing') return {ok: false, reason: 'missing-folder'};
   if (!org || !org.tenants[0] || project.team.teams === 0) return {ok: false, reason: 'no-team'};
-  if (project.git.state !== 'ready' && project.team.containerTeams > 0) return {ok: false, reason: 'not-git'};
+  // The server refuses every team without a commit, host teams too.
+  if (project.git.state !== 'ready') return {ok: false, reason: 'not-git'};
   return {ok: true};
 }
 
@@ -204,6 +205,10 @@ export function goalProgress(goal: GoalView): {done: number; total: number; perc
 }
 
 /** One-line reason for waiting, queued, stopped, failed or unchecked works. */
+/** A server reason that says nothing beyond the status; the screen's own status words say it in the chosen language. */
+export const repeatsStatus = (reason: string, statusLabel: string): boolean =>
+  [statusLabel, '끝남, 검사 안 함', 'Finished, not checked'].includes(reason);
+
 export function goalReason(goal: GoalView, statusLabel: string, lang: Lang, now = Date.now()): string | null {
   if (goal.status === 'queued') return goal.queued?.message || goal.reason || null;
   if (goal.status === 'waiting') {
@@ -226,9 +231,7 @@ export function goalReason(goal: GoalView, statusLabel: string, lang: Lang, now 
   if (goal.status === 'stopped') return goal.reason || null;
   if (goal.status === 'failed') return goal.reason || goal.tasks.find(t => t.status === 'failed' && t.reason)?.reason || null;
   if (goal.status === 'unchecked') {
-    if (goal.reason && goal.reason !== statusLabel && goal.reason !== '끝남, 검사 안 함' && goal.reason !== 'Finished, not checked') {
-      return goal.reason;
-    }
+    if (goal.reason && !repeatsStatus(goal.reason, statusLabel)) return goal.reason;
     return goal.tasks.find(t => t.status === 'unchecked' && t.reason)?.reason || null;
   }
   return null;
@@ -242,9 +245,9 @@ export function folderLabel(rootCwd: string): string {
 const AGENT_NAMES = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'} as const;
 
 export function topModelLabel(org: AppOrg | null, settings: ModelSettingsView | undefined, cliDefault: string): string | null {
-  const agent = org?.tenants[0]?.topCoordinator.agent;
+  const top = org?.tenants[0]?.topCoordinator, agent = top?.agent;
   if (!agent) return null;
-  const modelId = settings?.policy.agents?.[agent]?.model ?? settings?.next[agent]?.model;
+  const modelId = top.model || settings?.policy.agents?.[agent]?.model || settings?.next[agent]?.model;
   if (!modelId) return AGENT_NAMES[agent];
   if (modelId === 'cli') return cliDefault;
   const entry = settings?.catalog.find(c => c.provider === agent && c.modelId === modelId);

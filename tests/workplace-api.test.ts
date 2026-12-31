@@ -9,6 +9,7 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {mkdir,mkdtemp,readFile,readdir,rm,writeFile,realpath} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
+import {CHAT_ARGS} from '../backend/top-agent.js';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CATALOG,DEFAULT_BY_WORK_TYPE,EFFORTS,WORK_TYPES} from '../shared/model-settings.mjs';
@@ -399,7 +400,7 @@ test('model settings append default PTY arguments and changes apply only to the 
  const agy=await launch('antigravity',2);
  const [claudeArgs,...otherArgs]=ptyArgs;
  assert.deepEqual([withoutClaudeStatusLineSettings(claudeArgs),...otherArgs],[
-  ['existing-arg','--session-id',runtime.snapshot().desks[0].claudeSessionId,'--model','claude-opus-5-5','--effort','medium'],
+  ['existing-arg','--session-id',runtime.snapshot().desks[0].claudeSessionId,'--model','claude-opus-5-6','--effort','medium'],
   ['existing-arg','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',...codexTitleArgs],
   ['existing-arg','--model','gemini-4-neon-medium']
  ]);
@@ -615,7 +616,8 @@ test('personal Claude chat uses a hidden pipe and rejects requests from previous
  assert.equal(calls[0][0],process.execPath);
  const sessionId=calls[0][1][calls[0][1].indexOf('--session-id')+1];
  assert.match(sessionId,/^[0-9a-f-]{36}$/i);
- assert.deepEqual(calls[0][1],['-p','--input-format','stream-json','--output-format','stream-json','--verbose','--no-session-persistence','--session-id',sessionId,'--model','claude-opus-5-5','--effort','medium']);
+ // A chat is a plain conversation: the provider's full access arguments are not passed on.
+ assert.deepEqual(calls[0][1],[...CHAT_ARGS['claude-code'],'-p','--input-format','stream-json','--output-format','stream-json','--verbose','--no-session-persistence','--session-id',sessionId,'--model','claude-opus-5-6','--effort','medium']);
  assert.equal(calls[0][2].env.AGENT_WORLD_HOOK_SECRET,undefined);
  assert.equal(terminal.approvalSupported,false);assert.equal(terminal.fullAccess,false);
  assert.equal((await snapshot()).desks[0].chat?.state,'running');
@@ -625,7 +627,7 @@ test('personal Claude chat uses a hidden pipe and rejects requests from previous
  assert.equal((await post('send',message)).status,200);
  assert.deepEqual(lines.map(line=>JSON.parse(line).message.content),[message.text]);
  assert.equal((await snapshot()).desks[0].chat?.busy,true);
- children[0].stdout.emit('data','{"type":"assistant","message":{"content":[{"type":"text","text":"personal answer"},{"type":"tool_use","name":"Bash","input":{"command":"private tool body"}}]}}\n');
+ children[0].stdout.emit('data','{"type":"assistant","message":{"content":[{"type":"text","text":"personal answer"},{"type":"tool_use","name":"WebSearch","input":{"query":"private tool body"}}]}}\n');
  children[0].stdout.emit('data','{"type":"result","usage":{"input_tokens":42}}\n');
  const answer=(await snapshot()).desks[0].chat!;
  assert.equal(answer.busy,false);
@@ -670,7 +672,7 @@ test('desk-chat start API resumes only its stored conversation and preserves aut
  assert.equal((await post({...body,conversationId:row.id},headers)).status,200);
  assert.equal((await post({...body,conversationId:randomUUID()},headers)).status,400);
  runtime.sendDeskChat({deskId:0,runId,text:'continue',key:'resume-api-send-key'});
- assert.deepEqual(calls[0][1],['exec','resume','--json','-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',sessionId,'-']);
+ assert.deepEqual(calls[0][1],['exec','resume','--json',...CHAT_ARGS.codex,'-m','gpt-6.1-sol','-c','model_reasoning_effort=medium',sessionId,'-']);
  child.emit('exit',1);child.stderr.emit('data','no rollout found for thread id');child.emit('close',1);
  assert.equal(runtime.snapshot().desks[0].chat?.failure,'SESSION_NOT_FOUND');assert.equal(store.snapshot().conversations.length,1);
  assert.equal(store.snapshot().conversations[0].sessions[0].id,sessionId);
@@ -799,7 +801,7 @@ test('exact model catalog and saved selections reach the next launch',async t=>{
  const {get,change,launch,ptyArgs,runtime}=await modelSettingsFixture(t,'project');
  const initial=await(await get()).json();
  assert.deepEqual(initial.catalog.slice(6).map((entry:{modelId:string})=>entry.modelId),[
-  'claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5',
+  'claude-opus-5-6','claude-sonnet-5-6','claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5',
   'gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna',
   'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna',
   'gemini-4-neon-high','gemini-4-neon-xhigh','gemini-4-neon-medium','gemini-4-neon-low',
