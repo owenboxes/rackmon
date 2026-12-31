@@ -1,10 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {appendFile, mkdir} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
-import {DEFAULT_MODELS} from '../shared/model-settings.mjs';
+import {roleModel} from './top-agent.js';
+import type {ModelPolicy} from '../shared/model-settings.mjs';
 import {requiredApprover, type ApprovalLevel, type Change, type Org, type Role} from '../shared/org.mjs';
 
-export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string}, prompt: string, schema: object) =>
+export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string; effort?: string}, prompt: string, schema: object) =>
   Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
 
 export type CheckResult = {ok: boolean; [key: string]: unknown};
@@ -117,7 +118,7 @@ const usable = (role: Role, excluded: Set<string>): role is Approver =>
   (role.agent === 'claude' || role.agent === 'antigravity') && !excluded.has(role.id);
 type Outcome = {status: Decision['status']; reason: string; level: ApprovalLevel | null; asked: Approver[]};
 
-export function createApprovals({ask, readOrg, now = () => new Date(), file = resolve('data', 'approvals.jsonl'), maxPart = 60_000, models}: {
+export function createApprovals({ask, readOrg, now = () => new Date(), file = resolve('data', 'approvals.jsonl'), maxPart = 60_000, models, policy}: {
   ask: Ask;
   readOrg: () => Promise<{org: Org | null}>;
   now?: () => Date;
@@ -125,8 +126,12 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
   maxPart?: number;
   /** The models the project chose; the app defaults stand in for the others. */
   models?: Partial<Record<Approver['agent'], string>>;
+  /** The project's model settings, when they are at hand as a whole. */
+  policy?: ModelPolicy;
 }) {
-  const modelOf = (cli: Approver['agent']) => models?.[cli] ?? DEFAULT_MODELS[cli];
+  const settled: ModelPolicy | undefined = policy ?? (models && {version: 1,
+    agents: Object.fromEntries(Object.entries(models).map(([agent, model]) => [agent, {model}]))});
+  const chosen = (role: Approver) => roleModel(role, role.agent, settled);
   // noted receives the action names first, so that a decision stopped early is still audited with them.
   async function judge(input: ApprovalInput, noted: string[]): Promise<Outcome> {
     const stop = (status: Outcome['status'], reason: string, level: ApprovalLevel | null = null, asked: Approver[] = []) =>
@@ -170,11 +175,12 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
       let approvers: Role[];
       if (level === 'peer') {
         const team = tenant.teams.find(t => t.id === task.team)!;
-        const order = [...team.members.filter(r => r.kind === 'advisor'), ...team.members.filter(r => r.kind !== 'advisor'), team.coordinator];
+        const order = [...team.members.filter(r => r.kind === 'advisor'), ...team.members.filter(r => r.kind !== 'advisor'), ...team.coordinator ? [team.coordinator] : []];
         approvers = order.filter(r => usable(r, excluded)).slice(0, 1);
       } else if (level === 'team') {
         const teams = tenant.teams.filter(t => teamIds.has(t.id));
-        approvers = teams.length === teamIds.size ? teams.map(t => t.coordinator) : [];
+        const leads = teams.flatMap(t => t.coordinator ? [t.coordinator] : []);
+        approvers = leads.length === teamIds.size ? leads : [];
       } else approvers = [tenant.topCoordinator];
       if (!approvers.length || !approvers.every(r => usable(r, excluded))) continue;
 
@@ -183,7 +189,7 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
         asked.push(role);
         for (const question of questions) {
           let reply: Awaited<ReturnType<Ask>>;
-          try {reply = await ask({role: role.id, cli: role.agent, model: modelOf(role.agent)}, question, schema);}
+          try {reply = await ask({role: role.id, cli: role.agent, ...chosen(role)}, question, schema);}
           catch {reply = {ok: false, reason: ''};}
           if (!reply?.ok) {excluded.add(role.id); answered = false; break;}
           const value = reply.value as {decision?: unknown; reason?: unknown} | null;
@@ -220,7 +226,7 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
       try {
         await mkdir(dirname(file), {recursive: true});
         await appendFile(file, JSON.stringify({task: clean(String(input?.task?.id ?? '')), hash: clean(hash), actions: actions.map(clean), level: outcome.level,
-          role: roles, cli: outcome.asked.map(r => r.agent).join(', '), model: outcome.asked.map(r => modelOf(r.agent)).join(', '),
+          role: roles, cli: outcome.asked.map(r => r.agent).join(', '), model: outcome.asked.map(r => chosen(r).model).join(', '),
           decision: decision.status, reason: decision.reason, time: now().toISOString()}) + '\n', {mode: 0o600});
       } catch {
         return {...decision, status: 'needs-user', reason: '승인 기록을 저장하지 못해 승인으로 처리하지 않았습니다.'};

@@ -1,6 +1,7 @@
 // Team builder rules: presets, saving without losing fields, and the same verdicts as the server's validation.
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
@@ -285,14 +286,19 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
     },
     stop() {},
   } as unknown as TeamRunner;
-  const goals = createGoalApi({repo, runner: () => runner, ask, head: () => 'a'.repeat(40), project: {ready() {}, files: () => ['web/a.ts']}});
+  // A goal opens a line in the project's repository, so the folder has to be one.
+  const git = (...args: string[]) => execFileSync('git', args, {cwd: repo, stdio: 'ignore', windowsHide: true});
+  git('init', '-q');
+  git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', 'start');
+  const landingDir = await mkdtemp(join(tmpdir(), 'aw-models-landing-'));
+  const goals = createGoalApi({repo, runner: () => runner, ask, landingDir});
   const server = createServer((req, res) => void goals.request(req, res, req.url!, 'token'));
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   t.after(async () => {
     await goals.close();
     server.closeAllConnections();
     await new Promise<void>(done => server.close(() => done()));
-    await rm(repo, {recursive: true, force: true, maxRetries: 3});
+    for (const dir of [repo, landingDir]) await rm(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 50});
   });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const made = await fetch(url + '/api/goals', {method: 'POST', headers: {'X-Agent-World-Token': 'token', Origin: url, 'Content-Type': 'application/json'},

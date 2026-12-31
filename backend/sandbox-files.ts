@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
-import {createHash, randomUUID} from 'node:crypto';
-import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {Admission} from './admission.js';
@@ -82,11 +82,10 @@ function snapshot(dir: string, base: string) {
   const author = 'sandbox <sandbox> 1000000000 +0000';
   const commit = 'tree ' + tree + '\nauthor ' + author + '\ncommitter ' + author + '\n\n' + base + '\n';
   const head = createHash('sha1').update('commit ' + commit.length + '\0' + commit).digest('hex');
-  return {rows, index, tree, commit, head};
+  return {rows, tree, commit, head};
 }
 
-// Applied patches and the one under judgement follow the same rules; only the latter is limited to owns.
-function readPatch(bytes: Buffer, base: string, files: Files, owns?: string[]): Row[] {
+function readPatch(bytes: Buffer, base: string, files: Files, owns: string[]): Row[] {
   if (bytes.length > limit) throw new Error('변경분 크기가 한도를 넘었습니다.');
   let patch;
   try {
@@ -108,7 +107,7 @@ function readPatch(bytes: Buffer, base: string, files: Files, owns?: string[]): 
       register(path);
       if (seen.has(path)) throw new Error('경로가 중복됩니다.');
       seen.add(path);
-      if (owns && !owns.some(owner => path === owner || path.startsWith(owner + '/'))) {
+      if (!owns.some(owner => path === owner || path.startsWith(owner + '/'))) {
         throw new Error('담당 범위를 벗어난 경로입니다.');
       }
       const old = files.get(path);
@@ -124,18 +123,6 @@ function readPatch(bytes: Buffer, base: string, files: Files, owns?: string[]): 
       throw new Error('변경분 ' + (i + 1) + '번째 항목에서 ' + (error as Error).message);
     }
   });
-}
-
-// The files a task sees: the base commit with the already applied patches laid over it, oldest first.
-function layer(base: string, start: Files, applied: Buffer[]) {
-  const files: Files = new Map(start), rows: Row[] = [];
-  for (const patch of applied) for (const row of readPatch(patch, base, files)) {
-    const [path, mode, body] = row;
-    if (mode === '0') files.delete(path);
-    else files.set(path, [mode, body]);
-    rows.push(row);
-  }
-  return {files, rows};
 }
 
 // Hunks of two byte strings. It runs outside any repository, on two fixed file names in an empty folder.
@@ -232,7 +219,7 @@ function run(box: Runner, name: string, args: string[], input?: Buffer, checkTim
 const seed = String.raw`
 import base64,json,os,subprocess,sys
 from pathlib import Path
-tree,commit,rows,agents,changes,applied=json.load(sys.stdin)
+tree,commit,rows,agents,changes=json.load(sys.stdin)
 root=Path('/tmp/aw')
 root.mkdir()
 main=root/'main'
@@ -258,13 +245,13 @@ git('update-index','-z','--index-info',data=b''.join(index))
 if git('write-tree').decode()!=tree: sys.exit(1)
 head=git('hash-object','-w','-t','commit','--stdin',data=commit.encode())
 Path('.git/HEAD').write_bytes(head+b'\n')
-for row in rows+applied+changes: write(row)
+for row in rows+changes: write(row)
 for agent in agents:
     os.chdir(main)
     git('worktree','add','--detach','--no-checkout',root/agent,head)
     os.chdir(root/agent)
     git('read-tree','HEAD')
-    for row in rows+applied: write(row)
+    for row in rows: write(row)
 `;
 
 // 무시 여부만 빈 인덱스와 기준 커밋의 규칙으로 판별한다. 작업 저장소의 설정과 파일은 읽지 않는다.
@@ -348,34 +335,27 @@ function agentName(name: string) {
 }
 
 export class SandboxFiles {
-  private readonly dir: string;
   private readonly base: string;
   private readonly owns: string[];
   private readonly source: ReturnType<typeof snapshot>;
-  private readonly applied: Buffer[];
-  private readonly start: Files;
-  private readonly current: ReturnType<typeof layer>;
-  private checked?: string;
+  private readonly current: Files;
 
-  // applied: patches of earlier tasks that were approved and applied to the folder without a commit.
-  constructor(dir: string, base: string, owns: string[], applied: Buffer[] = []) {
-    this.dir = resolve(dir);
+  // Only objects of base are read from dir; its files are never read or written.
+  constructor(dir: string, base: string, owns: string[]) {
     this.base = base;
     this.owns = owns.map(path => {
       const name = path.replaceAll('\\', '/').replace(/\/$/, '');
       valid(name);
       return name;
     });
-    this.source = snapshot(this.dir, base);
-    this.start = new Map(this.source.rows.map(([path, mode, body]) => [path, [mode, body]]));
-    this.applied = applied.map(patch => Buffer.from(patch));
-    this.current = layer(base, this.start, this.applied);
+    this.source = snapshot(resolve(dir), base);
+    this.current = new Map(this.source.rows.map(([path, mode, body]) => [path, [mode, body]]));
   }
 
   private async load(box: Runner, name: string, agents: string[], changes: Row[]) {
     const {tree, commit, rows} = this.source;
     await run(box, name, ['python3', '-I', '-c', seed],
-      Buffer.from(JSON.stringify([tree, commit, rows, agents.map(agentName), changes, this.current.rows])));
+      Buffer.from(JSON.stringify([tree, commit, rows, agents.map(agentName), changes])));
   }
 
   async put(box: Runner, name: string, agents: string[] = []) {
@@ -384,12 +364,12 @@ export class SandboxFiles {
   }
 
   private parse(bytes: Buffer): Row[] {
-    return readPatch(bytes, this.base, this.current.files, this.owns);
+    return readPatch(bytes, this.base, this.current, this.owns);
   }
 
   async collect(box: Runner, name: string, agent = 'main') {
     const {head} = this.source;
-    const rows = [...this.current.files];
+    const rows = [...this.current];
     const files = Object.fromEntries(rows.map(([path, [mode, data]]) => [path, [mode, digest(Buffer.from(data, 'base64'))]]));
     const rules = Object.fromEntries(rows.filter(([path]) => path === '.gitignore' || path.endsWith('/.gitignore'))
       .map(([path, [, data]]) => [path, data]));
@@ -408,7 +388,6 @@ export class SandboxFiles {
     admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>,
     request: Omit<Parameters<Admission['reserve']>[0], 'name'>, patch: Buffer, command: string[], tools?: Buffer,
     timeoutMs = 600000) {
-    this.checked = undefined;
     const bytes = Buffer.from(patch);
     const changes = this.parse(bytes);
     if (!command.length) throw new Error('검사 명령이 없습니다.');
@@ -434,8 +413,7 @@ export class SandboxFiles {
       await box.remove(name, true);
       await admission.release(name);
     }
-    this.checked = digest(bytes);
-    return {ok: true as const, hash: this.checked};
+    return {ok: true as const, hash: digest(bytes)};
   }
 
   // What an approver reads, made from the same bytes that were checked.
@@ -444,7 +422,7 @@ export class SandboxFiles {
     const folder = mkdtempSync(join(tmpdir(), 'aw-diff-'));
     try {
       const parts = changes.map(([path, mode, body]) => {
-        const old = this.current.files.get(path);
+        const old = this.current.get(path);
         const before = Buffer.from(old?.[1] ?? '', 'base64'), after = Buffer.from(body, 'base64');
         const head = 'diff --git a/' + path + ' b/' + path + '\n' +
           (!old ? 'new file mode ' + mode + '\n' : mode === '0' ? 'deleted file mode ' + old[0] + '\n' : '');
@@ -456,111 +434,4 @@ export class SandboxFiles {
     } finally {rmSync(folder, {recursive: true, force: true, maxRetries: 3});}
   }
 
-  // For a check this program recorded before a restart. The caller keeps the hash apart from the patch.
-  restore(patch: Buffer, savedHash: string) {
-    if (digest(patch) !== savedHash) throw new Error('저장한 변경분과 해시가 다릅니다.');
-    this.checked = savedHash;
-  }
-
-  // applied: every patch now in the folder, including ones applied after this task was checked.
-  apply(patch: Buffer, approvedHash: string, applied: Buffer[] = this.applied) {
-    const bytes = Buffer.from(patch);
-    if (!this.checked) throw new Error('최종 검사를 먼저 통과해야 합니다.');
-    if (this.checked !== approvedHash) throw new Error('승인된 변경분과 다릅니다.');
-    if (this.checked !== digest(bytes)) throw new Error('검사한 변경분과 해시가 다릅니다.');
-    const now = layer(this.base, this.start, applied).files;
-    // Patches carry whole files, so a path another task changed since the check must not be written.
-    for (const [path] of this.parse(bytes)) {
-      if (now.get(path)?.join() !== this.current.files.get(path)?.join()) {
-        throw new Error('검사한 뒤 반영된 다른 변경과 같은 파일이 겹칩니다. 다시 검사하세요.');
-      }
-    }
-    const changes = readPatch(bytes, this.base, now, this.owns);
-    try {
-      this.clean(changes, now);
-    } catch {
-      throw new Error('작업 폴더가 기준 커밋과 다르거나 경로가 안전하지 않습니다.');
-    }
-    applyFiles(this.dir, changes, now);
-    this.checked = undefined;
-  }
-
-  private clean(changes: Row[], files: Files) {
-    const read = (...args: string[]) => decode(git(this.dir, args));
-    const {index, rows} = this.source;
-    // HEAD and the index never move, because applying writes files only.
-    if (read('rev-parse', 'HEAD').trim() !== this.base || read('rev-parse', '--show-prefix').trim()) throw new Error();
-    const staged = read('ls-files', '-zs').split('\0').slice(0, -1);
-    if (staged.length !== index.size || staged.some(line => {
-      const [entry, path] = line.split('\t');
-      return index.get(path) !== entry;
-    })) throw new Error();
-    const dirs = new Map<string, Set<string>>();
-    const inspect = (path: string) => {
-      let dir = this.dir;
-      for (const part of path.split('/')) {
-        if (!dirs.has(dir)) dirs.set(dir, new Set(readdirSync(dir)));
-        const exact = dirs.get(dir)!.has(part);
-        dir = join(dir, part);
-        const stat = lstatSync(dir, {throwIfNoEntry: false});
-        if (!stat && !exact) return;
-        if (!stat || !exact || stat.isSymbolicLink()) throw new Error();
-      }
-      return lstatSync(dir);
-    };
-    for (const [path, [mode, data]] of files) {
-      const stat = inspect(path);
-      if (!stat?.isFile() || (process.platform !== 'win32' && Boolean(stat.mode & 0o111) !== (mode === '100755'))) throw new Error();
-      const bytes = readFileSync(join(this.dir, path));
-      const expected = Buffer.from(data, 'base64');
-      if (!bytes.equals(expected) && (bytes.includes(0) || expected.includes(13) ||
-          !Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1').equals(expected))) throw new Error();
-    }
-    for (const [path] of rows) if (!files.has(path) && inspect(path)?.isFile()) throw new Error();
-    for (const [path] of changes) if (!files.has(path) && inspect(path)) throw new Error();
-  }
-}
-
-function applyFiles(dir: string, rows: Row[], existing: Files) {
-  const undo: (() => void)[] = [];
-  const backups: string[] = [];
-  try {
-    for (const [path, mode, body] of rows) {
-      const target = join(dir, path);
-      if (existing.has(path)) {
-        const backup = target + '.' + randomUUID();
-        renameSync(target, backup);
-        backups.push(backup);
-        undo.push(() => renameSync(backup, target));
-      } else {
-        let parent = dir;
-        for (const part of path.split('/').slice(0, -1)) {
-          const folder = join(parent, part);
-          if (!lstatSync(folder, {throwIfNoEntry: false})) {
-            mkdirSync(folder);
-            undo.push(() => rmdirSync(folder));
-          }
-          parent = folder;
-        }
-      }
-      if (mode === '0') continue;
-      const temp = target + '.' + randomUUID();
-      try {
-        writeFileSync(temp, Buffer.from(body, 'base64'), {flag: 'wx', mode: mode === '100755' ? 0o755 : 0o644});
-        renameSync(temp, target);
-      } catch (error) {
-        if (lstatSync(temp, {throwIfNoEntry: false})) unlinkSync(temp);
-        throw error;
-      }
-      undo.push(() => unlinkSync(target));
-    }
-  } catch {
-    let failed = false;
-    for (const restore of undo.reverse()) {
-      try { restore(); } catch { failed = true; }
-    }
-    if (failed) throw new Error('변경분 복원에 실패했습니다. 백업 파일을 확인하세요.');
-    throw new Error('변경분 적용에 실패해 원래 상태로 복원했습니다.');
-  }
-  for (const backup of backups) unlinkSync(backup);
 }

@@ -75,7 +75,7 @@ test('authors and Codex roles are never asked; the request goes up, never down',
   const org = example();
   const [web] = org.tenants[0].teams;
   web.members = [];
-  web.coordinator.agent = 'codex';
+  web.coordinator!.agent = 'codex';
   assert.deepEqual((await run(input({authors: ['role:x']}), {}, org)).roles, ['role:top']);
   const down = await run(input({authors: ['role:x']}), {'role:top': 'down'}, org);
   assert.equal(down.status, 'needs-user');

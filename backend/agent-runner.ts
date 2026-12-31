@@ -11,21 +11,22 @@ import {CheckError, SandboxFiles} from './sandbox-files.js';
 import {SandboxTools} from './sandbox-tools.js';
 import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
 import {count, emptyUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
-import {validateModelId} from '../shared/model-settings.mjs';
+import {EFFORTS, resolve as resolveModel, validateModelId, type Effort} from '../shared/model-settings.mjs';
 import {effectiveLimits} from '../shared/org.mjs';
 import {readOrg} from './org-store.js';
 import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-runner-cli.js';
 import {readHistory, type History} from './agent-runner-history.js';
 import {AccountBlocks, accountName, blockEnd, decideAccount, readingBlock, registeredAccounts, type Block, type Reading} from './account-switch.js';
 
-type Agent = {role: string; cli: Cli; model: string; prompt: string; account?: string; handoff?: string};
+// effort belongs to the configured model: an agent moved to the other company runs with that CLI's own default.
+type Agent = {role: string; cli: Cli; model: string; effort?: Effort; prompt: string; account?: string; handoff?: string};
 export type Task = {
   id: string; tenant: string; team: string; base: string; owns: string[]; check: string[]; agents: Agent[];
   limits?: Limits; size?: Partial<Size>; teamsRunning?: number | null; accounts?: string[];
   accountSwitch?: {claude?: boolean; codex?: boolean};
-  // Ids of tasks that were approved and applied; their patches are laid over `base`.
-  applied?: string[];
-  // Set by a goal: such a task is audited while it runs.
+  // Set for a team without a container: the worktree its agents work in.
+  folder?: string;
+  // Set by a goal: such a task is audited while it runs, and may come without a check command.
   goal?: string; title?: string; difficulty?: 'low' | 'mid' | 'high';
   // Sent instead of the first prompt to an agent that already has a session.
   followUp?: string;
@@ -33,10 +34,12 @@ export type Task = {
 };
 // What is needed to read the files of a task again, also after a restart.
 // The check command is not kept: command bodies are never written to the state file.
-type Source = Pick<Task, 'base' | 'owns'> & Partial<Pick<Task, 'tenant' | 'check' | 'applied' | 'size' | 'teamsRunning'>>;
+type Source = Pick<Task, 'base' | 'owns'> & Partial<Pick<Task, 'tenant' | 'check' | 'size' | 'teamsRunning'>>;
 type Change = {model: string; cli: Cli; context?: number; handoff?: boolean};
 type Session = {key: string; role: string; session?: string; aliases: Record<string, string>; total?: Snapshot};
-type Member = Session & {cli: Cli; model: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string};
+type Member = Session & {cli: Cli; model: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string;
+  /** A fixed sentence about the current step. Never a command or a file's text. */
+  doing?: string};
 type State = {
   status: 'running' | 'waiting' | 'paused' | 'failed' | 'stopped' | 'pass'; reason?: string; name?: string; hash?: string;
   audits?: (AuditEntry & {paused?: boolean})[]; auditsUsed?: number;
@@ -66,12 +69,10 @@ type Deps = {
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
   box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
   tools: Pick<SandboxTools, 'check'> & {install: (name: string) => Promise<CliHashes>};
-  files: (task: Source, applied: Buffer[]) => {
+  files: (task: Source) => {
     put: (name: string, agents: string[]) => Promise<unknown>;
     collect: (name: string, agent: string) => Promise<Buffer>;
     check: (patch: Buffer, tools: Buffer) => Promise<{ok: false;reason: string} | {ok: true;hash: string}>;
-    apply: (patch: Buffer, approvedHash: string, applied: Buffer[]) => void;
-    restore: (patch: Buffer, savedHash: string) => void;
     diff: (patch: Buffer) => {files: string[]; diff: string};
   };
   recover: (name: string) => Promise<void>;
@@ -90,6 +91,11 @@ const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)
 // The same digest of the bytes that SandboxFiles returns for a checked patch.
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+// Tool names only choose a fixed sentence; their arguments are never shown.
+const step = ({tool, files, command}: {tool: string; files?: string[]; command?: string}) =>
+  files?.length && !/^(?:read|grep|glob)$/i.test(tool) || /edit|write|patch|filechange/i.test(tool) ? '파일을 고치고 있습니다.'
+    : command !== undefined || /bash|shell|command/i.test(tool) ? '명령을 실행하고 있습니다.'
+    : /read|grep|glob|search/i.test(tool) ? '코드를 읽고 있습니다.' : '작업하고 있습니다.';
 function save(file: string, data: unknown) {
   const tmp = file+'.'+randomUUID();
   writeFileSync(tmp, JSON.stringify(data), {flush: true, mode: 0o600});
@@ -119,7 +125,7 @@ function validate(t: Task, configured = true) {
   if (!ref(t.id, 'task') || !ref(t.team, 'team') || !ref(t.tenant, 'tenant') || !/^[a-f0-9]{40}$/.test(t.base) ||
       !Array.isArray(t.agents) || !t.agents.length || t.agents.length > 5 ||
       new Set(t.agents.map(a => a.role)).size !== t.agents.length) throw Error('과제와 에이전트 구성을 확인하세요.');
-  if (!Array.isArray(t.owns) || !t.owns.length || !Array.isArray(t.check) || !t.check.length ||
+  if (!Array.isArray(t.owns) || !t.owns.length || !Array.isArray(t.check) || !t.check.length && !t.goal ||
       !t.check.every(arg => typeof arg === 'string')) throw Error('담당 파일과 검사 방법을 확인하세요.');
   for (const a of t.agents) {
     if (!ref(a.role, 'role') || typeof a.prompt !== 'string' || !a.prompt.trim()) throw Error('에이전트 지시문을 확인하세요.');
@@ -128,6 +134,7 @@ function validate(t: Task, configured = true) {
     if (configured && t.accounts) for (const id of t.accounts) accountName(id);
     if (configured && a.account !== undefined && (a.cli !== 'claude' || !t.accounts?.includes(a.account)))
       throw Error('등록된 계정 번호를 확인하세요.');
+    if (a.effort !== undefined && !(EFFORTS as readonly string[]).includes(a.effort)) throw Error('에이전트의 추론 강도를 확인하세요.');
     modelAllowed(a.cli, a.model, t.limits ?? {});
   }
 }
@@ -149,6 +156,8 @@ function reconcile(ledger: LimitLedger, state: State, history: History) {
 }
 
 export class TeamRunner {
+  // Running tasks of this process and the way to reach each of their agents.
+  private live = new Map<string, Map<string, (text: string) => Promise<boolean>>>();
   constructor(private dir: string, private deps: Deps) { mkdirSync(dir, {recursive: true}); }
 
   // Saved bytes are used only while they still match the recorded check.
@@ -158,29 +167,18 @@ export class TeamRunner {
     return patch;
   }
 
-  // Only patches this runner saw approved and applied are ever laid over the base commit.
-  private overlay(ids: string[]) {
-    return ids.map(id => {
-      try {
-        const file = this.path(id), state: State = read(file);
-        if (!state.applied || !state.hash) throw Error();
-        return this.saved(file+(existsSync(file+'.applied') ? '.applied' : '.patch'), state.hash);
-      } catch {throw Error('반영된 선행 과제의 변경분을 확인하지 못했습니다.');}
-    });
-  }
-
   // The changed files and a readable diff of the checked bytes, for the approval step.
   changes(id: string) {
     const file = this.path(id), state: State = read(file);
     if (state.status !== 'pass' || !state.hash || !state.source) throw Error('검사를 통과한 변경분이 없습니다.');
     const patch = this.saved(file+(state.applied ? '.applied' : '.patch'), state.hash);
-    return {hash: state.hash, ...this.deps.files(state.source, this.overlay(state.source.applied ?? [])).diff(patch)};
+    return {hash: state.hash, ...this.deps.files(state.source).diff(patch)};
   }
 
-  // Runs the check once on base plus everything applied. No model is called.
-  async checkApplied(task: Pick<Task, 'tenant' | 'base' | 'check' | 'size' | 'teamsRunning'>, applied: string[]):
+  // Runs the check once on a commit, here the merged result of a work. No model is called.
+  async checkApplied(task: Pick<Task, 'tenant' | 'base' | 'check' | 'size' | 'teamsRunning'>):
     Promise<{status: 'pass' | 'waiting' | 'failed'; reason?: string}> {
-    const files = this.deps.files({...task, owns: [], applied}, this.overlay(applied));
+    const files = this.deps.files({...task, owns: []});
     try {
       const result = await files.check(Buffer.from(JSON.stringify([task.base])), await this.deps.tools.check());
       return result.ok ? {status: 'pass'} : {status: 'waiting', reason: result.reason};
@@ -191,8 +189,17 @@ export class TeamRunner {
     }
   }
 
-  // applied: every task applied to the folder so far, which can be more than the task started from.
-  async apply(id: string, approvedHash: string, applied?: string[]) {
+  // The approved bytes as rows, with the commit the agents started from. Landing puts them into the work's line.
+  patch(id: string, approvedHash: string) {
+    const file = this.path(id), state: State = read(file);
+    if (state.status !== 'pass' || state.hash !== approvedHash || !state.source) throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
+    const [base, ...rows] = JSON.parse(this.saved(file+(state.applied ? '.applied' : '.patch'), approvedHash).toString('utf8'));
+    if (base !== state.source.base) throw Error('저장한 변경분이 검사한 것과 다릅니다.');
+    return {base: base as string, rows: rows as [string, string, string][]};
+  }
+
+  // Marks a task whose patch is in its work's line. Nothing is written into the user's folder here.
+  async apply(id: string, approvedHash: string) {
     const file = this.path(id);
     if (!existsSync(file)) throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
     // Share run()'s exclusive task lock until cleanup finishes.
@@ -201,25 +208,27 @@ export class TeamRunner {
       const state: State = read(file);
       if (state.applied || state.status !== 'pass' || state.hash !== approvedHash || !state.source)
         throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
-      const patch = this.saved(file+'.patch', approvedHash);
-      const files = this.deps.files(state.source, this.overlay(state.source.applied ?? []));
-      files.restore(patch, approvedHash);
-      files.apply(patch, approvedHash, this.overlay(applied ?? state.source.applied ?? []));
+      this.saved(file+'.patch', approvedHash);
       state.applied = true;
       save(file, state);
-      // No longer waiting for approval; kept only as the overlay of later tasks.
+      // No longer waiting for approval.
       renameSync(file+'.patch', file+'.applied');
       if (state.name) {
         try {
           await this.deps.box.remove(state.name, true);
           delete state.name;
         } catch {
-          state.reason = '변경분은 적용했지만 샌드박스를 삭제하지 못했습니다.';
+          state.reason = '변경분은 합쳤지만 샌드박스를 삭제하지 못했습니다.';
         }
         save(file, state);
       }
       return state;
     } finally {ledger.close();}
+  }
+
+  // Delivers text to an agent that is working now. false: not working, or its CLI takes no message.
+  async order(id: string, role: string, text: string) {
+    return await this.live.get(id)?.get(role)?.(text) === true;
   }
 
   private path(id: string) {
@@ -298,9 +307,7 @@ export class TeamRunner {
   async run(task: Task, resume = false): Promise<State> {
     validate(task);
     const file = this.path(task.id), {admission, box, tools} = this.deps;
-    // An empty list hashes like no list, so tasks saved before this field can resume.
-    const config = hash([task.team, task.tenant, task.base, task.owns, task.agents.map(a => a.role), task.size,
-      ...(task.applied?.length ? [task.applied] : [])]);
+    const config = hash([task.team, task.tenant, task.base, task.owns, task.agents.map(a => a.role), task.size]);
     const {tokens, usd} = task.limits ?? {};
     const taskMs = task.limits?.taskMs ?? 3600000, callMs = task.limits?.callMs ?? 600000;
     const limits = {tokens, usd, taskMs, callMs};
@@ -325,8 +332,6 @@ export class TeamRunner {
       if ((resume && !previous) || (previous && (config !== previous.config ||
           (previous.verification && previous.verification !== hash(task.check))))) throw Error('같은 과제와 팀으로 재개하세요.');
       if (!resume && previous?.name) throw Error('이미 시작한 과제입니다. 재개하세요.');
-      if (task.applied?.includes(task.id)) throw Error('반영된 선행 과제의 변경분을 확인하지 못했습니다.');
-      const overlay = this.overlay(task.applied ?? []);
       // Sessions that existed before this call, and the agents that reported one again.
       const before = new Map(resume ? previous!.agents.flatMap(a => a.session ? [[a.role, a.session] as const] : []) : []);
       const ready = new Set<string>();
@@ -334,7 +339,7 @@ export class TeamRunner {
         role: a.role, cli: a.cli, model: a.model, key: randomUUID(), aliases: {}, context: 0}))};
       state.limits = limits;
       state.verification = hash(task.check);
-      state.source = {base: task.base, owns: task.owns, applied: task.applied};
+      state.source = {base: task.base, owns: task.owns};
       rmSync(file+'.patch', {force: true});
       state.status = 'running';
       delete state.reason;
@@ -428,8 +433,13 @@ export class TeamRunner {
         return {path, next};
       });
       if (!state.awaitingCheck) for (const a of state.agents) if (!await accountDecision(a)) return state;
+      // Judged again for the model in use: a changed model may not take the role's effort.
+      const effortOf = (a: Member, model = a.model) => {
+        const set = task.agents.find(s => s.role === a.role);
+        return set?.cli === a.cli && set.effort ? resolveModel({agent: a.cli, task: {model, effort: set.effort}}).effortArg ?? undefined : undefined;
+      };
       rmSync(file+'.stop', {force: true});
-      const files = this.deps.files(task, overlay);
+      const files = this.deps.files(task);
       const reservation = await admission.reserve({tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
         name: state.name, cpus: task.size?.cpus, memoryGB: task.size?.memoryGB}, memoryReader(this.dir));
       if (!reservation.ok) {
@@ -475,6 +485,7 @@ export class TeamRunner {
           await sample();
           memory = setInterval(sample, 1000);
           timer = setInterval(() => {try {check();} catch {halt('한도를 확인하지 못했습니다.');}}, 50);
+          this.live.set(task.id, messages);
           working = true;
           try {
             watch = task.goal && this.deps.audit ? await this.deps.audit({task, used: state.auditsUsed ?? 0, history: state.audits ?? [],
@@ -500,10 +511,7 @@ export class TeamRunner {
               }}) : undefined;
           } catch {halt('실행 중 감사를 준비하지 못했습니다.');}
           if (watch && this.deps.changed) {
-            // Files laid into the sandbox by the runner itself are not the agents' work.
-            const seen = new Set<string>(overlay.flatMap(patch => (JSON.parse(patch.toString('utf8')) as unknown[]).slice(1)
-              .map(row => (row as string[])[0])));
-            const seenByAgent = state.agents.map(() => new Set(seen));
+            const seenByAgent = state.agents.map(() => new Set<string>());
             let scanning = false;
             scanner = setInterval(async () => {
               if (scanning || stopped) return;
@@ -556,11 +564,15 @@ export class TeamRunner {
               const recordBlock = (block: Block) => pendingBlocks.push(blocks.block(block).catch(() => {
                 halt('계정 한도 기록을 저장하지 못했습니다. 파일을 확인한 뒤 재개하세요.');
               }));
-              ok = await runCli({cli: a.cli, model, session: a.session, initial: a.key, signal: childController.signal,
+              ok = await runCli({cli: a.cli, model, effort: effortOf(a, model), session: a.session, initial: a.key, signal: childController.signal,
                 prompt: instructions.get(a.role) ?? (task.followUp && a.session ? task.followUp : (spec.handoff ? spec.handoff+'\n' : '')+spec.prompt),
                 workFolder: '/tmp/aw/'+agent,
                 activity: event => {
-                  if (event.phase === 'started') toolCalls++;
+                  if (event.phase === 'started') {
+                    toolCalls++;
+                    const doing = step(event);
+                    if (a.doing !== doing) {a.doing = doing; persist();}
+                  }
                   void watch?.activity({cli: a.cli, role: a.role}, event).catch(() => {});
                 },
                 launch: args => {
@@ -663,6 +675,7 @@ export class TeamRunner {
               else if (pending) ledger.interrupt(pending);
               if (launched) try {await guardNow.stop(agent);} catch {halt('에이전트 정지를 확인하지 못했습니다.', 'failed'); throw Error('에이전트 정지 실패');}
               a.active = false;
+              delete a.doing;
               persist();
               check();
               for (const used of new Set(calls.size ? [...calls.values()].map(c => c.model) : [actual])) {
@@ -676,7 +689,7 @@ export class TeamRunner {
                   if (amounts.every((n): n is number => n !== null)) cost.usd = amounts.reduce((sum, n) => sum+n, 0);
                 }
                 records.push({id: 'run:'+(a.session ?? a.key)+'_'+randomUUID(), task: task.id, tenant: task.tenant,
-                  team: task.team, performedBy: a.role, agent: a.cli, model: used, effort: a.cli === 'codex'?'low': null,
+                  team: task.team, performedBy: a.role, agent: a.cli, model: used, effort: (effortOf(a, used) ?? (a.cli === 'codex'?'low': null)) as RunRecord['effort'],
                   step: 'implementation', startedAt, seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls,
                   ...usage, ...cost, result: ok?'pass': 'fail', quality: 'partial', firstPass: null,
                   rework: task.goal ? task.rework ?? 0 : null, tag: null, lessons: task.lessons ?? null});
@@ -718,7 +731,7 @@ export class TeamRunner {
                     const startedAt = new Date().toISOString();
                     const local = new AbortController(), localTimer = setTimeout(() => local.abort(), 30000);
                     try {
-                      ok = await runCli({cli: 'codex', model: lead.model, initial: session.key, signal: AbortSignal.any([timed.signal, local.signal]),
+                      ok = await runCli({cli: 'codex', model: lead.model, effort: effortOf(lead), initial: session.key, signal: AbortSignal.any([timed.signal, local.signal]),
                         workFolder: '/tmp/aw/auditjudge', readOnly: true,
                         prompt: '이 감사 중단만 결정하세요. 도구를 쓰거나 파일을 바꾸지 마세요. JSON 객체 하나만 답하세요: {"decision":"continue"}, {"decision":"change","instruction":"바꿀 지시"}, 또는 {"decision":"stop"}. 사실: '+JSON.stringify({role: a.role, rule: entry.rule, kind: entry.kind, metrics: entry.metrics}),
                         launch: args => {const child = guard!.start('auditjudge', 'codex', args); opened = true; return child;},
@@ -737,7 +750,7 @@ export class TeamRunner {
                       }
                       const usage = measured ? normalizeUsage('codex', [measured]) : emptyUsage();
                       records.push({id: 'run:'+randomUUID(), task: task.id, tenant: task.tenant, team: task.team,
-                        performedBy: lead.role, agent: 'codex', model: lead.model, effort: 'low', step: 'review', startedAt,
+                        performedBy: lead.role, agent: 'codex', model: lead.model, effort: (effortOf(lead) ?? 'low') as RunRecord['effort'], step: 'review', startedAt,
                         seconds: (Date.now()-Date.parse(startedAt))/1000, toolCalls: 0, ...usage, ...priceUsage(lead.model, usage, startedAt),
                         result: 'unknown', quality: 'partial', firstPass: null, rework: null, tag: null, lessons: null});
                     }
@@ -836,7 +849,9 @@ export class TeamRunner {
             await admission.release(name);
             name = '';
             const patch = Buffer.from(JSON.stringify(rows));
-            const result = await files.check(patch, await tools.check());
+            // Without a check command nothing is run; reading the patch still refuses files outside the task.
+            const result = task.check.length ? await files.check(patch, await tools.check())
+              : (files.diff(patch), {ok: true as const, hash: digest(patch)});
             if (result.ok) {
               // Saved before the state says pass, so that a restart can still apply it.
               writeFileSync(file+'.patch', patch, {flush: true, mode: 0o600});
@@ -853,6 +868,7 @@ export class TeamRunner {
         }
       } finally {
         working = false;
+        this.live.delete(task.id);
         clearInterval(timer); clearInterval(memory); clearInterval(scanner);
         if (watch) {
           try {
@@ -895,6 +911,8 @@ export class TeamRunner {
       } else {
         for (const r of all) {
           if (r.result === 'pass' && state.status !== 'pass') r.result = state.status === 'waiting'?'unknown': 'fail';
+          // Nothing checked this work, so it is neither a success nor a first pass.
+          if (r.result === 'pass' && !task.check.length) r.result = 'unknown';
           // Known only for a task that was never stopped or sent back before; anything else stays unknown.
           if (first) r.firstPass = r.result === 'pass' && state.status === 'pass' ? true : r.result === 'fail' ? false : null;
           await appendRun(join(this.dir, 'runs.jsonl'), r);
@@ -961,12 +979,10 @@ export function createRunner(repo: string, {audit, judge, data:givenData, admiss
     open: (name, hashes, alert) => openGuard(box, name, hashes, alert),
     recover: name => recoverAgents(box, name),
     history: name => readHistory(box, name),
-    files: (task, applied) => {
-      const files = new SandboxFiles(repo, task.base, task.owns, applied);
+    files: task => {
+      const files = new SandboxFiles(repo, task.base, task.owns);
       return {
         put: (name, agents) => files.put(box, name, agents),
-        apply: (patch, approvedHash, now) => files.apply(patch, approvedHash, now),
-        restore: (patch, savedHash) => files.restore(patch, savedHash),
         diff: patch => files.diff(patch),
         collect: (name, agent) => files.collect(box, name, agent),
         check: (patch, archive) => files.check(box, checks, {
@@ -983,8 +999,9 @@ export async function configuredTask(repo: string, task: Task, data=join(repo,'d
   const {org} = await readOrg(join(data, 'org', 'org.json'));
   if (!org) return task;
   const team = org.tenants.find(t => t.id === task.tenant)?.teams.find(t => t.id === task.team);
-  if (!team || team.coordinator.id !== task.agents[0].role ||
-      !task.agents.every(a => [team.coordinator, ...team.members].some(r => r.id === a.role && r.agent === a.cli && r.kind !== 'advisor')) ||
+  // A team without a container may have no coordinator.
+  if (!team || team.coordinator && team.coordinator.id !== task.agents[0].role ||
+      !task.agents.every(a => [...team.coordinator ? [team.coordinator] : [], ...team.members].some(r => r.id === a.role && r.agent === a.cli && r.kind !== 'advisor')) ||
       !task.owns.every(path => team.owns.some(root => path === root || path.startsWith(root.replace(/\/$/, '')+'/'))))
     throw Error('팀 설정과 담당 범위를 확인하세요.');
   const rules = effectiveLimits(org, team.id);

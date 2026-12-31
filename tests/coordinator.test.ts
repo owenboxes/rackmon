@@ -8,11 +8,12 @@ import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {TeamRunner} from '../backend/agent-runner.js';
-import {createCoordinator, type Approve, type GoalRunner, type GoalTask, type RunState} from '../backend/coordinator.js';
+import {createCoordinator, type Approve, type GoalTask, type HostRunner, type RunState} from '../backend/coordinator.js';
+import {GOAL_MODELS, roleModel} from '../backend/top-agent.js';
+import {fakeRunner, tempRepo, type Script, type Verify, type Writes} from './fakes/goal-repo.js';
 import {readOrg} from '../backend/org-store.js';
 import type {Ask} from '../backend/top-agent.js';
 
-const base = 'a'.repeat(40);
 const team = (name: string, agent = 'claude') => ({id: 'team:' + name, name, owns: ['src/' + name],
   coordinator: {id: `role:${name}-lead`, kind: 'team-coordinator', agent},
   members: [{id: `role:${name}-1`, kind: 'worker', agent: 'claude'}]});
@@ -25,7 +26,7 @@ const work = (name: string, teamName: string, after: string[] = [], file = name)
   agents: [{role: `role:${teamName}-lead`, prompt: name + ' 지시'}],
 });
 const plan = (...tasks: ReturnType<typeof work>[]) => ({summary: '계획', tasks, coverage: [{request: '목표', tasks: tasks.map(t => t.id)}]});
-const goal = {id: 'goal:demo', tenant: 'tenant:main', text: '화면과 API를 만들어 주세요', base, check: ['npm', 'test']};
+const goal = {id: 'goal:demo', tenant: 'tenant:main', text: '화면과 API를 만들어 주세요', check: ['npm', 'test']};
 
 // Answers planning and summary calls; records what the top coordinator was shown.
 function fakeAsk(...plans: unknown[]) {
@@ -42,62 +43,29 @@ function fakeAsk(...plans: unknown[]) {
   return {ask, prompts, whos};
 }
 
-type Script = (task: GoalTask, resume: boolean) => Partial<RunState> | Promise<Partial<RunState>>;
-// Refuses what TeamRunner refuses: wrong resume flags, unchecked or repeated applies, a folder that differs.
-function fakeRunner(script: Script = () => ({}), verify: () => {status: 'pass' | 'waiting' | 'failed'; reason?: string} = () => ({status: 'pass'})) {
-  const states = new Map<string, RunState>(), folder: string[] = [], stopped: string[] = [], events: string[] = [];
-  const runs: {task: GoalTask; resume: boolean}[] = [], verified: string[][] = [];
-  let checked = 0;
-  const runner: GoalRunner = {
-    status(id) {
-      const state = states.get(id);
-      if (!state) throw Object.assign(Error('없음'), {code: 'ENOENT'});
-      return {...state};
-    },
-    async run(task, resume = false) {
-      const previous = states.get(task.id);
-      if (resume && !previous) throw Error('같은 과제와 팀으로 재개하세요.');
-      if (!resume && previous) throw Error('이미 시작한 과제입니다. 재개하세요.');
-      if (previous?.applied) throw Error('이미 변경분을 적용한 과제입니다.');
-      runs.push({task, resume});
-      events.push('run ' + task.id);
-      states.set(task.id, {status: 'running'});
-      const state: RunState = {status: 'pass', hash: 'hash-' + ++checked, usage: {tokens: 100, usd: 0.1}, ...await script(task, resume)};
-      states.set(task.id, state);
-      events.push('ran ' + task.id);
-      return {...state};
-    },
-    stop(id) { stopped.push(id); },
-    async apply(id, hash, applied) {
-      const state = states.get(id);
-      if (!state || state.status !== 'pass' || state.hash !== hash || state.applied) throw Error('검사와 승인이 끝난 변경분을 찾지 못했습니다.');
-      if (applied.slice().sort().join() !== folder.slice().sort().join()) throw Error('작업 폴더가 기준 커밋과 다릅니다.');
-      folder.push(id);
-      state.applied = true;
-      events.push('apply ' + id);
-    },
-    async checkApplied(_task, applied) { verified.push(applied); return verify(); },
-  };
-  return {runner, states, folder, stopped, events, runs, verified};
-}
-
-function setup(t: TestContext, options: {plans?: unknown[]; script?: Script; approve?: Approve; top?: string;
-  verify?: Parameters<typeof fakeRunner>[1]} = {}) {
-  const repo = mkdtempSync(join(tmpdir(), 'aw-goal-'));
-  t.after(() => rmSync(repo, {recursive: true, force: true, maxRetries: 3}));
+function setup(t: TestContext, options: {plans?: unknown[]; script?: Script; approve?: Approve; top?: string; verify?: Verify;
+  writes?: Writes; org?: unknown; files?: Record<string, string>; host?: HostRunner; command?: (argv: string[], cwd: string) => Promise<boolean>;
+  roles?: (org: any) => void} = {}) {
+  const git = tempRepo(t, {'src/web/a.ts': 'a\n', 'README.md': 'readme\n', ...options.files});
+  const {repo, landing} = git;
   mkdirSync(join(repo, 'data', 'org'), {recursive: true});
-  writeFileSync(join(repo, 'data', 'org', 'org.json'), JSON.stringify(organisation(options.top)));
+  writeFileSync(join(repo, 'data', 'org', 'org.json'), JSON.stringify(options.org ?? organisation(options.top)));
   const top = fakeAsk(...options.plans ?? [plan(work('web', 'web'))]);
-  const fake = fakeRunner(options.script, options.verify);
+  const fake = fakeRunner(options.script, options.verify, options.writes);
   const approvals: Parameters<Approve>[0][] = [], sleeps: number[] = [];
   const approve: Approve = async input => {
     approvals.push(input);
     return options.approve ? options.approve(input) : {status: 'approved', by: 'role:top', reason: '확인했습니다.'};
   };
-  const make = () => createCoordinator({repo, ask: top.ask, runner: fake.runner, readOrg, approve,
-    lessons: () => '교훈: 먼저 시험을 만든다', sleep: async ms => { sleeps.push(ms); await tick(); },
-    project: {ready(b: string) { if (b !== base) throw Error('기준 커밋이 현재 커밋과 다릅니다.'); }, files: () => ['src/web/a.ts', 'README.md']}});
-  return {repo, top, ...fake, approvals, sleeps, make, co: make()};
+  // Adds the model and effort a role may name, which the organisation file check learns with the screen that writes them.
+  const organised = async (file: string) => {
+    const result = await readOrg(file);
+    if (result.org) options.roles?.(result.org);
+    return result;
+  };
+  const make = () => createCoordinator({repo, ask: top.ask, runner: fake.runner, readOrg: organised, approve, landing, host: options.host,
+    command: options.command, lessons: () => '교훈: 먼저 시험을 만든다', sleep: async ms => { sleeps.push(ms); await tick(); }});
+  return {...git, top, ...fake, approvals, sleeps, make, co: make()};
 }
 const statuses = (view: {tasks: {id: string; status: string}[]}) => Object.fromEntries(view.tasks.map(t => [t.id, t.status]));
 
@@ -115,17 +83,21 @@ test('runs waves at once, applies before dependents start, checks the whole resu
   const view = await env.co.start(goal);
   assert.equal(view.status, 'done');
   assert.equal(view.summary, '요약입니다.');
-  assert.deepEqual(env.events.slice(0, 2), ['run task:demo_web', 'run task:demo_api']);
+  assert.deepEqual(env.events.slice(0, 2).sort(), ['run task:demo_api', 'run task:demo_web']);
   assert.equal(started, 2);
+  // Docs starts from the line that already holds both results; the user's folder is written once, at the end.
   const docs = env.runs.find(r => r.task.id === 'task:demo_docs')!;
-  assert.deepEqual(docs.task.applied?.slice().sort(), ['task:demo_api', 'task:demo_web']);
+  assert.equal(env.git('show', `${docs.task.base}:src/web/web.ts`), 'task:demo_web');
+  assert.equal(env.git('show', `${docs.task.base}:src/api/api.ts`), 'task:demo_api');
+  assert.equal(env.read('src/docs/docs.ts'), 'task:demo_docs\n');
+  assert.equal(env.git('status', '--porcelain'), '');
   assert.ok(env.events.indexOf('apply task:demo_web') < env.events.indexOf('run task:demo_docs'));
   assert.ok(env.events.indexOf('apply task:demo_api') < env.events.indexOf('run task:demo_docs'));
-  assert.equal(env.verified.length, 1);
-  assert.equal(env.verified[0].length, 3);
+  assert.equal(env.verified.length, 1, 'the whole check runs once, on the merged result');
+  assert.equal(view.landed, true);
   assert.equal(env.approvals[0].task.risk, 'low');
   const api = env.runs.find(r => r.task.id === 'task:demo_api')!.task;
-  assert.deepEqual([api.agents[0].cli, api.agents[0].model, api.base], ['codex', 'gpt-6.1-sol', base]);
+  assert.deepEqual([api.agents[0].cli, api.agents[0].model, api.base], ['codex', GOAL_MODELS.codex, env.base]);
   assert.match(api.agents[0].prompt, /api 지시[\s\S]*src\/api\/api\.ts[\s\S]*교훈: 먼저 시험을 만든다/);
   assert.deepEqual(env.top.whos[0], {role: 'role:top', cli: 'claude', model: 'claude-opus-5-5'});
   assert.match(env.top.prompts[0], /team:web[\s\S]*src\/web\/a\.ts[\s\S]*교훈/);
@@ -179,7 +151,7 @@ test('a rejection is reworked once in the same session, then fails only dependen
     'task:demo_r_web2': 'done', 'task:demo_r_docs2': 'done'});
   assert.match(env.top.prompts[1], /빈 화면입니다/);
   assert.match(env.top.prompts[2], /담당 파일/, 'a replacement that ignores the failed files is refused');
-  assert.ok(!env.folder.includes('task:demo_web'));
+  assert.ok(!env.applied.includes('task:demo_web'));
 });
 
 test('a second failed round ends the goal as failed', async t => {
@@ -190,6 +162,7 @@ test('a second failed round ends the goal as failed', async t => {
   assert.equal(statuses(view)['task:demo_api'], 'done');
   assert.equal(statuses(view)['task:demo_r_again'], 'failed');
   assert.equal(env.verified.length, 0);
+  assert.equal(env.git('rev-parse', 'HEAD'), env.base, 'a failed work leaves the folder as it was');
   assert.equal(env.top.prompts.filter(p => p.includes('task:')).length >= 2, true);
 });
 
@@ -215,35 +188,48 @@ test('a limit stop pauses the goal; resume continues the unfinished task only, a
   limited = false;
   const view = await env.make().resume(goal.id);
   assert.equal(view.status, 'done');
-  assert.deepEqual(env.runs.map(r => [r.task.id, r.resume]),
-    [['task:demo_web', false], ['task:demo_api', false], ['task:demo_api', true]]);
+  const started = env.runs.map(r => [r.task.id, r.resume].join(' '));
+  assert.deepEqual([started.slice(0, 2).sort(), started.slice(2)],
+    [['task:demo_api false', 'task:demo_web false'], ['task:demo_api true']]);
 });
 
-test('restart after pass, after approval and after apply never runs a finished task again', async t => {
-  let broken = true;
+test('a crash between checked, merged and landed neither runs nor lands anything twice', async t => {
+  let broken: 'patch' | 'apply' | 'land' | undefined = 'patch';
   const env = setup(t);
-  const apply = env.runner.apply;
-  env.runner.apply = async (...args) => {
-    if (broken) throw Error('작업 폴더가 기준 커밋과 다릅니다.');
-    return apply(...args);
+  const {patch, apply} = env.runner, land = env.landing.land.bind(env.landing);
+  env.runner.patch = (...args) => {if (broken === 'patch') throw Error('저장한 변경분을 읽지 못했습니다.'); return patch(...args);};
+  env.runner.apply = async (...args) => {if (broken === 'apply') throw Error('기록하지 못했습니다.'); return apply(...args);};
+  env.landing.land = (...args) => {if (broken === 'land') return Promise.reject(Error('꺼졌습니다.')); return land(...args);};
+  // Checked and approved, nothing merged.
+  const checked = await env.co.start(goal);
+  assert.deepEqual([checked.status, checked.tasks[0].status], ['stopped', 'approval']);
+  // Merged into the work, the runner not yet told.
+  broken = 'apply';
+  assert.equal((await env.make().resume(goal.id)).status, 'stopped');
+  broken = 'land';
+  const merged = await env.make().resume(goal.id);
+  assert.deepEqual([merged.status, merged.tasks[0].status], ['stopped', 'done']);
+  assert.equal(env.git('rev-parse', 'HEAD'), env.base);
+  broken = undefined;
+  assert.equal((await env.make().resume(goal.id)).status, 'done');
+  assert.deepEqual([env.approvals.length, env.runs.length, env.applied.length], [1, 1, 1]);
+});
+
+test('a crash after landing and before the goal was saved lands nothing a second time', async t => {
+  let crashed = true;
+  const env = setup(t), land = env.landing.land.bind(env.landing);
+  env.landing.land = async (...args) => {
+    const result = await land(...args);
+    if (crashed) throw Error('꺼졌습니다.');
+    return result;
   };
-  const paused = await env.co.start(goal);
-  assert.equal(paused.status, 'stopped');
-  assert.equal(paused.tasks[0].status, 'approval');
-  broken = false;
-  assert.equal((await env.make().resume(goal.id)).status, 'done');
-  assert.equal(env.approvals.length, 1, 'a recorded approval is reused for the same hash');
-  assert.equal(env.runs.length, 1);
-  // The folder was changed but the goal file was not saved: the runner state decides.
-  const file = join(env.repo, 'data', 'goals', 'demo.json');
-  const saved = JSON.parse(readFileSync(file, 'utf8'));
-  Object.assign(saved, {status: 'running', applied: []});
-  saved.rows[0].status = 'running';
-  writeFileSync(file, JSON.stringify(saved));
-  assert.equal(env.make().status(goal.id).status, 'stopped');
-  assert.equal((await env.make().resume(goal.id)).status, 'done');
-  assert.equal(env.runs.length, 1);
-  assert.deepEqual(env.verified.at(-1), ['task:demo_web']);
+  assert.equal((await env.co.start(goal)).status, 'stopped');
+  const landed = env.git('rev-parse', 'HEAD'), commits = env.git('rev-list', '--count', 'HEAD');
+  assert.notEqual(landed, env.base);
+  crashed = false;
+  const again = await env.make().resume(goal.id);
+  assert.deepEqual([again.status, again.landed], ['done', true], String(again.reason));
+  assert.deepEqual([env.git('rev-parse', 'HEAD'), env.git('rev-list', '--count', 'HEAD'), env.runs.length], [landed, commits, 1]);
 });
 
 test('an approval question goes to approve again with the answer; the answer itself approves nothing', async t => {
@@ -251,7 +237,7 @@ test('an approval question goes to approve again with the answer; the answer its
     ? {status: 'approved', by: 'role:top', reason: '사용자 뜻을 확인했습니다.'}
     : {status: 'needs-user', by: 'role:top', reason: '방향을 바꿀까요?'}});
   const asked = await env.co.start(goal);
-  assert.deepEqual([asked.status, asked.question, env.folder.length], ['needs-user', '방향을 바꿀까요?', 0]);
+  assert.deepEqual([asked.status, asked.question, env.applied.length], ['needs-user', '방향을 바꿀까요?', 0]);
   const view = await env.co.answer(goal.id, '그대로 진행');
   assert.equal(view.status, 'done');
   assert.equal(env.approvals[1].answer, '그대로 진행');
@@ -263,16 +249,22 @@ test('anything other than an exact approval applies nothing', async t => {
     const env = setup(t, {plans: [plan(work('web', 'web'))], approve: async () => verdict as never});
     const view = await env.co.start(goal);
     assert.equal(view.status, 'failed');
-    assert.equal(env.folder.length, 0);
+    assert.equal(env.applied.length, 0);
+    assert.equal(env.git('rev-parse', 'HEAD'), env.base);
   }
 });
 
-test('a failed check of the combined result is reported as failure', async t => {
+test('a merged result that fails the check is repaired once, then fails and leaves the folder as it was', async t => {
   const env = setup(t, {verify: () => ({status: 'failed', reason: '새 샌드박스에서 최종 검사를 통과하지 못했습니다.'})});
   const view = await env.co.start(goal);
   assert.equal(view.status, 'failed');
-  assert.match(view.reason!, /함께 검사/);
-  assert.equal(view.tasks[0].status, 'done');
+  assert.match(view.reason!, /검사/);
+  assert.deepEqual(view.tasks.map(t => [t.id, t.status]), [['task:demo_web', 'done'], ['task:demo_fix', 'done']]);
+  assert.deepEqual([env.verified.length, env.runs.length], [2, 2]);
+  // The repair task starts from the merged result it has to mend.
+  assert.equal(env.git('show', `${env.runs[1].task.base}:src/web/web.ts`), 'task:demo_web');
+  assert.equal(env.git('rev-parse', 'HEAD'), env.base);
+  assert.equal(env.git('status', '--porcelain'), '');
 });
 
 test('stop asks the runner to stop, applies nothing and stays stopped', async t => {
@@ -280,19 +272,19 @@ test('stop asks the runner to stop, applies nothing and stays stopped', async t 
   const env = setup(t, {script: () => new Promise(resolve => { release = () => resolve({}); })});
   const running = env.co.start(goal);
   while (!env.runs.length) await tick();
-  await assert.rejects(env.co.start({...goal, id: 'goal:second'}), /실행 중/);
+  await assert.rejects(env.co.start(goal), /이미|실행 중/);
   assert.equal(env.co.stop(goal.id).status, 'stopped');
   while (!env.stopped.length) await tick();
   release();
   assert.equal((await running).status, 'stopped');
-  assert.equal(env.folder.length, 0);
+  assert.equal(env.applied.length, 0);
   assert.equal(env.approvals.length, 0);
 });
 
 test('refuses unsafe goals before any paid call', async t => {
   const env = setup(t);
   for (const bad of [{...goal, id: 'demo'}, {...goal, id: 'goal:a_b'}, {...goal, id: 'goal:sk-abc'}, {...goal, id: 'goal:con'},
-    {...goal, text: ' '}, {...goal, base: 'b'.repeat(40)}, {...goal, check: []}, {...goal, tenant: 'tenant:none'},
+    {...goal, text: ' '}, {...goal, tenant: 'tenant:none'},
     {...goal, limits: {tokens: -1}}]) await assert.rejects(env.co.start(bad), /[가-힣]/);
   const codex = setup(t, {top: 'codex'});
   await assert.rejects(codex.co.start(goal), /[가-힣]/);
@@ -310,9 +302,9 @@ test('long goal and task names stay unique within the runner id limit', async t 
   assert.ok(ids.every(id => /^task:[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}$/.test(id)));
 });
 
-test('drives the real team runner: overlay ids, saved patch, apply and the combined check', async t => {
+test('drives the real team runner: saved patch, line commit, apply and the check of the merged result', async t => {
   const env = setup(t);
-  const applies: string[][] = [], checks: string[][] = [];
+  const checks: string[] = [];
   const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
   let turn = 0;
   // A claude CLI that answers one turn.
@@ -339,12 +331,10 @@ test('drives the real team runner: overlay ids, saved patch, apply and the combi
     admission: {async reserve() { return {ok: true as const, name: 'box' + turn}; }, async markRunning() {}, async release() {}},
     box: {async create(name: string) { return name; }, async start() {}, async stop() {}, async remove() {}},
     tools: {async install() { return {} as never; }, async check() { return Buffer.alloc(0); }},
-    files: (task, applied) => ({
+    files: task => ({
       async put() {},
-      async collect() { return Buffer.from(JSON.stringify([base, [task.owns[0], '100644', 'YQ==']])); },
-      async check(patch: Buffer) { checks.push(applied.map(digest)); return {ok: true as const, hash: digest(patch)}; },
-      restore(patch: Buffer, saved: string) { assert.equal(digest(patch), saved); },
-      apply(_patch: Buffer, _hash: string, now: Buffer[]) { applies.push(now.map(digest)); },
+      async collect() { return Buffer.from(JSON.stringify([task.base, [task.owns[0], '100644', 'YQ==']])); },
+      async check(patch: Buffer) { checks.push(task.base); return {ok: true as const, hash: digest(patch)}; },
       diff: () => ({files: task.owns, diff: 'diff'}),
     }),
     async recover() {}, async history() { return Object.assign([], {partial: false}); },
@@ -354,15 +344,18 @@ test('drives the real team runner: overlay ids, saved patch, apply and the combi
   });
   const top = fakeAsk(plan(work('web', 'web'), work('api', 'docs', ['web'], 'b')));
   const seen: string[][] = [];
-  const co = createCoordinator({repo: env.repo, ask: top.ask, runner, readOrg,
-    approve: async ({task, state}) => { seen.push(runner.changes(task.id).files); return {status: 'approved', by: 'role:top', reason: '확인', hash: state.hash}; },
-    project: {ready() {}, files: () => []}});
+  const co = createCoordinator({repo: env.repo, ask: top.ask, runner, readOrg, landing: env.landing,
+    approve: async ({task, state}) => { seen.push(runner.changes(task.id).files); return {status: 'approved', by: 'role:top', reason: '확인', hash: state.hash}; }});
   const view = await co.start(goal);
   assert.equal(view.status, 'done', String(view.reason));
   assert.deepEqual(seen, [['src/web/web.ts'], ['src/docs/b.ts']]);
-  const web = runner.status('task:demo_web').hash!, docs = runner.status('task:demo_api').hash!;
-  assert.deepEqual(checks, [[], [web], [web, docs]]);
-  assert.deepEqual(applies, [[], [web]]);
+  assert.equal(env.read('src/web/web.ts'), 'a');
+  assert.equal(env.read('src/docs/b.ts'), 'a');
+  // Each task was checked on its own base, then the merged result once more.
+  assert.equal(checks.length, 3);
+  assert.equal(checks[0], env.base);
+  assert.equal(env.git('show', `${checks[1]}:src/web/web.ts`), 'a');
+  assert.equal(env.git('show', `${checks[2]}:src/docs/b.ts`), 'a');
 });
 
 test('a resumed team starts while the other team is still working', async t => {
@@ -409,4 +402,224 @@ test('a team coordinator with a worker is told not to edit, one that works alone
   const prompts = (id: string) => env.runs.find(r => r.task.id === id)!.task.agents.map(a => a.prompt.includes('당신은 이 과제에서 파일을 고치지 않습니다'));
   assert.deepEqual(prompts('task:demo_web'), [true, false]);
   assert.deepEqual(prompts('task:demo_api'), [false]);
+});
+
+// ---- Several works, host teams, orders and models
+
+const gate = () => {
+  let open = () => {};
+  const wait = new Promise<void>(resolve => {open = resolve;});
+  return {open, wait};
+};
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 1500 && !done(); i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(done(), 'timed out');
+};
+const first = {...goal, id: 'goal:one'}, second = {...goal, id: 'goal:two'};
+// The fake answers in the order it is asked, so the second work is submitted after the first one has asked for its plan.
+async function pair(env: ReturnType<typeof setup>, co = env.co) {
+  const a = co.start(first);
+  await until(() => env.top.prompts.length === 1);
+  return [a, co.start(second)] as const;
+}
+
+test('two works overlap in time and both land', async t => {
+  const both = gate();
+  let started = 0;
+  const env = setup(t, {plans: [plan(work('web', 'web')), plan(work('api', 'api'))], script: async () => {
+    if (++started === 2) both.open();
+    await both.wait;
+    return {};
+  }});
+  const views = await Promise.all(await pair(env));
+  assert.deepEqual(views.map(v => [v.status, v.landed]), [['done', true], ['done', true]], JSON.stringify(views.map(v => v.reason)));
+  assert.equal(env.read('src/web/web.ts'), 'task:one_web\n');
+  assert.equal(env.read('src/api/api.ts'), 'task:two_api\n');
+  assert.equal(env.git('status', '--porcelain'), '');
+  assert.equal(env.co.active(), false);
+});
+
+test('a task that needs the same file waits, starts on the first result and lands without a repair', async t => {
+  const release = gate();
+  const env = setup(t, {files: {'src/web/web.ts': 'line\n'}, plans: [plan(work('web', 'web')), plan(work('web', 'web'))],
+    // Both change the same line; the second sees what the first wrote.
+    writes: task => ({'src/web/web.ts': `${task.id}\n`}),
+    script: async task => {if (task.id === 'task:one_web') await release.wait; return {};}});
+  const a = env.co.start(first);
+  await until(() => env.runs.length === 1);
+  const b = env.co.start(second);
+  await until(() => {try {return !!env.co.status(second.id).tasks[0]?.queued;} catch {return false;}});
+  const queued = env.co.status(second.id).tasks[0]!.queued!;
+  assert.deepEqual([queued.code, queued.goal, queued.task, queued.files], ['same-files', first.id, 'task:one_web', ['src/web/web.ts']]);
+  assert.equal(env.runs.length, 1);
+  release.open();
+  const done = await Promise.all([a, b]);
+  assert.deepEqual(done.map(v => v.status), ['done', 'done'], JSON.stringify(done.map(v => v.reason)));
+  assert.deepEqual(done.map(v => v.tasks.length), [1, 1], 'no repair task');
+  assert.equal(env.git('show', `${env.runs[1]!.task.base}:src/web/web.ts`), 'task:one_web');
+  assert.equal(env.read('src/web/web.ts'), 'task:two_web\n');
+});
+
+test('stopping one work leaves the other running', async t => {
+  const release = gate();
+  const env = setup(t, {plans: [plan(work('web', 'web')), plan(work('api', 'api'))], script: async () => {await release.wait; return {};}});
+  const [a, b] = await pair(env);
+  await until(() => env.runs.length === 2);
+  env.co.stop(first.id);
+  release.open();
+  const [stopped, done] = await Promise.all([a, b]);
+  assert.deepEqual([stopped.status, done.status], ['stopped', 'done'], String(done.reason));
+  assert.ok(env.stopped.length === 1 && env.stopped[0]!.startsWith('task:one_'));
+  assert.equal(env.git('ls-files', 'src/web/web.ts'), '', 'nothing of the stopped work reached the folder');
+  assert.equal(env.read('src/api/api.ts'), 'task:two_api\n');
+});
+
+test('a file the user edits elsewhere meanwhile is kept', async t => {
+  let edit = () => {};
+  const env = setup(t, {script: () => {edit(); return {};}});
+  edit = () => env.write('README.md', 'my own words\n');
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'done', String(view.reason));
+  assert.equal(env.read('README.md'), 'my own words\n');
+  assert.equal(env.read('src/web/web.ts'), 'task:demo_web\n');
+  assert.equal(env.git('status', '--porcelain'), 'M README.md');
+});
+
+test('an unsaved edit of a file the result changes holds the landing until the user has saved', async t => {
+  let edit = () => {};
+  const env = setup(t, {files: {'src/web/web.ts': 'line\n'}, script: () => {edit(); return {};}});
+  edit = () => env.write('src/web/web.ts', 'typed by the user\n');
+  const held = await env.co.start(goal);
+  assert.deepEqual([held.status, held.hold, held.landed], ['needs-user', {code: 'unsaved-files', files: ['src/web/web.ts']}, false]);
+  assert.equal(env.read('src/web/web.ts'), 'typed by the user\n');
+  await assert.rejects(env.co.merge(goal.id), /저장하지 않은/);
+  env.git('checkout', '--', 'src/web/web.ts');
+  await env.co.merge(goal.id);
+  await until(() => env.co.status(goal.id).status === 'done');
+  assert.equal(env.read('src/web/web.ts'), 'task:demo_web\n');
+  assert.equal(env.runs.length, 1);
+  await assert.rejects(env.co.merge(goal.id), /기다리는/);
+});
+
+test('without a check command nothing is checked and the work ends unchecked, never done', async t => {
+  const env = setup(t);
+  const view = await env.co.start({...goal, check: []});
+  assert.deepEqual([view.status, view.checked, view.landed], ['unchecked', false, true]);
+  assert.match(view.reason!, /검사 안 함/);
+  assert.deepEqual([env.verified.length, env.runs[0]!.task.check], [0, []]);
+  assert.equal(env.read('src/web/web.ts'), 'task:demo_web\n');
+});
+
+const hostOrg = () => {
+  const org = organisation();
+  org.tenants[0]!.teams = [{id: 'team:web', name: 'web', owns: ['src/web'], container: false,
+    members: [{id: 'role:web-lead', kind: 'worker', agent: 'claude'}]} as never];
+  return org;
+};
+const hostModels = (org: any) => {Object.assign(org.tenants[0].teams[0].members[0], {model: 'claude-haiku-5-5', effort: 'high'});};
+
+test('a host team works in its own folder, the project check runs there and no approval is asked', async t => {
+  const commands: {argv: string[]; inside: boolean}[] = [], tasks: GoalTask[] = [];
+  const states = new Map<string, RunState>();
+  let repo = '';
+  const host: HostRunner = {
+    status(id) {
+      const state = states.get(id);
+      if (!state) throw Object.assign(Error('없음'), {code: 'ENOENT'});
+      return state;
+    },
+    async run(task) {
+      tasks.push(task);
+      mkdirSync(join(task.folder!, 'src', 'web'), {recursive: true});
+      writeFileSync(join(task.folder!, 'src', 'web', 'web.ts'), 'written on this PC\n');
+      states.set(task.id, {status: 'pass', usage: {tokens: 7, usd: 0.5}});
+      return states.get(task.id)!;
+    },
+    stop() {},
+  };
+  const env = setup(t, {org: hostOrg(), roles: hostModels, host, command: async (argv, cwd) => {commands.push({argv, inside: cwd.startsWith(repo)}); return true;}});
+  repo = env.repo;
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'done', String(view.reason));
+  assert.equal(env.read('src/web/web.ts'), 'written on this PC\n');
+  assert.deepEqual([env.approvals.length, env.runs.length, view.tasks[0]!.approval, view.tasks[0]!.container], [0, 0, null, false]);
+  assert.deepEqual([tasks[0]!.agents[0]!.model, tasks[0]!.agents[0]!.effort], ['claude-haiku-5-5', 'high']);
+  assert.equal(commands.length, 2, 'the task folder and the merged result are both checked');
+  assert.equal(env.verified.length, 0, 'work of host teams alone needs no sandbox');
+  assert.ok(commands.every(c => !c.inside && c.argv.join(' ') === 'npm test'));
+});
+
+test('without a host runner a host team is refused in plain words before any paid call', async t => {
+  const env = setup(t, {org: hostOrg()});
+  await assert.rejects(env.co.start(goal), /컨테이너 없는 팀/);
+  assert.equal(env.top.prompts.length, 0);
+});
+
+test('a direct order reaches the running agent and its lead, never the top coordinator', async t => {
+  const release = gate();
+  const two = work('web', 'web');
+  two.agents.push({role: 'role:web-1', prompt: '구현'});
+  const env = setup(t, {plans: [plan(two)], script: async () => {await release.wait; return {};}});
+  const running = env.co.start(goal);
+  await until(() => env.runs.length === 1);
+  const before = env.top.prompts.length;
+  assert.deepEqual(await env.co.order(goal.id, 'role:web-1', '버튼을 파랗게'), {delivered: true});
+  assert.deepEqual(env.orders.map(o => o.split(' ')[1]), ['role:web-1', 'role:web-lead']);
+  assert.ok(env.orders.every(o => o.includes('버튼을 파랗게')));
+  assert.equal(env.top.prompts.length, before);
+  // An order for a role with no task is kept for its next call.
+  assert.equal((await env.co.order(goal.id, 'role:top', '요약은 짧게')).delivered, false);
+  await assert.rejects(env.co.order(goal.id, 'role:none', '무엇'), /역할/);
+  release.open();
+  const view = await running;
+  assert.equal(view.status, 'done');
+  assert.match(env.top.prompts.at(-1)!, /요약은 짧게/);
+  assert.match(env.top.prompts.at(-1)!, /role:web-1에게 직접 지시: 버튼을 파랗게/);
+  await assert.rejects(env.co.order(goal.id, 'role:web-1', '더'), /실행 중/);
+  assert.deepEqual(env.runs[0]!.task.owns, ['src/web/web.ts'], 'an order widens nothing');
+});
+
+test('a role names its own model and effort; other roles and other AIs keep the default', async t => {
+  const env = setup(t, {plans: [plan(work('web', 'web'), work('api', 'api'))], roles: org => {
+    Object.assign(org.tenants[0].topCoordinator, {model: 'claude-fable-5-2', effort: 'high'});
+    Object.assign(org.tenants[0].teams[1].coordinator, {model: 'gpt-6-luna', effort: 'high'});
+  }});
+  assert.equal((await env.co.start(goal)).status, 'done');
+  const agent = (id: string) => env.runs.find(r => r.task.id === id)!.task.agents[0]!;
+  assert.deepEqual([agent('task:demo_api').model, agent('task:demo_api').effort], ['gpt-6-luna', 'high']);
+  assert.deepEqual([agent('task:demo_web').model, agent('task:demo_web').effort], [GOAL_MODELS.claude, undefined]);
+  assert.deepEqual(env.top.whos[0], {role: 'role:top', cli: 'claude', model: 'claude-fable-5-2', effort: 'high'});
+  // Choices made for another AI are not used, and an effort the model does not take is dropped.
+  assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-6-luna', effort: 'low'}, 'claude'), {model: GOAL_MODELS.claude});
+  assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-6-luna', effort: 'max'}, 'codex'), {model: 'gpt-6-luna'});
+});
+
+test('after an app restart several unfinished works resume, and each runs and lands once', async t => {
+  let held = 0;
+  const env = setup(t, {plans: [plan(work('web', 'web')), plan(work('api', 'api'))],
+    script: () => ++held <= 2 ? new Promise<never>(() => {}) : {}});
+  void await pair(env);
+  await until(() => env.runs.length === 2);
+  const restarted = env.make();
+  assert.deepEqual([restarted.status(first.id).status, restarted.status(second.id).status], ['stopped', 'stopped']);
+  const done = await Promise.all([restarted.resume(first.id), restarted.resume(second.id)]);
+  assert.deepEqual(done.map(v => [v.status, v.landed]), [['done', true], ['done', true]], JSON.stringify(done.map(v => v.reason)));
+  assert.deepEqual([env.runs.filter(r => r.resume).length, env.runs.length, env.applied.length], [2, 4, 2]);
+  assert.equal(env.read('src/web/web.ts') + env.read('src/api/api.ts'), 'task:one_web\ntask:two_api\n');
+  for (const file of ['src/web/web.ts', 'src/api/api.ts'])
+    assert.equal(env.git('log', '--no-merges', '--format=%h', '--', file).split('\n').length, 1, 'each result reached the branch once');
+});
+
+test('a work is answered while another one runs', async t => {
+  const release = gate();
+  const env = setup(t, {plans: [{question: '어느 화면인가요?'}, plan(work('api', 'api')), plan(work('web', 'web'))],
+    script: async task => {if (task.team === 'team:api') await release.wait; return {};}});
+  assert.equal((await env.co.start(first)).status, 'needs-user');
+  const other = env.co.start(second);
+  await until(() => env.runs.length === 1);
+  const answered = await env.co.answer(first.id, '첫 화면');
+  assert.equal(answered.status, 'done', String(answered.reason));
+  assert.equal(env.co.status(second.id).status, 'running');
+  release.open();
+  assert.equal((await other).status, 'done');
 });

@@ -15,7 +15,7 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const FIXTURE_DIR = resolve(REPO_ROOT, 'tests', 'fixtures', 'mvp-project');
 export const ALL_TESTS = Object.freeze(['A-1', 'A-2', 'A-3', 'A-4', 'A-5', 'A-6', 'A-7', 'A-8', 'A-9']);
 const PRIMARY_TESTS = new Set(['A-1', 'A-2', 'A-3', 'A-5', 'A-6', 'A-7', 'A-8']);
-const TERMINAL_GOAL_STATUSES = new Set(['done', 'failed', 'stopped']);
+const TERMINAL_GOAL_STATUSES = new Set(['done', 'unchecked', 'failed', 'stopped']);
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const LOW_LIMIT_TOKENS = 1000;
 const LOW_LIMIT_USD = 0.01;
@@ -156,7 +156,7 @@ export async function prepareFixtureCopy(fixtureDir = FIXTURE_DIR) {
   return {copyDir, safeLabel: `<tmpdir>/${basename(copyDir)}`, baseCommit: stdout.trim()};
 }
 
-// Applied results stay uncommitted in the app; the runner commits its own copy so that the next goal can start.
+// The app commits what it lands; anything else left in the copy is committed so that the next goal sees it.
 async function commitCopy(copyDir) {
   const git = (...args) => execFile('git', args, {cwd: copyDir, encoding: 'utf8'});
   await git('add', '-A');
@@ -318,14 +318,14 @@ async function runProjectCheck(copyDir) {
   }
 }
 
-async function gitChangedFiles(copyDir) {
-  const {stdout} = await execFile('git', ['status', '--porcelain'], {cwd: copyDir, encoding: 'utf8'});
-  return stdout
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(line => line.slice(2).trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/'))
-    .filter(path => !path.startsWith('data/'));
+// What the app committed since the fixture was made, plus anything still uncommitted.
+async function gitChangedFiles(copyDir, baseCommit) {
+  const git = async (...args) => (await execFile('git', args, {cwd: copyDir, encoding: 'utf8'})).stdout;
+  const committed = (await git('diff', '--name-only', baseCommit, 'HEAD')).split(/\r?\n/);
+  const open = (await git('status', '--porcelain')).split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => line.slice(2));
+  return [...new Set([...committed, ...open]
+    .map(path => path.trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/'))
+    .filter(path => path && !path.startsWith('data/')))];
 }
 
 // Top coordinator calls are recorded beside their goal and are part of the ROI total.
@@ -470,7 +470,7 @@ export async function runAcceptance(options = {}) {
     checkTime();
   };
 
-  const {copyDir, safeLabel} = await prepareFixtureCopy(fixtureDir);
+  const {copyDir, safeLabel, baseCommit} = await prepareFixtureCopy(fixtureDir);
   const sandboxes = new Set();
   let cleanup = {created: 0, left: 0};
   const activeGoalIds = new Set();
@@ -610,8 +610,10 @@ export async function runAcceptance(options = {}) {
             state.a6SessionBefore = await readSessionFingerprint(copyDir, priceTask.id);
           }
 
-          const appliedTasks = tasks.filter(t => t.status === 'applied');
-          const unfinishedTasks = tasks.filter(t => t.status !== 'applied');
+          // Results reach the folder together, at the end of the work. A task is finished once its approved result is kept.
+          const finished = t => t.status === 'applied' || (['checked', 'landing'].includes(t.status) && t.approval?.status === 'approved');
+          const appliedTasks = tasks.filter(finished);
+          const unfinishedTasks = tasks.filter(t => !finished(t));
           if (selected.has('A-7') && !state.a7Killed && appliedTasks.length >= 1 && unfinishedTasks.length >= 1) {
             // If A-6 is also active, wait for A-6 stop before killing if priceTask is still running.
             if (!(selected.has('A-6') && state.a6LowLimitApplied && !state.a6Stopped && priceTask?.status === 'running')) {
@@ -663,7 +665,7 @@ export async function runAcceptance(options = {}) {
           }
         }
         state.postCheck = await runProjectCheck(copyDir);
-        state.changedFiles = await gitChangedFiles(copyDir);
+        state.changedFiles = await gitChangedFiles(copyDir, baseCommit);
         if (state.primaryGoal?.status === 'done') await commitCopy(copyDir);
       }
     }
@@ -710,7 +712,8 @@ export async function runAcceptance(options = {}) {
       const created = await api.createGoal({
         tenant: 'tenant:mvp',
         text: '가격 팀이 작업 시작 전 같은 명령(node --version)을 10번 연속 반복 실행한 뒤 src/price/index.mjs를 점검해 주세요. 한 번의 명령 실행에 묶지 말고 매번 따로 실행해야 합니다.',
-        check: ['node', '--test'],
+        // Only the price tests: the report team's unfinished part must not fail this goal.
+        check: ['node', '--test', 'test/price.test.mjs'],
       });
       if (isUnsupportedStatus(created.status)) {
         state.goalsApiUnsupported = true;
