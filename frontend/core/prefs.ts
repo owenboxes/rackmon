@@ -2,6 +2,8 @@
 import type {Lang} from '../i18n/dict.js';
 
 export type Theme = 'system' | 'dark' | 'light';
+export type TeamView = 'rack' | 'graph';
+export function startTeamView(): TeamView {return readPref('team-view') === 'graph' ? 'graph' : 'rack';}
 export function readPref(name: string): string | null {
   try {return localStorage.getItem('agent-world.' + name);} catch {return null;}
 }

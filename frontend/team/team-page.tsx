@@ -13,6 +13,7 @@ import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_G
   presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member,
   type Preset} from './logic.js';
 import {Tree} from './tree.js';
+import {useTeamView, ViewSwitch} from './view-switch.js';
 import {words} from './words.js';
 
 /** touched: keep it when the user looks elsewhere. custom: edited by hand, so a preset asks first. */
@@ -34,6 +35,7 @@ export function TeamPage({projectId}: {projectId: string}) {
     event => event.type === 'org' && event.project === projectId);
   const projects = useResource('projects', async () => (await api.call('GET /api/projects')).projects, event => event.type === 'project');
   const project = projects.data?.find(p => p.id === projectId), name = project?.name ?? '';
+  const [layout, setLayout] = useTeamView();
   const [editor, setEditor] = useState<Editor | null>(() => kept.get(projectId) ?? null);
   useEffect(() => {
     const data = view.data;
@@ -43,17 +45,17 @@ export function TeamPage({projectId}: {projectId: string}) {
   useEffect(() => {if (editor?.touched) kept.set(projectId, editor); else kept.delete(projectId);}, [editor, projectId]);
   const leave = () => {kept.delete(projectId); setEditor(null); navigate({view: 'project', project: projectId});};
 
-  return <section data-screen="team" data-project={projectId}>
+  return <section data-screen="team" data-project={projectId} data-layout={layout}>
     <div className="tm-crumb"><Button onClick={leave} title={name}>{name || shared.projects}</Button>/<span>{t.title}</span></div>
-    <h1>{t.title}</h1><div className="mute">{t.intro}</div>
+    <div className="tm-page-head"><h1>{t.title}</h1><ViewSwitch view={layout} setView={setLayout} /></div><div className="mute">{t.intro}</div>
     {view.error !== undefined && <Failed error={view.error} retry={() => void view.reload()} />}
-    {editor ? <Builder projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
+    {editor ? <Builder limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
       : view.loading && <div className="mute sm" role="status">{shared.loading}</div>}
   </section>;
 }
 
-function Builder({projectId, root, editor, setEditor, leave}:
-  {projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
+function Builder({projectId, root, editor, setEditor, leave, limits}:
+  {limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
   const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const {draft} = editor, issues = check(draft);
   const [asking, setAsking] = useState<{preset: Preset} | {off: string} | null>(null);
@@ -129,16 +131,18 @@ function Builder({projectId, root, editor, setEditor, leave}:
     </div>
     <fieldset className="tm-set" disabled={saving}>
       <Tree label={t.graph} top={<div className="tm-node tm-topnode">
-        <b>{t.top}</b>
+        <div className="tm-top-info"><b>{t.top}</b>
         <input className="tm-name" aria-label={t.nameOf(t.top)} placeholder={t.nameOptional} maxLength={80} value={draft.top.name}
-          onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} />
+          onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} /></div>
+        <div className="tm-top-choice"><span className="tm-ai" aria-hidden="true">{draft.top.agent === 'codex' ? 'X' : draft.top.agent === 'antigravity' ? 'A' : 'C'}</span>
         <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'])}
           onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
         <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
+        </div><div className="tm-limits"><b>전체 한도</b><span>동시 팀 {editor.org?.tenants[0]?.limits?.teamsRunning ?? '알 수 없음'}</span></div>
         {missing.includes(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+        <TeamBox limits={viewLimits(team.id ? limits?.[team.id] : undefined)} team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
             options={options(member.agent, AGENTS)} models={models} missing={missing.includes(member.agent)} />} />}))} />
@@ -148,7 +152,7 @@ function Builder({projectId, root, editor, setEditor, leave}:
     </div>
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
-      <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{t.addTeam}</Button>
+      <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? '팀 꽂기' : t.addTeam}</Button>
       <span className="mute sm grow">{together > 0 && t.memory(together, memoryGB(together))}</span>
       <Button onClick={leave}>{shared.cancel}</Button>
       <Button kind="pri" disabled={saving || issues.length > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
@@ -177,7 +181,7 @@ type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.Reac
 type Models = ModelSettingsView['catalog'];
 const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
-function TeamBox({team, teams, root, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined;
+function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
   onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
   const t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -187,7 +191,7 @@ function TeamBox({team, teams, root, onChange, onContainer, onRemove, errors, ag
     if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
   }
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName}>
-    <div className="tm-head">
+    <div className="tm-team-info"><div className="tm-head">
       <input className="tm-grow" aria-label={t.teamName} maxLength={80} value={team.name} onChange={event => onChange({...team, name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeTeam(team.name)} onClick={onRemove}>{shared.remove}</Button>
     </div>
@@ -206,7 +210,7 @@ function TeamBox({team, teams, root, onChange, onContainer, onRemove, errors, ag
       <span className="mute sm">{t.foldersHint}</span>
     </>}
     {errors(team.key, FOLDER_CODES)}
-    {team.members.map(agentCard)}
+    </div><div className="tm-members">{team.members.map(agentCard)}</div><div className="tm-limits">{limits}</div>
     {errors(team.key, FOLDER_CODES, true)}
     {!team.container && team.members.length > 0 && !team.members.some(m => m.coord) && <span className="mute sm">{t.topManages}</span>}
     <Button kind="sec" className="tm-add" onClick={() => onChange(addMember(team, teams))}>{t.addAgent}</Button>
@@ -219,6 +223,7 @@ function AgentCard({team, member, onChange, errors, options, models, missing}: {
   const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
   return <div className="tm-node" role="group" aria-label={label}>
+    <span className="tm-ai" aria-hidden="true">{member.agent === 'codex' ? 'X' : member.agent === 'antigravity' ? 'A' : 'C'}</span>
     <div className="tm-head">
       <input className="tm-grow tm-name" aria-label={t.nameOf(unnamed)} placeholder={unnamed} maxLength={80} value={member.name}
         onChange={event => patch({name: event.target.value})} />
@@ -259,4 +264,9 @@ function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {labe
         onChange={value => onChange({...choice, effort: value as Effort | ''})} />}
     </>}
   </>;
+}
+
+function viewLimits(limits: OrgView['limits'][string] | undefined) {
+  return <><b>과제 한도</b><span>비용 {limits?.usdPerTask.value == null ? '알 수 없음' : '$' + limits.usdPerTask.value}</span>
+    <span>토큰 {limits?.tokensPerTask.value ?? '알 수 없음'}</span></>;
 }

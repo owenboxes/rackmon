@@ -1,12 +1,14 @@
 // What really runs for one work: the top coordinator, then teams and their agents, and the picked session.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import type {GoalView, TaskView} from '../../shared/app-api.js';
+import type {GoalView, TaskView, OrgView} from '../../shared/app-api.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
 import {repeatsStatus} from '../project/logic.js';
 import {AGENT_NAMES, roleLabel} from '../team/logic.js';
 import {Tree} from '../team/tree.js';
+import {useTeamView, ViewSwitch} from '../team/view-switch.js';
+import {waitingFor} from './rack.js';
 import {Button, Failed, Money, Status, Time} from '../ui/index.js';
 import {agentKind, graph, isActive, roleNames, type Graph, type GraphTeam} from './logic.js';
 import {AgentPanel, modelName, TopPanel, useAction, useQueueText, useTyped, typed, type Catalog, type Label} from './panel.js';
@@ -23,11 +25,12 @@ const Icon = ({path}: {path: string}) =>
 
 export function RunPage({projectId, goalId}: {projectId: string; goalId: string}) {
   const {api, navigate} = useApp(), t = useWords(words), shared = useWords(common);
+  const [layout, setLayout] = useTeamView();
   const [expanded, setExpanded] = useState(false);
   const goal = useResource(`goal:${projectId}:${goalId}`,
     () => api.call('GET /api/projects/:id/goals/:goal', {params: {id: projectId, goal: goalId}}),
     event => event.type === 'goal' && event.project === projectId && event.goal === goalId);
-  const org = useResource('org:' + projectId, async () => (await api.call('GET /api/projects/:id/org', {params: {id: projectId}})).org,
+  const org = useResource('org:' + projectId, () => api.call('GET /api/projects/:id/org', {params: {id: projectId}}),
     event => event.type === 'org' && event.project === projectId);
   const projects = useResource('projects', async () => (await api.call('GET /api/projects')).projects, event => event.type === 'project');
   const name = projects.data?.find(p => p.id === projectId)?.name ?? t.unknownProject;
@@ -38,19 +41,19 @@ export function RunPage({projectId, goalId}: {projectId: string; goalId: string}
     return () => clearInterval(timer);
   }, [active, reload]);
 
-  return <section data-screen="run" data-project={projectId} data-goal={goalId} data-expanded={expanded ? 'true' : undefined}>
+  return <section data-screen="run" data-layout={layout} data-project={projectId} data-goal={goalId} data-expanded={expanded ? 'true' : undefined}>
     <div className="tm-crumb"><Button onClick={() => navigate({view: 'project', project: projectId})} title={name}>{name}</Button>
       /<span>{goal.data?.text ?? t.work}</span></div>
     {goal.error !== undefined && <Failed error={goal.error} retry={() => void reload()} />}
     {org.error !== undefined && <Failed error={org.error} retry={() => void org.reload()} />}
     {goal.loading && <div className="mute sm" role="status">{shared.loading}</div>}
-    {goal.data && <Work projectId={projectId} goal={goal.data} view={graph(goal.data, org.data ?? null)} names={roleNames(org.data ?? null)}
-      reload={reload} expanded={expanded} setExpanded={setExpanded} />}
+    {goal.data && <Work projectId={projectId} goal={goal.data} view={graph(goal.data, org.data?.org ?? null)} names={roleNames(org.data?.org ?? null)}
+      org={org.data} viewSwitch={<ViewSwitch view={layout} setView={setLayout} />} reload={reload} expanded={expanded} setExpanded={setExpanded} />}
   </section>;
 }
 
-function Work({projectId, goal, view, names, reload, expanded, setExpanded}:
-  {projectId: string; goal: GoalView; view: Graph; names: Map<string, string>; reload(): Promise<unknown>;
+function Work({projectId, goal, view, names, reload, org, viewSwitch, expanded, setExpanded}:
+  {org: OrgView | undefined; viewSwitch: React.ReactNode; projectId: string; goal: GoalView; view: Graph; names: Map<string, string>; reload(): Promise<unknown>;
     expanded: boolean; setExpanded(open: boolean): void}) {
   const {api, lang, navigate} = useApp(), t = useWords(words), status = useWords(goalWords), queued = useQueueText();
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings')).data?.catalog;
@@ -128,7 +131,7 @@ function Work({projectId, goal, view, names, reload, expanded, setExpanded}:
     <div className="rn-head">
       <div className="bar">
         <h1 className="grow rn-title" title={goal.text}>{goal.text}</h1>
-        <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>
+        <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>{viewSwitch}
         {isActive(goal.status) && <Button kind="sec" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/stop')}>{t.stop}</Button>}
         {goal.status === 'stopped' && <Button kind="pri" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/resume')}>{t.resume}</Button>}
         <Button kind="sec" onClick={() => navigate({view: 'build', project: projectId})}>{t.setUp}</Button>
@@ -161,8 +164,10 @@ function Work({projectId, goal, view, names, reload, expanded, setExpanded}:
             <b>{t.top}</b>
             {topText && <span className="mute sm">{topText}</span>}
             <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>
+            <span className="rn-top-waits mute sm">기다리는 작업: {goal.tasks.filter(t => t.status !== 'applied' && t.status !== 'unchecked').map(t =>
+              `${view.teams.find(x => x.id === t.team)?.name ?? t.team} · ${t.title}`).join(', ') || '알 수 없음'}</span>
           </button>}
-          teams={view.teams.map(x => ({key: x.id, node: <TeamBox team={x} label={label} catalog={catalog} picked={picked} pick={pick} />}))} />
+          teams={view.teams.map(x => ({key: x.id, node: <TeamBox team={x} goal={goal} view={view} limits={org?.limits[x.id]} label={label} catalog={catalog} picked={picked} pick={pick} />}))} />
         {!view.teams.length && <div className="mute sm rn-center">{t.noTasks}</div>}
       </div>
       {hasPanel && <aside className="rn-panel" ref={panel} aria-label={showTop ? t.top : label(picked!.role)}>
@@ -227,25 +232,28 @@ function Waiting({projectId, goal, reload, view, pick}: {projectId: string; goal
   </div>;
 }
 
-function TeamBox({team, label, catalog, picked, pick}:
-  {team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
+function TeamBox({team, goal, view, limits, label, catalog, picked, pick}:
+  {team: GraphTeam; goal: GoalView; view: Graph; limits: OrgView['limits'][string] | undefined; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked, open?: boolean): void}) {
   const t = useWords(words), [shown, setShown] = useState(false);
   // The picked session is never folded away.
   const open = shown || team.done.some(x => x.id === picked?.task);
   const unchecked = team.done.filter(x => x.status === 'unchecked').length, applied = team.done.length - unchecked;
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name}>
-    <div className="tm-head"><b className="tm-grow">{team.name}</b><span className="mute sm">{team.container ? t.container : t.host}</span></div>
-    {team.open.map(task => <TaskBlock key={task.id} task={task} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
+    <div className="tm-team-info"><div className="tm-head"><b className="tm-grow">{team.name}</b><span className="mute sm">{team.container ? t.container : t.host}</span></div>
+    {!team.container && <span className="note sm">이 PC에서 바로 실행. 다른 파일이 보호되지 않음</span>}
+    </div><div className="rn-team-tasks">{team.open.map(task => <TaskBlock key={task.id} task={task} goal={goal} view={view} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
     {team.done.length > 0 && <Button className="rn-done sm" aria-expanded={open} onClick={() => setShown(!open)}>
       <span className={'dot ' + (unchecked ? 'wait' : 'done')} aria-hidden="true" />
       {[t.finished(team.done.length), applied && t.finishedApplied(applied), unchecked && t.finishedUnchecked(unchecked)].filter(Boolean).join(' · ')}
     </Button>}
-    {open && team.done.map(task => <TaskBlock key={task.id} task={task} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
+    {open && team.done.map(task => <TaskBlock key={task.id} task={task} goal={goal} view={view} team={team} label={label} catalog={catalog} picked={picked} pick={pick} />)}
+    </div><div className="tm-limits"><b>과제 한도</b><span>비용 알 수 없음{limits?.usdPerTask.value != null && ` / $${limits.usdPerTask.value}`}</span>
+      <span>시간 알 수 없음</span></div>
   </div>;
 }
 
-function TaskBlock({task, team, label, catalog, picked, pick}:
-  {task: TaskView; team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked): void}) {
+function TaskBlock({task, goal, view, team, label, catalog, picked, pick}:
+  {task: TaskView; goal: GoalView; view: Graph; team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked, open?: boolean): void}) {
   const t = useWords(words), tasks = useWords(taskWords), agents = useWords(agentWords), queued = useQueueText();
   // Tasks that have not started take one line per agent, so a long queue stays readable.
   const waiting = task.status === 'pending' || task.status === 'queued' || task.status === 'blocked';
@@ -254,8 +262,13 @@ function TaskBlock({task, team, label, catalog, picked, pick}:
       <Status kind={statusKind(task.status)}>{tasks[task.status]}</Status></div>
     {task.queued ? <span className="note sm">{queued(task.queued)}</span>
       : task.reason && <span className="note sm rn-clamp" title={task.reason}>{task.reason}</span>}
-    {task.agents.map(agent => <button type="button" key={agent.role} className="tm-node rn-node"
+    {(task.status === 'pending' || task.status === 'queued' || task.status === 'blocked' || task.status === 'waiting') &&
+      <span className="rn-dependencies mute sm">기다리는 작업: {waitingFor(task, goal, new Map(view.teams.map(t => [t.id, t.name]))).join(', ') || '알 수 없음'}</span>}
+    {task.status === 'needs-user' && task.agents[0] && <Button className="rn-rack-decision" kind="sec"
+      onClick={() => pick({task: task.id, role: task.agents[0]!.role}, true)}>결과 확인 · {task.title}</Button>}
+    <div className="tm-members">{task.agents.map(agent => <button type="button" key={agent.role} className="tm-node rn-node"
       aria-pressed={picked?.task === task.id && picked.role === agent.role} onClick={() => pick({task: task.id, role: agent.role})}>
+      <span className="tm-ai" aria-hidden="true">{agent.cli === 'codex' ? 'X' : agent.cli === 'antigravity' ? 'A' : 'C'}</span>
       <span className="tm-head"><b className="tm-grow">{label(agent.role)}</b>
         {agent.role === team.coordinator && <span className="rn-tag">{t.coordinator}</span>}</span>
       {!waiting && <>
@@ -263,6 +276,6 @@ function TaskBlock({task, team, label, catalog, picked, pick}:
         <span><Status kind={agentKind(agent.status, task.status)}>{agents[agent.status]}</Status></span>
         {agent.doing && <span className="sm rn-clamp">{agent.doing}</span>}
       </>}
-    </button>)}
+    </button>)}</div>
   </div>;
 }
