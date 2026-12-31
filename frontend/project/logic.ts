@@ -78,12 +78,11 @@ export type LimitValidationError = {field: string; kind: 'positive-int' | 'posit
 
 const numStr = (value: number | null | undefined): string => typeof value === 'number' ? String(value) : '';
 
-/** Reads editable limit fields for container teams only. Host teams do not enforce limits. */
+/** Reads the existing team limit fields. */
 export function readLimitDraft(org: AppOrg): LimitDraft {
   const tenant = org.tenants[0];
   const teams: LimitDraft['teams'] = {};
   for (const team of tenant?.teams ?? []) {
-    if (!usesContainer(team)) continue;
     teams[team.id] = {
       usdPerTask: numStr(team.limits?.usdPerTask),
       tokensPerTask: numStr(team.limits?.tokensPerTask),
@@ -129,7 +128,6 @@ export function applyLimitDraft(
   }
 
   for (const team of tenant.teams) {
-    if (!usesContainer(team)) continue;
     const init = initial.teams[team.id] ?? {usdPerTask: '', tokensPerTask: ''};
     const curr = current.teams[team.id];
     if (!curr) continue;
@@ -160,16 +158,16 @@ export function applyApprovalPreset(org: AppOrg, preset: Preset): AppOrg {
 
 export type DecisionItem =
   | {kind: 'question'; key: string; goal: GoalView; question: string}
-  | {kind: 'approval'; key: string; goal: GoalView; task: Extract<TaskView, {container: true}>}
+  | {kind: 'approval'; key: string; goal: GoalView; task: TaskView}
   | {kind: 'hold'; key: string; goal: GoalView; hold: LandingHold};
 
-/** Collects everything waiting for the user. Host team tasks never show an approval. */
+/** Collects questions, result decisions and held merges. */
 export function pendingDecisions(goals: readonly GoalView[]): DecisionItem[] {
   const items: DecisionItem[] = [];
   for (const goal of goals) {
     let hasApproval = false;
     for (const task of goal.tasks) {
-      if (task.status === 'needs-user' && task.container === true) {
+      if (task.status === 'needs-user' && !!task.approval) {
         hasApproval = true;
         items.push({kind: 'approval', key: `approval:${goal.id}:${task.id}`, goal, task});
       }
@@ -225,7 +223,7 @@ export function goalReason(goal: GoalView, statusLabel: string, lang: Lang, now 
   if (goal.status === 'needs-user') {
     if (goal.question) return goal.question;
     if (goal.hold) return goal.reason || goal.hold.files.join(', ') || null;
-    const approval = goal.tasks.find(t => t.status === 'needs-user' && t.container);
+    const approval = goal.tasks.find(t => t.status === 'needs-user' && !!t.approval);
     return approval?.approval?.reason || approval?.reason || goal.reason || null;
   }
   if (goal.status === 'stopped') return goal.reason || null;
@@ -263,8 +261,7 @@ export function limitSummary(
 ): string {
   const tenant = org?.tenants[0];
   if (!tenant || tenant.teams.length === 0) return labels.none;
-  const containers = tenant.teams.filter(usesContainer);
-  if (containers.length === 0) return labels.usageOnly;
+  const containers = tenant.teams;
   const usds = containers.map(t => t.limits?.usdPerTask).filter((v): v is number => typeof v === 'number');
   if (usds.length > 0) {
     const distinct = new Set(usds);

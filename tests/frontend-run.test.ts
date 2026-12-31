@@ -72,6 +72,7 @@ test('actions are offered only where they apply', () => {
   assert.ok(!canDecide(task, undefined));
   assert.ok(!canDecide({...task, status: 'running'} as TaskView, {hash: 'h1'}));
   assert.ok(!canDecide({...task, container: false, approval: null} as TaskView, {hash: 'h1'}), 'host teams have no approval');
+  assert.ok(canDecide({...task,container:false,approval:{status:'needs-user',level:'human',by:'program',reason:'확인'}} as TaskView,{hash:'h1'}));
 });
 
 test('stored names are found by role id, for the top coordinator too', async t => {

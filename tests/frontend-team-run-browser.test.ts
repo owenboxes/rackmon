@@ -102,7 +102,7 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   const container = page.getByRole('switch', {name: '컨테이너에서 실행'});
   await container.click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByText('토큰·비용·시간 한도를 적용하지 않습니다.', {exact: false}).waitFor();
+  await dialog.getByText('한 차례 안에서는 한도를 넘을 수 있습니다.', {exact: false}).waitFor();
   await shot(page, '03-build-container-off-ko-dark');
   await dialog.getByRole('button', {name: '취소'}).click();
   assert.ok(await container.isChecked());
@@ -122,7 +122,7 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await dialog.getByRole('button', {name: '취소'}).click();
   assert.equal(await box(page, '개발 팀').count(), 1);
   await page.getByRole('button', {name: /조사와 글쓰기/}).click();
-  await dialog.getByText('반영 전 승인이 없습니다.', {exact: false}).waitFor();
+  await dialog.getByText('반영 전 승인은 상세 설정에서 켤 수 있습니다.', {exact: false}).waitFor();
   await dialog.getByRole('button', {name: '바꾸기'}).click();
   await box(page, '조사 팀').waitFor();
   assert.ok(!await container.isChecked());

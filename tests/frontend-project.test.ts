@@ -119,10 +119,10 @@ test('command line parser handles quotes, escapes, Windows paths and rejects unp
   assert.equal(formatCommandLine([]), '');
 });
 
-test('limits only expose container teams and patch only edited fields', () => {
+test('limits expose all teams and patch only edited fields', () => {
   const org = sampleOrg();
   const initial = readLimitDraft(org);
-  assert.deepEqual(Object.keys(initial.teams), ['team:web']);
+  assert.deepEqual(Object.keys(initial.teams), ['team:web', 'team:docs']);
   assert.equal(initial.teamsRunning, '4');
   assert.equal(initial.teams['team:web']!.usdPerTask, '10');
   assert.equal(initial.teams['team:web']!.tokensPerTask, '');
@@ -271,9 +271,9 @@ test('display helpers format folder, model, limits summary and roi totals', () =
     none: '미설정', usageOnly: '사용량만 기록', perTaskUsd: (v: string) => `작업당 ${v}`,
     perTaskTokens: (v: string) => `작업당 ${v} 토큰`, teamsRunning: (n: number) => `동시 팀 ${n}개`, perTeam: '팀별 설정',
   };
-  assert.equal(limitSummary(org, labels), '작업당 $10.00');
+  assert.equal(limitSummary(org, labels), '팀별 설정');
   const hostOnly: AppOrg = {version: 1, tenants: [{...org.tenants[0]!, teams: [org.tenants[0]!.teams[1]!]}]};
-  assert.equal(limitSummary(hostOnly, labels), '사용량만 기록');
+  assert.equal(limitSummary(hostOnly, labels), '동시 팀 4개');
   assert.equal(limitSummary(null, labels), '미설정');
 
   const roi: Roi = {

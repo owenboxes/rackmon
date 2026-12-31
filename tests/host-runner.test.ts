@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
-import {createHostRunner,type HostTask} from '../backend/host-runner.js';
+import {createHostRunner,hostChanges,type HostTask} from '../backend/host-runner.js';
 import {RuntimeManager} from '../backend/runtime.js';
 
 function fixture(){
@@ -32,6 +32,63 @@ emit(c?{type:'result',subtype:'success',is_error:false,session_id:a.includes('--
   const deps={data:join(dir,'data'),folder,spawn:adapter,providers:async()=>[{id:'codex' as const,name:'Codex',file:process.execPath,args:['--dangerously-bypass-approvals-and-sandbox']},{id:'claude-code' as const,name:'Claude',file:process.execPath,args:['--dangerously-skip-permissions']}]};
   return {dir,folder,task,deps,clean:()=>rmSync(dir,{recursive:true,force:true})};
 }
+
+test('host token limit blocks members, queued orders and review until raised',async()=>{
+  const f=fixture();try{f.task.limits={tokens:5};f.task.agents.push({...f.task.agents[0],role:'second'});
+    const r=createHostRunner(f.deps);const result=await r.run(f.task);assert.equal(result.status,'stopped');assert.match(result.reason!,/한도/);
+    assert.equal(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').length,1);
+    assert.equal((await r.run(f.task,true)).status,'stopped');f.task.limits.tokens=20;assert.equal((await r.run(f.task,true)).status,'pass');
+  }finally{f.clean();}
+});
+test('host changes include new, deleted and renamed files and bind their exact bytes',()=>{
+  const f=fixture();try{writeFileSync(join(f.folder,'old.txt'),'before');execFileSync('git',['add','.'],{cwd:f.folder});
+    execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','base'],{cwd:f.folder,stdio:'ignore'});
+    const base=execFileSync('git',['rev-parse','HEAD'],{cwd:f.folder,encoding:'utf8'}).trim();
+    rmSync(join(f.folder,'old.txt'));writeFileSync(join(f.folder,'renamed.txt'),'before');writeFileSync(join(f.folder,'outside.txt'),'new');
+    const first=hostChanges(f.folder,base);assert.deepEqual(first.files,['old.txt','outside.txt','renamed.txt']);
+    writeFileSync(join(f.folder,'outside.txt'),'changed');assert.notEqual(hostChanges(f.folder,base).hash,first.hash);
+  }finally{f.clean();}
+});
+test('limit reached by a review turn stops without a rework turn',async()=>{
+  const f=fixture();try{f.task.limits={tokens:15};f.task.coordinator={role:'lead',cli:'claude',model:'sonnet',prompt:'coordinate'};
+    const r=createHostRunner(f.deps),result=await r.run(f.task);assert.equal(result.status,'stopped');
+    assert.equal(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').length,3);
+  }finally{f.clean();}
+});
+for(const key of ['usd','tokens'] as const)test(`unknown usage blocks another turn with a ${key} limit`,async()=>{
+  const f=fixture();try{const cli=join(f.dir,'fake.cjs');writeFileSync(cli,readFileSync(cli,'utf8').replace("{type:'turn.completed',usage:{input_tokens:2,output_tokens:3,cached_input_tokens:0}}","{type:'turn.completed'}"));
+    f.task.limits={[key]:100};f.task.agents.push({...f.task.agents[0],role:'second'});const result=await createHostRunner(f.deps).run(f.task);
+    assert.equal(result.status,'stopped');assert.equal(result.usage[key],null);assert.match(result.reason!,/알 수 없어/);
+    assert.equal(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').length,1);
+  }finally{f.clean();}
+});
+test('Claude receives its remaining dollar budget',async()=>{
+  const f=fixture();let remaining:string|undefined;try{f.task.agents[0]={...f.task.agents[0],cli:'claude',model:'sonnet'};f.task.agents.push({...f.task.agents[0],role:'second'});f.task.limits={usd:0.1};
+    const r=createHostRunner({...f.deps,spawn:((file:string,args:string[],options:object)=>{remaining=args[args.indexOf('--max-budget-usd')+1];return f.deps.spawn(file,args,options);}) as typeof spawn});
+    assert.equal((await r.run(f.task)).status,'pass');assert.equal(Number(remaining),0.099);
+  }finally{f.clean();}
+});
+test('a queued order cannot start a turn after the token limit',async()=>{
+  const f=fixture(),entered=deferred<void>(),gate=deferred<void>();let sent=false;try{f.task.limits={tokens:5};
+    const r=createHostRunner({...f.deps,providers:async()=>{entered.resolve();await gate.promise;return f.deps.providers();}});
+    const done=r.run(f.task);await entered.promise;await r.order(f.task.id,'writer','queued',()=>{sent=true;});gate.resolve();
+    assert.equal((await done).status,'stopped');assert.equal(sent,false);
+    assert.equal(readFileSync(join(f.deps.data,'runs.jsonl'),'utf8').trim().split('\n').length,1);
+  }finally{gate.resolve();f.clean();}
+});
+for(const key of ['callMs','taskMs'] as const)test(`host ${key} kills the real process tree`,async()=>{
+  const f=fixture();let r:ReturnType<typeof createHostRunner>|undefined;try{f.task.limits={[key]:3500};f.task.agents[0].prompt='WAIT';r=createHostRunner(f.deps);
+    const result=await r.run(f.task);assert.equal(result.status,'stopped');assert.match(result.reason!,/시간/);
+    const pid=Number(readFileSync(join(f.folder,'child.pid'),'utf8'));assert.throws(()=>process.kill(pid,0));
+  }finally{await r?.stop(f.task.id);f.clean();}
+});
+test('F15 review: explicit resume refreshes task time while usage remains cumulative',async()=>{
+  const f=fixture();let r:ReturnType<typeof createHostRunner>|undefined;try{f.task.limits={taskMs:3500,tokens:100,usd:1};f.task.agents[0].prompt='WAIT';r=createHostRunner(f.deps);
+    assert.equal((await r.run(f.task)).status,'stopped');
+    const path=join(f.deps.data,'host-runs',f.task.id+'.json'),saved=JSON.parse(readFileSync(path,'utf8'));saved.usage={tokens:12,usd:0.01,knownUsd:0.01};writeFileSync(path,JSON.stringify(saved));
+    f.task.agents[0].prompt='edit';const result=await r.run(f.task,true);assert.equal(result.status,'pass',result.reason??'expected pass');assert.equal(result.usage.tokens,17);assert.ok(result.usage.usd!>0.01);
+  }finally{await r?.stop(f.task.id);f.clean();}
+});
 test('host sessions edit sequentially, retain args, record usage and resume',async()=>{
   const f=fixture();try{const r=createHostRunner(f.deps);f.task.agents.push({...f.task.agents[0],role:'second',prompt:'second'});
     const first=await r.run(f.task);assert.equal(first.status,'pass',JSON.stringify(first));assert.equal(readFileSync(join(f.folder,'result.txt'),'utf8'),'second');

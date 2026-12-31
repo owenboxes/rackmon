@@ -106,7 +106,7 @@ function ApprovalCard({
 }: {
   projectId: string;
   goal: GoalView;
-  task: Extract<TaskView, {container: true}>;
+  task: TaskView;
   onChanged(): Promise<void>;
 }) {
   const {api, lang, navigate} = useApp(), t = useWords(words);

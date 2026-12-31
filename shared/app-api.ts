@@ -69,7 +69,7 @@ export type TaskView = {
   reason: string | null; startedAt: string | null; endedAt: string | null;
   agents: AgentView[]; orders: OrderView[];
   hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
-} & ({container: true; approval: ApprovalView | null} | {container: false; approval: null});
+} & {container: boolean; approval: ApprovalView | null};
 export type GoalView = {
   id: string; status: GoalStatus; text: string; question: string | null; summary: string | null; reason: string | null;
   cost: {usd: number; tokens: number; partial: boolean}; tasks: TaskView[];
