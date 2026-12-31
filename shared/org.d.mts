@@ -1,4 +1,4 @@
-import type {Agent} from './model-settings.mjs';
+import type {Agent, Effort} from './model-settings.mjs';
 
 export const RELATIONS: readonly ['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
   'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn'];
@@ -21,7 +21,13 @@ export interface Role<K extends RoleKind = RoleKind> {
   id: string;
   kind: K;
   agent: Agent;
+  /** Fallback agents run with their own default model and effort. */
   fallback?: Agent[];
+  /** What the user calls this agent. The id stays as it was made. */
+  name?: string;
+  /** For `agent` only. Absent means the app default for that AI. */
+  model?: string;
+  effort?: Effort;
 }
 export interface Team {
   id: string;

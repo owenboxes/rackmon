@@ -7,7 +7,6 @@ import {errorText} from '../core/client.js';
 import {useApp, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
-import {roleLabel} from '../team/logic.js';
 import {Button, Failed, Select, Status, Time} from '../ui/index.js';
 import {agentKind, canChangeModel, canDecide, ordersFor, type GraphTeam} from './logic.js';
 import {queueWords, words} from './words.js';
@@ -45,6 +44,8 @@ export function useTyped(key: string) {
 }
 
 type Shared = {projectId: string; goal: GoalView; reload(): Promise<unknown>};
+/** What a role is called on this screen. */
+export type Label = (role: string) => string;
 
 export function TopPanel({projectId, goal, reload, role, agent}: Shared & {role: string | null; agent: string}) {
   const t = useWords(words), status = useWords(goalWords);
@@ -59,14 +60,14 @@ export function TopPanel({projectId, goal, reload, role, agent}: Shared & {role:
   </>;
 }
 
-export function AgentPanel({projectId, goal, reload, task, agent, team, catalog, details, setDetails}:
-  Shared & {task: TaskView; agent: AgentView; team: GraphTeam; catalog: Catalog; details: boolean; setDetails(open: boolean): void}) {
-  const {lang} = useApp(), t = useWords(words), agents = useWords(agentWords), tasks = useWords(taskWords), queued = useQueueText();
+export function AgentPanel({projectId, goal, reload, label, task, agent, team, catalog, details, setDetails}:
+  Shared & {label: Label; task: TaskView; agent: AgentView; team: GraphTeam; catalog: Catalog; details: boolean; setDetails(open: boolean): void}) {
+  const t = useWords(words), agents = useWords(agentWords), tasks = useWords(taskWords), queued = useQueueText();
   const coordinator = agent.role === team.coordinator;
   const after = task.after.map(id => goal.tasks.find(x => x.id === id)?.title ?? id);
   const risk = {low: t.riskLow, mid: t.riskMid, high: t.riskHigh}[task.risk];
   return <>
-    <div className="bar"><h2 className="grow rn-name">{roleLabel(agent.role, lang)}</h2>{coordinator && <span className="rn-tag">{t.coordinator}</span>}</div>
+    <div className="bar"><h2 className="grow rn-name">{label(agent.role)}</h2>{coordinator && <span className="rn-tag">{t.coordinator}</span>}</div>
     <div><Status kind={agentKind(agent.status, task.status)}>{agents[agent.status]}</Status></div>
     {agent.doing ? <div className="prewrap">{agent.doing}</div> : agent.status === 'idle' && <div className="mute">{t.idle}</div>}
 
@@ -83,7 +84,7 @@ export function AgentPanel({projectId, goal, reload, task, agent, team, catalog,
       note={!coordinator && (team.coordinator || team.container) ? t.toPair : t.toAgent} />
     <ModelBox projectId={projectId} goal={goal} reload={reload} task={task} agent={agent} catalog={catalog} />
     <div><Button kind="sec" aria-expanded={details} onClick={() => setDetails(!details)}>{t.details}</Button></div>
-    {details && <Details projectId={projectId} goal={goal} reload={reload} task={task} />}
+    {details && <Details projectId={projectId} goal={goal} reload={reload} label={label} task={task} />}
   </>;
 }
 
@@ -156,7 +157,7 @@ function ModelBox({projectId, goal, reload, task, agent, catalog}: Shared & {tas
   </div>;
 }
 
-function Details({projectId, goal, reload, task}: Shared & {task: TaskView}) {
+function Details({projectId, goal, reload, label, task}: Shared & {label: Label; task: TaskView}) {
   const {api, lang} = useApp(), t = useWords(words), shared = useWords(common), {busy, error, run} = useAction();
   const changes = useResource(`changes:${projectId}:${goal.id}:${task.id}`,
     () => api.call('GET /api/projects/:id/goals/:goal/tasks/:task/changes', {params: {id: projectId, goal: goal.id, task: task.id}}),
@@ -186,7 +187,7 @@ function Details({projectId, goal, reload, task}: Shared & {task: TaskView}) {
 
     <h3>{t.audits}</h3>
     {task.audits.length ? <ul className="rn-orders">{task.audits.map((a, i) => <li key={i} className="sm">
-      <b>{severity[a.severity] ?? a.severity}</b>{a.agent && ` · ${roleLabel(a.agent, lang)}`}
+      <b>{severity[a.severity] ?? a.severity}</b>{a.agent && ` · ${label(a.agent)}`}
       <div className="prewrap">{a.reason}</div>
       <div className="mute">{[a.decision, a.nudged ? (a.delivered === false ? t.notNudged : t.nudged) : null, a.fallback].filter(Boolean).join(' · ')}</div>
     </li>)}</ul> : <div className="mute sm">{t.noAudits}</div>}
@@ -196,7 +197,7 @@ function Details({projectId, goal, reload, task}: Shared & {task: TaskView}) {
       {task.approval ? <div className="sm">
         <b>{({approved: t.approved, rejected: t.rejected, 'needs-user': t.needsUser} as Record<string, string>)[task.approval.status] ?? task.approval.status}</b>
         <div className="prewrap">{task.approval.reason}</div>
-        {task.approval.status !== 'needs-user' && <div className="mute">{t.by(task.approval.by === 'user' ? t.user : task.approval.by === 'program' ? t.program : roleLabel(task.approval.by, lang))}</div>}
+        {task.approval.status !== 'needs-user' && <div className="mute">{t.by(task.approval.by === 'user' ? t.user : task.approval.by === 'program' ? t.program : label(task.approval.by))}</div>}
       </div> : <div className="mute sm">{t.noApproval}</div>}
       {task.status === 'needs-user' && <>
         <div className="bar">

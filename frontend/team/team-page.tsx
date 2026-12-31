@@ -1,16 +1,17 @@
 // Team builder: presets, then the graph edited in place. Nothing is saved until the rules hold.
 import {useEffect, useRef, useState} from 'react';
 import type {AppOrg, OrgView} from '../../shared/app-api.js';
-import type {Agent} from '../../shared/model-settings.mjs';
-import type {ProviderId} from '../../shared/workplace.js';
+import type {Agent, Effort} from '../../shared/model-settings.mjs';
+import type {ModelSettingsView, ProviderId} from '../../shared/workplace.js';
 import {blockedBy, modelLabel} from '../chat/logic.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
 import {Button, Confirm, Failed, Select, Switch} from '../ui/index.js';
-import {addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_GOAL_MODELS, memoryGB, parseFolders, presetDraft, PRESETS, readDraft,
-  rebase, roleLabel, setAgent, setCoordinator, type Draft, type DraftTeam, type Issue, type Member, type Preset} from './logic.js';
+import {addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, presetDraft, PRESETS,
+  readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member,
+  type Preset} from './logic.js';
 import {Tree} from './tree.js';
 import {words} from './words.js';
 
@@ -60,10 +61,7 @@ function Builder({projectId, editor, setEditor, leave}: {projectId: string; edit
   // Teams whose difference was already explained on this visit.
   const explained = useRef(new Set<string>());
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
-  const modelName = (agent: Agent) => {
-    const entry = catalog.data?.catalog.find(c => c.provider === agent && c.modelId === DEFAULT_GOAL_MODELS[agent]);
-    return entry ? modelLabel(entry, '') : DEFAULT_GOAL_MODELS[agent];
-  };
+  const models = catalog.data?.catalog ?? [];
   const missing = AGENTS.filter(agent => {
     const provider = snapshot?.providers.find(p => p.id === PROVIDERS[agent]);
     return provider && blockedBy(provider, auth.status[provider.id]) === 'missing';
@@ -71,7 +69,7 @@ function Builder({projectId, editor, setEditor, leave}: {projectId: string; edit
   const options = (current: Agent, list: readonly Agent[]) => (list.includes(current) ? list : [...list, current]).map(agent => ({value: agent,
     label: AGENT_NAMES[agent] + (missing.includes(agent) ? ` (${t.notInstalled})` : ''), disabled: missing.includes(agent) || !list.includes(agent)}));
   const text = (issue: Issue) => issue.code === 'badFolder' || issue.code === 'overlap' ? t[issue.code](issue.value!)
-    : t[issue.code === 'teamName' ? 'teamNameIssue' : issue.code === 'agentName' ? 'agentNameIssue' : issue.code];
+    : t[issue.code === 'teamName' ? 'teamNameIssue' : issue.code];
   const errors = (at: string, codes?: Issue['code'][], not = false) => issues.filter(i => i.at === at && (!codes || codes.includes(i.code) !== not))
     .map((i, n) => <span key={n} role="alert" className="err sm">{text(i)}</span>);
 
@@ -131,21 +129,23 @@ function Builder({projectId, editor, setEditor, leave}: {projectId: string; edit
     <fieldset className="tm-set" disabled={saving}>
       <Tree label={t.graph} top={<div className="tm-node tm-topnode">
         <b>{t.top}</b>
-        <Select label={t.topAi} value={draft.top} options={options(draft.top, ['claude', 'antigravity'])}
-          onChange={value => edit({...draft, top: value as Agent})} />
-        <span className="mute sm">{t.model(modelName(draft.top))}</span>
-        {missing.includes(draft.top) && <span className="note sm">{t.notHere}</span>}
+        <input className="tm-name" aria-label={t.nameOf(t.top)} placeholder={t.nameOptional} maxLength={80} value={draft.top.name}
+          onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} />
+        <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'])}
+          onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
+        <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
+        {missing.includes(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox team={team} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+        <TeamBox team={team} teams={draft.teams} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
-            options={options(member.agent, AGENTS)} model={modelName(member.agent)} missing={missing.includes(member.agent)} invalid={issues.some(i => i.at === member.key)} />} />}))} />
+            options={options(member.agent, AGENTS)} models={models} missing={missing.includes(member.agent)} />} />}))} />
     </fieldset>
     <div className="tm-notes mute sm">
-      <span>{t.modelNote}</span>
       {missing.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
     </div>
+    {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
       <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{t.addTeam}</Button>
       <span className="mute sm grow">{together > 0 && t.memory(together, memoryGB(together))}</span>
@@ -173,9 +173,10 @@ function Builder({projectId, editor, setEditor, leave}: {projectId: string; edit
 }
 
 type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.ReactNode;
+type Models = ModelSettingsView['catalog'];
 const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
-function TeamBox({team, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; onChange(next: DraftTeam): void;
+function TeamBox({team, teams, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; onChange(next: DraftTeam): void;
   onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
   const t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName}>
@@ -199,33 +200,54 @@ function TeamBox({team, onChange, onContainer, onRemove, errors, agentCard}: {te
     {team.members.map(agentCard)}
     {errors(team.key, FOLDER_CODES, true)}
     {!team.container && team.members.length > 0 && !team.members.some(m => m.coord) && <span className="mute sm">{t.topManages}</span>}
-    <Button kind="sec" className="tm-add" onClick={() => onChange(addMember(team))}>{t.addAgent}</Button>
+    <Button kind="sec" className="tm-add" onClick={() => onChange(addMember(team, teams))}>{t.addAgent}</Button>
   </div>;
 }
 
-function AgentCard({team, member, onChange, errors, options, model, missing, invalid}: {team: DraftTeam; member: Member; onChange(next: DraftTeam): void;
-  errors: Errors; options: {value: string; label: string; disabled?: boolean}[]; model: string; missing: boolean; invalid: boolean}) {
-  const {lang} = useApp(), t = useWords(words), shared = useWords(common), [renaming, setRenaming] = useState(false);
-  const label = roleLabel(member.id ?? 'role:' + member.slug, lang);
+function AgentCard({team, member, onChange, errors, options, models, missing}: {team: DraftTeam; member: Member; onChange(next: DraftTeam): void;
+  errors: Errors; options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean}) {
+  const {lang} = useApp(), t = useWords(words), shared = useWords(common);
+  const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
   return <div className="tm-node" role="group" aria-label={label}>
     <div className="tm-head">
-      <b className="tm-grow">{label}</b>
-      {member.id === null && <Button className="sm mute" aria-expanded={renaming} onClick={() => setRenaming(!renaming)}>{t.rename}</Button>}
+      <input className="tm-grow tm-name" aria-label={t.nameOf(unnamed)} placeholder={unnamed} maxLength={80} value={member.name}
+        onChange={event => patch({name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeAgent(label)}
         onClick={() => onChange({...team, members: team.members.filter(m => m.key !== member.key)})}>{shared.remove}</Button>
     </div>
-    {member.id === null && (renaming || invalid) && <>
-      <input aria-label={t.agentName} spellCheck={false} maxLength={56} value={member.slug}
-        onChange={event => patch({slug: event.target.value.replace(/\s/g, '-')})} />
-      <span className="mute sm">{t.nameNote}</span>
-    </>}
     <Select label={t.ai(label)} value={member.agent} options={options} onChange={value => onChange(setAgent(team, member.key, value as Agent))} />
-    <span className="mute sm">{t.model(model)}</span>
+    <ModelChoice label={label} choice={member} catalog={models} onChange={patch} />
     {missing && <span className="note sm">{t.notHere}</span>}
     <Switch label={t.coordinator} checked={member.coord} disabled={member.agent === 'antigravity' && !member.coord}
       onChange={on => onChange(setCoordinator(team, member.key, on))} />
     {member.agent === 'antigravity' && <span className="mute sm">{t.textOnly}</span>}
     {errors(member.key)}
   </div>;
+}
+
+/** The model of one role. Effort sits behind a step of its own, and only where the model takes one. */
+function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {label: string; choice: T; catalog: Models; onChange(next: T): void}) {
+  const t = useWords(words), [open, setOpen] = useState(false);
+  const entries = catalog.filter(c => c.provider === choice.agent && c.modelId !== 'cli');
+  const nameOf = (id: string) => {
+    const entry = entries.find(c => c.modelId === id);
+    return entry ? modelLabel(entry, '') : id;
+  };
+  const list = [{value: '', label: t.defaultModel(nameOf(DEFAULT_GOAL_MODELS[choice.agent]))},
+    ...entries.map(c => ({value: c.modelId, label: nameOf(c.modelId)}))];
+  // What is stored is always shown, also when the catalogue lacks it or did not load.
+  if (choice.model && !list.some(o => o.value === choice.model)) list.push({value: choice.model, label: choice.model});
+  const known = effortsFor(catalog, choice.agent, choice.model);
+  const efforts = choice.effort && !known.includes(choice.effort) ? [...known, choice.effort] : known;
+  return <>
+    <Select label={t.modelOf(label)} value={choice.model} options={list} onChange={model => onChange(setModel(choice, model, catalog))} />
+    {efforts.length > 0 && <>
+      <Button className="sm mute tm-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t.details}{!open && choice.effort && ` · effort ${choice.effort}`}</Button>
+      {open && <Select label={`${label} effort`} value={choice.effort}
+        options={[{value: '', label: t.defaultEffort}, ...efforts.map(value => ({value, label: 'effort ' + value}))]}
+        onChange={value => onChange({...choice, effort: value as Effort | ''})} />}
+    </>}
+  </>;
 }

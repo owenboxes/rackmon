@@ -431,3 +431,66 @@ test('requiredApprover promotes team level to top whenever an affected team has 
   assert.deepEqual(requiredApprover(org, {...hostEdit, risk: 'high'}), {level: 'human', teamIds: []});
   assert.deepEqual(requiredApprover(org, {...hostEdit, reversible: false}), {level: 'human', teamIds: []});
 });
+
+// F10-2: a role may carry the name the user gave it and the model chosen for it.
+const roleAt = (org: Org) => org.tenants[0].teams[0].members[0]!;
+function withRole(patch: Record<string, unknown>) {
+  const org = example();
+  Object.assign(roleAt(org), patch);
+  return validateOrg(org);
+}
+
+test('every kind of role takes an optional name, model and effort', () => {
+  const org = example(), tenant = org.tenants[0], team = tenant.teams[0]!;
+  Object.assign(tenant.topCoordinator, {name: '총괄', model: 'claude-fable-5-2', effort: 'max'});
+  Object.assign(team.coordinator!, {name: 'Lead', model: 'claude-sonnet-5-5'});
+  Object.assign(roleAt(org), {agent: 'codex', effort: 'high'});
+  delete roleAt(org).fallback;
+  team.members.push({id: 'role:adv', kind: 'advisor', agent: 'antigravity', model: 'gemini-pro-orchestrator', effort: 'low'});
+  assert.deepEqual(validateOrg(org).errors, []);
+  // Without the fields nothing is added: an older file is read as it was.
+  const old = example(), before = JSON.stringify(old);
+  assert.deepEqual(validateOrg(old).errors, []);
+  assert.equal(JSON.stringify(old), before);
+});
+
+test('a role name is a short text without control characters', () => {
+  for (const name of ['구현 담당', 'x'.repeat(80), 'a <b> "c"']) assert.equal(withRole({name}).ok, true, name);
+  for (const name of ['', '   ', 'x'.repeat(81), 'a\nb', 'a\tb', 'a\u007f', 'a\u0085', null, 5, ['a']])
+    assert.deepEqual(withRole({name}).errors.map(e => e.path), ['tenants.0.teams.0.members.0.name'], String(name));
+});
+
+test('a role model and effort follow the model settings rules of its own AI', () => {
+  const paths = (patch: Record<string, unknown>) => withRole(patch).errors.map(e => e.path.split('.').at(-1));
+  // A well formed id outside the catalogue is allowed, as in the model settings.
+  assert.deepEqual(paths({agent: 'claude', model: 'claude-next-9'}), []);
+  for (const model of ['cli', 'bad id', '', 'x'.repeat(65), null, 3]) assert.deepEqual(paths({model}), ['model'], String(model));
+  const efforts: [string, string | undefined, unknown, boolean][] = [
+    ['claude', undefined, 'max', true], ['claude', 'claude-opus-5-5', 'low', true], ['codex', undefined, 'high', true],
+    ['codex', undefined, 'xhigh', false], ['codex', 'gpt-6-luna', 'max', false],
+    // An unknown model has no confirmed effort support.
+    ['claude', 'claude-next-9', 'low', false],
+    ['claude', undefined, 'cli', false], ['claude', undefined, 'huge', false], ['claude', undefined, null, false], ['claude', undefined, 1, false],
+  ];
+  for (const [agent, model, effort, ok] of efforts) {
+    const patch = {agent, effort, ...(model ? {model} : {}), fallback: undefined};
+    assert.deepEqual(paths(patch), ok ? [] : ['effort'], `${agent} ${model} ${effort}`);
+  }
+  // Antigravity takes the effort from the model name, so a separate one would be ignored.
+  const advisor = (model: string | undefined, effort: string) => paths({agent: 'antigravity', kind: 'advisor', fallback: undefined,
+    effort, ...(model ? {model} : {})});
+  assert.deepEqual(advisor(undefined, 'medium'), ['effort']);
+  assert.deepEqual(advisor('gemini-4-neon-high', 'high'), ['effort']);
+  assert.deepEqual(advisor('gemini-pro-orchestrator', 'high'), []);
+});
+
+test('role field errors are plain Korean sentences that do not repeat the value', () => {
+  const issues = withRole({name: 'secret\nname', model: 'secret model', agent: 'claude'}).errors
+    .concat(withRole({effort: 'secret'}).errors);
+  assert.equal(issues.length, 3);
+  // What backend/goal-api.ts lets through to the screen.
+  for (const {message} of issues) {
+    assert.match(message, /^[가-힣][가-힣A-Za-z0-9 .,?·()-]{0,300}$/);
+    assert.ok(!message.includes('secret'), message);
+  }
+});

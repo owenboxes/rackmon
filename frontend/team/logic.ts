@@ -2,22 +2,26 @@
 // so limits, approvals, fallbacks, other tenants and fields this screen does not know stay as they are.
 // The rules are written again here because shared/org.mjs reaches node modules; tests compare the two.
 import type {AppOrg, AppTeam} from '../../shared/app-api.js';
-import type {Agent} from '../../shared/model-settings.mjs';
+import type {Agent, Effort} from '../../shared/model-settings.mjs';
 import type {Role, RoleKind} from '../../shared/org.mjs';
 import type {Lang} from '../i18n/dict.js';
 
-/** id is null until the first save. slug is the name part of a new role's id. */
-export type Member = {key: string; id: string | null; slug: string; agent: Agent; coord: boolean};
+/** The AI a role runs on. '' for model or effort means the default. */
+export type Choice = {agent: Agent; model: string; effort: Effort | ''};
+/** id is null until the first save; slug is the name part of a new role's id. name is what the user typed, '' for none.
+    advisor is the AI this role is saved as an advisor with. */
+export type Member = Choice & {key: string; id: string | null; slug: string; name: string; coord: boolean; advisor: Agent | null};
+export type TopDraft = Choice & {name: string};
 /** folders is the text box: one folder per line. */
 export type DraftTeam = {key: string; id: string | null; slug: string; name: string; container: boolean; folders: string; members: Member[]};
-export type Draft = {top: Agent; teams: DraftTeam[]};
+export type Draft = {top: TopDraft; teams: DraftTeam[]};
 
 export const AGENT_NAMES: Record<Agent, string> = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'};
-/** What goal runs use today (backend/goal-api.ts models()); no route stores another choice for them. */
+/** What a goal run uses for a role without a model (backend/goal-api.ts models()); a test compares the two. */
 export const DEFAULT_GOAL_MODELS: Record<Agent, string> =
   {claude: 'claude-opus-5-5', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium'};
 
-// Roles have no name field, and the runner takes ASCII ids only, so preset names are read back from the id.
+// A role without a stored name is labelled from its id, so preset names follow the screen's language.
 const NAMES: Record<string, [string, string]> = {owner: ['담당', 'Owner'], lead: ['팀장', 'Lead'], builder: ['구현', 'Builder'],
   reviewer: ['검토', 'Reviewer'], 'screen-lead': ['화면 팀장', 'Screen lead'], 'screen-builder': ['화면 구현', 'Screen builder'],
   'server-lead': ['서버 팀장', 'Server lead'], 'server-builder': ['서버 구현', 'Server builder'], editor: ['정리', 'Editor'],
@@ -30,7 +34,8 @@ export function roleLabel(id: string, lang: Lang): string {
 
 let serial = 0;
 const key = () => 'new-' + ++serial;
-const member = (slug: string, agent: Agent, coord = false): Member => ({key: key(), id: null, slug, agent, coord});
+const member = (slug: string, agent: Agent, coord = false): Member =>
+  ({key: key(), id: null, slug, name: '', agent, model: '', effort: '', coord, advisor: null});
 const draftTeam = (slug: string, name: string, folders: string[], members: Member[], container = true): DraftTeam =>
   ({key: key(), id: null, slug, name, container, folders: folders.join('\n'), members});
 
@@ -52,25 +57,50 @@ export function presetDraft(preset: Preset, lang: Lang): DraftTeam[] {
 }
 
 const rolesOf = (team: AppTeam): Role[] => [...(team.coordinator ? [team.coordinator] : []), ...team.members];
+const read = (role: Role | undefined): TopDraft =>
+  ({agent: role?.agent ?? 'claude', name: role?.name ?? '', model: role?.model ?? '', effort: role?.effort ?? ''});
 export function readDraft(org: AppOrg | null): Draft {
   const tenant = org?.tenants[0];
-  return {top: tenant?.topCoordinator.agent ?? 'claude', teams: (tenant?.teams ?? []).map(team => ({
+  return {top: read(tenant?.topCoordinator), teams: (tenant?.teams ?? []).map(team => ({
     key: team.id, id: team.id, slug: team.id.slice(5), name: team.name, container: team.container !== false, folders: team.owns.join('\n'),
-    members: rolesOf(team).map(role => ({key: role.id, id: role.id, slug: role.id.slice(5), agent: role.agent, coord: role.kind === 'team-coordinator'})),
+    members: rolesOf(team).map(role => ({...read(role), key: role.id, id: role.id, slug: role.id.slice(5),
+      coord: role.kind === 'team-coordinator', advisor: role.kind === 'advisor' ? role.agent : null})),
   }))};
 }
 
 // ---- Editing
 const change = (team: DraftTeam, at: string, patch: (old: Member) => Partial<Member>): DraftTeam =>
   ({...team, members: team.members.map(m => m.key === at ? {...m, ...patch(m)} : m)});
+/** A model and an effort belong to one AI, so another AI starts from its own defaults. */
+export const withAgent = <T extends Choice>(choice: T, agent: Agent): T =>
+  agent === choice.agent ? choice : {...choice, agent, model: '', effort: ''};
 export const setAgent = (team: DraftTeam, at: string, agent: Agent) =>
-  change(team, at, old => ({agent, coord: old.coord && agent !== 'antigravity'}));
+  change(team, at, old => ({...withAgent(old, agent), coord: old.coord && agent !== 'antigravity'}));
+
+type Catalog = readonly {provider: Agent; modelId: string; efforts: readonly Effort[] | null}[];
+/** The efforts shared/org.mjs accepts with this model. Antigravity names that end in a level carry it themselves. */
+export function effortsFor(catalog: Catalog, agent: Agent, model: string): readonly Effort[] {
+  const id = model || DEFAULT_GOAL_MODELS[agent];
+  if (agent === 'antigravity' && /-(?:low|medium|high|xhigh|max)$/.test(id)) return [];
+  return catalog.find(entry => entry.provider === agent && entry.modelId === id)?.efforts ?? [];
+}
+/** The effort stays while the new model supports it. Without a catalogue nothing can be judged, so it stays too. */
+export const setModel = <T extends Choice>(choice: T, model: string, catalog: Catalog): T => ({...choice, model,
+  effort: !choice.effort || !catalog.length || effortsFor(catalog, choice.agent, model).includes(choice.effort) ? choice.effort : ''});
 /** A team has at most one coordinator, and never Antigravity. */
 export function setCoordinator(team: DraftTeam, at: string, on: boolean): DraftTeam {
   if (on && team.members.find(m => m.key === at)?.agent === 'antigravity') return team;
   return {...team, members: team.members.map(m => ({...m, coord: m.key === at ? on : m.coord && !on}))};
 }
-export const addMember = (team: DraftTeam): DraftTeam => ({...team, members: [...team.members, member('agent', 'claude')]});
+/** A slug no role on screen has, so the label shown before saving is the one shown after it. */
+function freeAgent(teams: DraftTeam[]): Member {
+  const taken = new Set(teams.flatMap(t => t.members.map(m => m.slug.toLowerCase())));
+  let slug = 'agent';
+  for (let n = 2; taken.has(slug); n++) slug = 'agent-' + n;
+  return member(slug, 'claude');
+}
+export const addMember = (team: DraftTeam, others: DraftTeam[] = []): DraftTeam =>
+  ({...team, members: [...team.members, freeAgent([...others, team])]});
 
 /** Segments of a folder, or null when the server would refuse it (shared/org.mjs and backend/plan.ts). */
 function folderParts(folder: string): string[] | null {
@@ -84,19 +114,22 @@ const overlaps = (a: string[], b: string[]) => a.slice(0, b.length).every((part,
 export function addTeam(draft: Draft, lang: Lang): Draft {
   const used = draft.teams.flatMap(t => parseFolders(t.folders)).flatMap(f => {const parts = folderParts(f); return parts ? [parts] : [];});
   const free = ['src', 'frontend', 'backend', 'docs', 'tests', 'scripts'].find(f => !used.some(parts => overlaps(parts, [f])));
-  return {...draft, teams: [...draft.teams, {...presetDraft('own', lang)[0]!, folders: free ?? ''}]};
+  const team = presetDraft('own', lang)[0]!;
+  return {...draft, teams: [...draft.teams, {...team, folders: free ?? '', members: [{...freeAgent(draft.teams), coord: true}]}]};
 }
 
 // ---- Rules
 export type IssueCode = 'topAgent' | 'noTeam' | 'teamName' | 'noAgent' | 'noCoordinator' | 'manyCoordinators'
-  | 'noFolder' | 'badFolder' | 'overlap' | 'agentName' | 'coordinatorAgent';
+  | 'noFolder' | 'badFolder' | 'overlap' | 'badName' | 'coordinatorAgent' | 'noWorker';
 /** at: 'top', 'teams', or the key of a team or member. */
 export type Issue = {at: string; code: IssueCode; value?: string};
-const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}$/;
+/** The name rule of shared/org.mjs, after the spaces around it are dropped. */
+const badName = (name: string) => name.trim().length > 80 || /\p{Cc}/u.test(name.trim());
 
 export function check(draft: Draft): Issue[] {
   const issues: Issue[] = [], add = (at: string, code: IssueCode, value?: string) => issues.push({at, code, ...(value ? {value} : {})});
-  if (draft.top === 'codex') add('top', 'topAgent');
+  if (draft.top.agent === 'codex') add('top', 'topAgent');
+  if (badName(draft.top.name)) add('top', 'badName');
   if (!draft.teams.length) add('teams', 'noTeam');
   const owned: {team: string; parts: string[]; folder: string}[] = [];
   for (const team of draft.teams) {
@@ -104,10 +137,12 @@ export function check(draft: Draft): Issue[] {
     const leads = team.members.filter(m => m.coord);
     if (!team.members.length) add(team.key, 'noAgent');
     else if (team.container && !leads.length) add(team.key, 'noCoordinator');
+    // Without a coordinator someone has to change files, and an advisor does not.
+    else if (!leads.length && !team.members.some(m => m.agent !== 'antigravity' && m.advisor !== m.agent)) add(team.key, 'noWorker');
     if (leads.length > 1) add(team.key, 'manyCoordinators');
     for (const m of team.members) {
       if (m.coord && m.agent === 'antigravity') add(m.key, 'coordinatorAgent');
-      if (m.id === null && (!ID.test(m.slug) || /^sk-/i.test(m.slug))) add(m.key, 'agentName');
+      if (badName(m.name)) add(m.key, 'badName');
     }
     const folders = parseFolders(team.folders);
     if (!folders.length) add(team.key, 'noFolder');
@@ -128,9 +163,16 @@ export function check(draft: Draft): Issue[] {
 
 // ---- Saving
 const allowed = (kind: RoleKind, agent: Agent) => kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity';
-function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K, agent: Agent): Role<K> {
-  if (old && old.kind === kind && old.agent === agent) return old as Role<K>;
+/** The saved role with what the draft says. An unchanged one stays the very same object. */
+function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K, to: TopDraft): Role<K> {
+  const name = to.name === (old?.name ?? '') ? old?.name : to.name.trim() || undefined;
+  const {agent} = to, model = to.model || undefined, effort = to.effort || undefined;
+  if (old && old.kind === kind && old.agent === agent && old.name === name && old.model === model && old.effort === effort) return old as Role<K>;
   const next: Role<K> = {...old, id, kind, agent};
+  delete next.name;
+  delete next.model;
+  delete next.effort;
+  Object.assign(next, name && {name}, model && {model}, effort && {effort});
   if (next.fallback) next.fallback = next.fallback.filter(other => other !== agent && allowed(kind, other));
   return next;
 }
@@ -156,9 +198,8 @@ export function applyDraft(org: AppOrg | null, draft: Draft): AppOrg {
     const roles = old ? rolesOf(old) : [];
     const built = team.members.map(m => {
       const before = m.id === null ? undefined : roles.find(r => r.id === m.id);
-      const kind: RoleKind = m.coord ? 'team-coordinator' : m.agent === 'antigravity' ? 'advisor'
-        : before && before.agent === m.agent && before.kind !== 'team-coordinator' ? before.kind : 'worker';
-      return roleWith(before, m.id ?? mint('role', m.slug), kind, m.agent);
+      const kind: RoleKind = m.coord ? 'team-coordinator' : m.agent === 'antigravity' || m.advisor === m.agent ? 'advisor' : 'worker';
+      return roleWith(before, m.id ?? mint('role', m.slug), kind, m);
     });
     const coordinator = built.find(r => r.kind === 'team-coordinator');
     const next = {...old, id: team.id ?? mint('team', team.slug), name: team.name === old?.name ? old.name : team.name.trim(),
@@ -171,7 +212,7 @@ export function applyDraft(org: AppOrg | null, draft: Draft): AppOrg {
     return next;
   });
   const top = tenant ? roleWith(tenant.topCoordinator, tenant.topCoordinator.id, 'top', draft.top)
-    : {id: mint('role', 'top'), kind: 'top' as const, agent: draft.top};
+    : roleWith(undefined, mint('role', 'top'), 'top', draft.top);
   const first = {...(tenant ?? {id: mint('tenant', 'main'), name: '메인'}), topCoordinator: top, teams};
   return {...(org ?? {version: 1 as const}), tenants: [first, ...(org?.tenants.slice(1) ?? [])]};
 }
@@ -189,13 +230,21 @@ function mergeList<T extends {id: string | null}>(original: T[], mine: T[], late
 }
 const pickValue = <T,>(before: T, mine: T, latest: T) => JSON.stringify(mine) === JSON.stringify(before) ? latest : mine;
 
+/** AI, model and effort are taken from one side together; the name and the other fields each on their own. */
+function mergeRole<T extends TopDraft>(before: T, mine: T, latest: T): T {
+  const ai = ({agent, model, effort}: Choice) => ({agent, model, effort});
+  return {...mine, ...pickValue(ai(before), ai(mine), ai(latest)), name: pickValue(before.name, mine.name, latest.name)};
+}
+const mergeMember = (before: Member, mine: Member, latest: Member): Member => ({...mergeRole(before, mine, latest),
+  coord: pickValue(before.coord, mine.coord, latest.coord), advisor: pickValue(before.advisor, mine.advisor, latest.advisor)});
+
 /** Lays my edits over a newer save: teams field by field, agents one by one. */
 export function rebase(original: Draft, mine: Draft, latest: Draft): Draft {
   const teams = mergeList(original.teams, mine.teams, latest.teams, (before, team, now) => ({...team,
     name: pickValue(before.name, team.name, now.name), container: pickValue(before.container, team.container, now.container),
     folders: pickValue(before.folders, team.folders, now.folders),
-    members: mergeList(before.members, team.members, now.members, pickValue)}));
-  return {top: pickValue(original.top, mine.top, latest.top), teams};
+    members: mergeList(before.members, team.members, now.members, mergeMember)}));
+  return {top: mergeRole(original.top, mine.top, latest.top), teams};
 }
 
 /** backend/admission.ts: 6 GB kept free plus 3 GB and 0.7 GB of overhead for each container. */

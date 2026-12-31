@@ -1,12 +1,25 @@
 // Team builder rules: presets, saving without losing fields, and the same verdicts as the server's validation.
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {type AppOrg} from '../shared/app-api.js';
-import {DEFAULT_MODELS} from '../shared/model-settings.mjs';
+import {AGENTS, CATALOG, EFFORTS} from '../shared/model-settings.mjs';
+import {validateOrg} from '../shared/org.mjs';
 import {identifier} from '../backend/agent-runner-cli.js';
+import type {TeamRunner} from '../backend/agent-runner.js';
+import {createGoalApi} from '../backend/goal-api.js';
+import {saveOrg} from '../backend/org-store.js';
+import type {Ask} from '../backend/top-agent.js';
 import {checkOrg} from './fakes/app-api.js';
-import {addMember, addTeam, applyDraft, check, DEFAULT_GOAL_MODELS, memoryGB, parseFolders, presetDraft, PRESETS, readDraft, rebase,
-  roleLabel, setAgent, setCoordinator, type Draft} from '../frontend/team/logic.js';
+import {addMember, addTeam, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, presetDraft, PRESETS, readDraft,
+  rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Draft} from '../frontend/team/logic.js';
+
+const top = (agent: Draft['top']['agent'] = 'claude'): Draft['top'] => ({agent, name: '', model: '', effort: ''});
 
 const saved = (): AppOrg => ({version: 1, accounts: [{id: 'account:a', agent: 'claude', label: '하나'}], tenants: [{
   id: 'tenant:main', name: '메인', preset: 'strict', topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude', fallback: ['antigravity']},
@@ -27,13 +40,17 @@ test('reading and saving without an edit changes nothing', () => {
 
 test('every preset saves as a valid organisation with ids the runner accepts, in both languages', () => {
   for (const name of PRESETS) for (const lang of ['ko', 'en'] as const) {
-    const draft = {top: 'claude' as const, teams: presetDraft(name, lang)};
+    const draft = {top: top(), teams: presetDraft(name, lang)};
     assert.deepEqual(check(draft), [], name);
     const org = applyDraft(null, draft);
     assert.deepEqual(checkOrg(org), [], name);
     for (const team of org.tenants[0]!.teams) {
       assert.ok(identifier(team.id.slice(5)), team.id);
-      for (const role of [...(team.coordinator ? [team.coordinator] : []), ...team.members]) assert.ok(identifier(role.id.slice(5)), role.id);
+      for (const role of [...(team.coordinator ? [team.coordinator] : []), ...team.members]) {
+        assert.ok(identifier(role.id.slice(5)), role.id);
+        // No stored name, so a preset reads in whichever language the screen is in.
+        assert.deepEqual(Object.keys(role).sort(), ['agent', 'id', 'kind']);
+      }
       assert.equal(team.container === false, name === 'write');
     }
     // Saving again what was just saved keeps every id.
@@ -88,17 +105,41 @@ test('the rules are reported where they break', () => {
   docs.name = ' ';
   docs.members = [];
   assert.deepEqual(codes(draft), ['teamName', 'noAgent']);
-  assert.deepEqual(codes({top: 'codex', teams: []}), ['topAgent', 'noTeam']);
-  const fresh = addMember(web);
-  fresh.members.at(-1)!.slug = '검토';
-  assert.deepEqual(codes({top: 'claude', teams: [fresh]}), ['agentName']);
+  assert.deepEqual(codes({top: top('codex'), teams: []}), ['topAgent', 'noTeam']);
+  // Names are free text, in Korean too, within the server's limits.
+  web.members[0]!.name = '  검토 담당 (2차)  ';
+  assert.deepEqual(codes({top: top(), teams: [web]}), []);
+  for (const name of ['x'.repeat(81), 'a\tb']) {
+    web.members[0]!.name = name;
+    assert.deepEqual(codes({top: top(), teams: [web]}), ['badName'], name);
+    assert.deepEqual(codes({top: {...top(), name}, teams: [{...web, members: web.members.map(m => ({...m, name: ''}))}]}), ['badName']);
+  }
+});
+
+test('a host team without a coordinator needs a Claude or Codex worker, not only advisors', () => {
+  const org = saved(), docs = org.tenants[0]!.teams[1]!;
+  docs.members = [{id: 'role:docs-1', kind: 'advisor', agent: 'claude'}];
+  assert.ok(checkOrg(org).length, 'the server refuses it');
+  const draft = readDraft(org);
+  assert.deepEqual(codes(draft), ['noWorker']);
+  draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'antigravity');
+  assert.deepEqual(codes(draft), ['noWorker']);
+  // Another AI makes a worker again, and going back keeps the saved advisor.
+  draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'codex');
+  assert.deepEqual(codes(draft), []);
+  assert.deepEqual(checkOrg(applyDraft(org, draft)), []);
+  draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'claude');
+  assert.deepEqual(codes(draft), ['noWorker']);
 });
 
 test('new teams and agents get unique ids and a free folder', () => {
   let draft = readDraft(saved());
   draft = addTeam(addTeam(draft, 'ko'), 'ko');
-  draft.teams[0] = addMember(addMember(draft.teams[0]!));
+  draft.teams[0] = addMember(addMember(draft.teams[0]!, draft.teams), draft.teams);
   assert.deepEqual(codes(draft), []);
+  // The label shown before saving is the one shown after it.
+  const labels = (d: Draft) => d.teams.flatMap(t => t.members.map(m => roleLabel(m.id ?? 'role:' + m.slug, 'ko'))).sort();
+  assert.deepEqual(labels(readDraft(applyDraft(saved(), draft))), labels(draft));
   const org = applyDraft(saved(), draft), teams = org.tenants[0]!.teams;
   assert.deepEqual(checkOrg(org), []);
   assert.deepEqual(teams.slice(2).map(t => t.owns), [['src'], ['frontend']]);
@@ -138,6 +179,127 @@ test('names, models and the memory hint', () => {
   assert.equal(roleLabel('role:builder', 'ko'), '구현');
   assert.equal(roleLabel('role:screen-lead-2', 'en'), 'Screen lead 2');
   assert.equal(roleLabel('role:web-1', 'ko'), 'web-1');
-  assert.deepEqual(DEFAULT_GOAL_MODELS, {...DEFAULT_MODELS});
   assert.deepEqual([0, 1, 2, 3].map(memoryGB), [0, 10, 14, 18]);
+});
+
+const dressed = (): AppOrg => {
+  const org = saved(), tenant = org.tenants[0]!, web = tenant.teams[0]!;
+  Object.assign(tenant.topCoordinator, {name: '총괄', model: 'claude-fable-5-2', effort: 'max'});
+  Object.assign(web.coordinator!, {name: '화면 대장', model: 'claude-sonnet-5-5', effort: 'high'});
+  Object.assign(web.members[0]!, {name: 'Builder', model: 'gpt-6-astra', effort: 'low'});
+  Object.assign(web.members[1]!, {name: '검토', model: 'claude-haiku-5-5', effort: 'low'});
+  return org;
+};
+const webOf = (org: AppOrg) => org.tenants[0]!.teams[0]!;
+
+test('stored names, models and efforts survive reading and saving untouched', () => {
+  const org = dressed(), next = applyDraft(org, readDraft(org));
+  assert.deepEqual(checkOrg(org), []);
+  assert.deepEqual(next, org);
+  assert.equal(next.tenants[0]!.topCoordinator, org.tenants[0]!.topCoordinator);
+});
+
+test('the chosen name, model and effort are saved, and choosing the default removes them', () => {
+  const org = saved(), draft = readDraft(org), web = draft.teams[0]!;
+  draft.top = {...draft.top, name: ' 총괄 ', model: 'claude-fable-5-2', effort: 'high'};
+  web.members[1] = {...web.members[1]!, name: '구현 담당', model: 'gpt-6-astra'};
+  const next = applyDraft(org, draft), made = webOf(next).members[0]!;
+  assert.deepEqual(checkOrg(next), []);
+  assert.deepEqual([made.name, made.model, 'effort' in made], ['구현 담당', 'gpt-6-astra', false]);
+  assert.deepEqual(next.tenants[0]!.topCoordinator, {...org.tenants[0]!.topCoordinator, name: '총괄', model: 'claude-fable-5-2', effort: 'high'});
+
+  const back = readDraft(dressed());
+  back.top = {...back.top, name: '  ', model: '', effort: ''};
+  back.teams[0]!.members[1] = {...back.teams[0]!.members[1]!, name: '', model: '', effort: ''};
+  const plain = applyDraft(dressed(), back);
+  assert.deepEqual(plain.tenants[0]!.topCoordinator, saved().tenants[0]!.topCoordinator);
+  assert.deepEqual(webOf(plain).members[0], saved().tenants[0]!.teams[0]!.members[0]);
+});
+
+test('changing the AI drops the model and effort but keeps the name', () => {
+  const org = dressed(), draft = readDraft(org);
+  draft.top = withAgent(draft.top, 'antigravity');
+  draft.teams[0] = setAgent(draft.teams[0]!, 'role:web-1', 'claude');
+  const next = applyDraft(org, draft), made = webOf(next).members[0]!;
+  assert.deepEqual(checkOrg(next), []);
+  assert.deepEqual([made.name, made.agent, 'model' in made, 'effort' in made], ['Builder', 'claude', false, false]);
+  const lead = next.tenants[0]!.topCoordinator;
+  assert.deepEqual([lead.name, lead.agent, 'model' in lead, 'effort' in lead], ['총괄', 'antigravity', false, false]);
+  // Picking the same AI again is not a change.
+  assert.equal(withAgent(readDraft(org).top, 'claude').model, 'claude-fable-5-2');
+});
+
+test('the effort offered for a model is exactly what the server accepts', () => {
+  for (const agent of AGENTS) {
+    const models = ['', 'some-other-model', ...CATALOG.filter(c => c.provider === agent && c.modelId !== 'cli').map(c => c.modelId)];
+    for (const model of models) for (const effort of EFFORTS) {
+      const org = saved(), role = webOf(org).members[0]!;
+      webOf(org).members[0] = {id: role.id, kind: agent === 'antigravity' ? 'advisor' : 'worker', agent, effort, ...(model ? {model} : {})};
+      assert.equal(effortsFor(CATALOG, agent, model).includes(effort), validateOrg(org).ok, `${agent} ${model} ${effort}`);
+    }
+  }
+  // A new model keeps the effort only when it can.
+  const choice = {agent: 'codex' as const, model: 'gpt-6-astra', effort: 'high' as const};
+  assert.equal(setModel(choice, 'gpt-6-sol', CATALOG).effort, 'high');
+  assert.equal(setModel({agent: 'claude', model: '', effort: 'max'}, 'claude-next-9', CATALOG).effort, '');
+  // A catalogue that did not load is no reason to lose what is stored.
+  assert.equal(setModel(choice, 'gpt-6-sol', []).effort, 'high');
+});
+
+test('a newer save and my edit of the same agent keep both, with AI, model and effort as one', () => {
+  const original = readDraft(dressed()), mine = structuredClone(original), latest = dressed(), theirs = webOf(latest);
+  mine.teams[0]!.members[1] = {...mine.teams[0]!.members[1]!, model: 'gpt-6-sol'};
+  mine.teams[0] = setAgent(mine.teams[0]!, 'role:web-2', 'antigravity');
+  mine.top = {...mine.top, name: '내 총괄'};
+  theirs.members[0]!.name = '남이 바꾼 이름';
+  Object.assign(theirs.members[1]!, {model: 'claude-opus-5-5', name: '남의 검토'});
+  latest.tenants[0]!.topCoordinator.model = 'claude-opus-5-5';
+  const next = applyDraft(latest, rebase(original, mine, readDraft(latest))), web = webOf(next);
+  assert.deepEqual(checkOrg(next), []);
+  assert.deepEqual([web.members[0]!.name, web.members[0]!.model], ['남이 바꾼 이름', 'gpt-6-sol']);
+  assert.deepEqual([web.members[1]!.name, web.members[1]!.agent, web.members[1]!.model], ['남의 검토', 'antigravity', undefined]);
+  assert.deepEqual([next.tenants[0]!.topCoordinator.name, next.tenants[0]!.topCoordinator.model], ['내 총괄', 'claude-opus-5-5']);
+});
+
+// frontend/team/logic.ts copies the models a goal run uses; this runs a goal without model settings and compares.
+test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeout: 30_000}, async (t: TestContext) => {
+  const repo = await mkdtemp(join(tmpdir(), 'aw-models-')), used: Record<string, Set<string>> = {};
+  const note = (cli: string, model: string) => (used[cli] ??= new Set()).add(model);
+  await saveOrg(join(repo, 'data', 'org', 'org.json'), {version: 1, tenants: [{id: 'tenant:main', name: '메인',
+    topCoordinator: {id: 'role:top', kind: 'top', agent: 'antigravity'}, teams: [{id: 'team:web', name: '화면', owns: ['web'],
+      coordinator: {id: 'role:lead', kind: 'team-coordinator', agent: 'claude'}, members: [{id: 'role:dev', kind: 'worker', agent: 'codex'}]}]}]}, null);
+  const ask: Ask = async (who, _, schema) => {
+    note(who.cli, who.model);
+    const planning = 'tasks' in (schema as {properties: object}).properties;
+    return planning ? {ok: true, value: {summary: '계획', coverage: [{request: '목표', tasks: ['task:a']}], tasks: [{id: 'task:a', team: 'team:web',
+      title: '과제', risk: 'low', difficulty: 'low', owns: ['web/a.ts'], after: [],
+      agents: [{role: 'role:lead', prompt: '읽기'}, {role: 'role:dev', prompt: '쓰기'}]}]}} : {ok: false, reason: '없음'};
+  };
+  let ran = false;
+  const runner = {
+    status() {throw Object.assign(Error('missing'), {code: 'ENOENT'});},
+    async run(task: {agents: {cli: string; model: string}[]}) {
+      for (const agent of task.agents) note(agent.cli, agent.model);
+      ran = true;
+      return {status: 'fail', reason: '멈춤', usage: {tokens: 0, usd: 0, knownUsd: 0, partial: false}};
+    },
+    stop() {},
+  } as unknown as TeamRunner;
+  const goals = createGoalApi({repo, runner: () => runner, ask, head: () => 'a'.repeat(40), project: {ready() {}, files: () => ['web/a.ts']}});
+  const server = createServer((req, res) => void goals.request(req, res, req.url!, 'token'));
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(async () => {
+    await goals.close();
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    await rm(repo, {recursive: true, force: true, maxRetries: 3});
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const made = await fetch(url + '/api/goals', {method: 'POST', headers: {'X-Agent-World-Token': 'token', Origin: url, 'Content-Type': 'application/json'},
+    body: JSON.stringify({tenant: 'tenant:main', text: '기능을 만들어 주세요', check: ['node', '--test']})});
+  assert.equal(made.status, 202);
+  for (let i = 0; i < 500 && !ran; i++) await delay(10);
+  assert.ok(ran, 'the task never reached the runner');
+  assert.deepEqual(Object.fromEntries(Object.entries(used).map(([cli, models]) => [cli, [...models]])),
+    Object.fromEntries(AGENTS.map(agent => [agent, [DEFAULT_GOAL_MODELS[agent]]])));
 });

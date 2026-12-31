@@ -43,17 +43,7 @@ function fields(value: unknown, keys: string[]): Record<string, unknown> {
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && !!value.trim() && value.length <= max;
 const command = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every(v => text(v, 1000));
 
-/** The real rules, plus what F3 adds: a team may run without a container, and then without a coordinator. */
-export function checkOrg(value: unknown): OrgIssue[] {
-  return validateOrg(value as Org).errors.flatMap(issue => {
-    const match = /^tenants\.(\d+)\.teams\.(\d+)\.(container|coordinator)$/.exec(issue.path);
-    if (!match) return [issue];
-    const team = (value as AppOrg).tenants[Number(match[1])]!.teams[Number(match[2])]!;
-    if (match[3] === 'container') return typeof team.container === 'boolean' ? [] : [{path: issue.path, message: '컨테이너 설정은 켜기 또는 끄기만 됩니다.'}];
-    if (team.coordinator !== undefined) return [issue];
-    return usesContainer(team) ? [{path: issue.path, message: '컨테이너를 쓰는 팀에는 Claude 또는 Codex 코디네이터가 필요합니다.'}] : [];
-  });
-}
+export const checkOrg = (value: unknown): OrgIssue[] => validateOrg(value as Org).errors;
 
 // ---- Scenario data
 function team(name: string, container: boolean, agents: Agent[], coordinator?: Agent): AppTeam {
@@ -84,7 +74,7 @@ function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, e
   const approved = ['applied', 'landing'].includes(status) && container;
   return {id: 'task:' + name, team: found.id, title: name + ' 작업', risk: 'mid', status, after: [], reason: null,
     startedAt: started ? at : null, endedAt: ['applied', 'failed', 'unchecked'].includes(status) ? at : null,
-    agents: acting(status, [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: DEFAULT_MODELS[r.agent]}))),
+    agents: acting(status, [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: r.model ?? DEFAULT_MODELS[r.agent]}))),
     orders: [],
     hash: ['checked', 'needs-user', 'landing', 'applied', 'unchecked'].includes(status) ? hashOf(name) : null,
     audits: [], sessionContinued: null, queued: null, ...extra,

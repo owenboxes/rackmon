@@ -20,10 +20,15 @@
 .tm-box.on{border:2px solid var(--on)}
 .tm-node{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
 .tm-topnode{width:262px}
+/* Wide enough for the longest default model name, which must not be cut. */
+[data-screen=team] :is(.tm-box,.tm-topnode){width:290px}
+[data-screen=team] .tm-node select{font-size:13px;padding-left:6px;padding-right:2px}
 .tm-head{display:flex;align-items:center;gap:6px;min-width:0}
 .tm-head .tm-grow{flex:1;min-width:0}
 .tm-head button{flex:none}
-.tm-add{justify-self:start}
+.tm-add,.tm-more{justify-self:start}
+.tm-name{width:100%;min-width:0;font-weight:600}
+.tm-head .tm-name::placeholder{color:inherit;opacity:1}
 .tm-foot{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
 .tm-lines{display:block}
 .tm-lines>span{display:block;margin-bottom:8px}
