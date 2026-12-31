@@ -299,7 +299,8 @@ test('English at 780px: chat, Work and settings fit', {skip}, async t => {
   assert.ok(await fits(page));
   await shot(page, '13-chat-history-en-dark-780');
   await page.getByRole('button', {name: 'Work'}).click();
-  await sees(page, 'Pick a project on the left, or make one.');
+  await sees(page, 'Recent projects');
+  assert.ok(await fits(page));
   await page.locator('.side .item button.grow', {hasText: '쇼핑몰'}).click();
   await page.locator('.side .nest').first().waitFor();
   assert.ok(await fits(page));

@@ -10,7 +10,7 @@ export const common = dict({
   folderHint: '폴더의 전체 경로를 적어 주세요.',
   chooseFolder: '폴더 선택', pickFailed: '폴더 선택 창을 열지 못했습니다. 경로를 직접 적어 주세요.',
   worktreeNote: '에이전트가 따로 일하는 작업 폴더(git worktree)는 앱이 만들므로 직접 준비하지 않아도 됩니다.', noProjects: '아직 프로젝트가 없습니다.', noChats: '아직 대화가 없습니다.',
-  atLeast: (amount: string) => `${amount} 이상`, pickProject: '왼쪽에서 프로젝트를 고르거나 새로 만드세요.', soon: '이 화면은 준비 중입니다.',
+  atLeast: (amount: string) => `${amount} 이상`, soon: '이 화면은 준비 중입니다.',
 }, {
   chat: 'Chat', work: 'Work', settings: 'Settings', newChat: '+ New chat', newProject: '+ New project', recent: 'Recent chats',
   pinned: 'Pinned', projects: 'Projects', save: 'Save', cancel: 'Cancel', close: 'Close', edit: 'Edit', view: 'View', remove: 'Delete',
@@ -20,7 +20,7 @@ export const common = dict({
   folderHint: 'Enter the full path of the folder.',
   chooseFolder: 'Choose folder', pickFailed: 'The folder dialog could not be opened. Type the path instead.',
   worktreeNote: 'The app makes the separate work folders (git worktrees) agents work in, so you do not set them up.', noProjects: 'No projects yet.', noChats: 'No chats yet.',
-  atLeast: amount => `at least ${amount}`, pickProject: 'Pick a project on the left, or make one.', soon: 'This screen is not ready yet.',
+  atLeast: amount => `at least ${amount}`, soon: 'This screen is not ready yet.',
 });
 
 const ko: Record<ErrorCode, string> = {

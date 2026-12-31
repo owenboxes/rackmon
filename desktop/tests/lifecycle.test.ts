@@ -1,7 +1,7 @@
 import {test,before,after} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
-import {mkdtemp,mkdir,writeFile,readFile,readdir,access,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,access,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve,delimiter} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -12,7 +12,12 @@ import {_electron} from 'playwright-core';
 import {readyMessage} from '../policy.js';
 import {copyApp,isolatedEnv,inside,root} from './packaged.js';
 let runtime='',exe='',removeApp=async()=>{};
-before(async()=>{({runtime,exe,remove:removeApp}=await copyApp());},{timeout:180000});
+// The user's real Start Menu: a test copy must neither add a shortcut there nor repoint one. The last test compares.
+const programs=join(process.env.APPDATA??'','Microsoft','Windows','Start Menu','Programs');
+const shortcuts=async()=>Promise.all((await readdir(programs).catch(()=>[] as string[])).filter(name=>name.endsWith('.lnk')).sort()
+ .map(async name=>{const {size,mtimeMs}=await stat(join(programs,name));return `${name} ${size} ${mtimeMs}`;}));
+let shortcutsBefore:string[]=[];
+before(async()=>{shortcutsBefore=await shortcuts();({runtime,exe,remove:removeApp}=await copyApp());},{timeout:180000});
 after(()=>removeApp());
 const environment=(dir:string):Record<string,string>=>{
  execFileSync('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+join(dir,'sbx.exe'),resolve('tests/fake-sbx.cs')],{stdio:'pipe'});
@@ -80,7 +85,7 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   console.log(JSON.stringify({measurement:'Electron unpacked',readyMs:ms,metrics,treeWorkingSetBytes:rows.filter(r=>owned.has(r.ProcessId)).reduce((s,r)=>s+Number(r.WorkingSetSize),0)}));
   const guard=rows.find(r=>r.ParentProcessId===pid&&r.Name==='job-guard.exe');assert.ok(guard);
   const backend=rows.find(r=>r.ParentProcessId===guard.ProcessId&&r.Name==='node.exe');assert.ok(backend);
-  await electron.evaluate(({BrowserWindow,Notification})=>{const state=globalThis as typeof globalThis&{failureNotices:number};state.failureNotices=0;Notification.prototype.show=function(){state.failureNotices++;};BrowserWindow.getAllWindows()[0].close();});
+  await electron.evaluate(({BrowserWindow,Tray})=>{const state=globalThis as typeof globalThis&{failureNotices:number};state.failureNotices=0;Tray.prototype.displayBalloon=function(options){if(options.title==='작업이 멈췄어요')state.failureNotices++;};BrowserWindow.getAllWindows()[0].close();});
   process.kill(backend.ProcessId);
   await page.getByRole('heading',{name:'실행 오류',exact:true}).waitFor();assert.match(await page.textContent('body')??'',/local service/);
   assert.equal(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);
@@ -89,7 +94,7 @@ test('unpacked Electron readiness, isolation, blocked navigation, second instanc
   await electron.evaluate(({app})=>app.exit());await gone(pid);
  }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
-test('the page gets one frozen pickFolder, and its dialog belongs to the window',{skip:process.platform!=='win32',timeout:60000},async()=>{
+test('the page gets two frozen functions, and the folder dialog belongs to the window',{skip:process.platform!=='win32',timeout:60000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-pick-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  type Page={agentWorldDesktop:{pickFolder(options?:unknown):Promise<string|null>};ipcRenderer?:unknown;require?:unknown;localStorage:{setItem(key:string,value:string):void}};
  type Main=typeof globalThis&{dialogs:{child:boolean;options:{properties:string[];defaultPath?:string}}[];answer:{canceled:boolean;filePaths:string[]}};
@@ -98,7 +103,7 @@ test('the page gets one frozen pickFolder, and its dialog belongs to the window'
   electron=await _electron.launch({executablePath:exe,env:environment(dir),cwd:dir});
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});await page.locator('nav.side').waitFor({timeout:30000});
   assert.deepEqual(await page.evaluate(()=>{const g=globalThis as unknown as Page;return {keys:Reflect.ownKeys(g.agentWorldDesktop),frozen:Object.isFrozen(g.agentWorldDesktop),ipc:typeof g.ipcRenderer,require:typeof g.require};}),
-   {keys:['pickFolder'],frozen:true,ipc:'undefined',require:'undefined'});
+   {keys:['pickFolder','setTheme'],frozen:true,ipc:'undefined',require:'undefined'});
   await electron.evaluate(({dialog,BrowserWindow})=>{const state=globalThis as Main;state.dialogs=[];dialog.showOpenDialog=(async(parent:unknown,options:Main['dialogs'][number]['options'])=>{state.dialogs.push({child:parent===BrowserWindow.getAllWindows()[0],options});return state.answer;}) as unknown as typeof dialog.showOpenDialog;});
   const answer=(canceled:boolean)=>electron!.evaluate((_electron,value)=>{(globalThis as Main).answer=value;},{canceled,filePaths:canceled?[]:[picked]});
   const dialogs=()=>electron!.evaluate(()=>(globalThis as Main).dialogs);
@@ -106,13 +111,13 @@ test('the page gets one frozen pickFolder, and its dialog belongs to the window'
   // The button of the new project form, through the real preload and main process.
   await page.evaluate(()=>(globalThis as unknown as Page).localStorage.setItem('agent-world.lang','ko'));await page.reload();
   await page.getByRole('button',{name:'Work'}).click();await page.getByRole('button',{name:'+ 새 프로젝트'}).click();
-  const form=page.getByRole('dialog'),folder=form.getByLabel('폴더',{exact:true}),choose=form.getByRole('button',{name:'폴더 선택'});
+  const form=page.getByRole('dialog'),folder=form.locator('.aw-path'),choose=form.getByRole('button',{name:'폴더 선택'});
   await answer(false);await choose.focus();await page.keyboard.press('Enter');
-  await page.waitForFunction("document.activeElement?.textContent==='폴더 선택'&&[...document.querySelectorAll('dialog input')].every(input=>input.value)");
-  assert.deepEqual([await folder.inputValue(),await form.getByLabel('이름').inputValue()],[picked,'picked-shop']);
+  await folder.getByText(picked).waitFor();
+  assert.equal(await form.getByLabel('이름').inputValue(),'picked-shop');
   await answer(true);await choose.click();
   for(let i=0;i<100&&(await dialogs()).length<2;i++)await delay(50);
-  assert.equal(await folder.inputValue(),picked);
+  assert.equal(await folder.textContent(),picked);
 
   const start=(value:unknown)=>page.evaluate(options=>(globalThis as unknown as Page).agentWorldDesktop.pickFolder(options),value);
   assert.equal(await start({start:join(dir,'missing')}),null);
@@ -190,4 +195,50 @@ test('copied app carries the Linux tool sources used by a project without packag
   const [packed,source]=await Promise.all([runtime,root].map(async at=>JSON.parse(await readFile(join(at,'package.json'),'utf8'))));
   const {author,...expected}=source;assert.deepEqual(packed,expected);
  }finally{await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('the frame: its own title bar over a window that remembers its place and theme, and a failure page that can be moved',{skip:process.platform!=='win32',timeout:90000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-frame-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
+ const launch=async()=>{electron=await _electron.launch({executablePath:exe,env:environment(dir),cwd:dir});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});await page.locator('nav.side').waitFor({state:'attached',timeout:30000});return page;};
+ const quit=async()=>{const pid=await electron!.evaluate(()=>process.pid);await electron!.evaluate(({app})=>app.quit()).catch(()=>{});await gone(pid);await electron!.close().catch(()=>{});};
+ const windowState=()=>electron!.evaluate(({BrowserWindow,nativeTheme})=>{const w=BrowserWindow.getAllWindows()[0];return {bounds:w.getNormalBounds(),maximized:w.isMaximized(),minimum:w.getMinimumSize(),theme:nativeTheme.themeSource,background:w.getBackgroundColor().toLowerCase()};});
+ try{
+  let page=await launch();
+  // The tray's picture is read from inside the packaged archive: an empty one would leave no way to quit.
+  assert.equal(await electron!.evaluate(({app,nativeImage})=>nativeImage.createFromPath(app.getAppPath()+'/assets/icon.ico').isEmpty()),false);
+  // The page sees where Windows draws its buttons, and our bar leaves that room.
+  const bar=await page.evaluate("(()=>{const o=navigator.windowControlsOverlay,h=document.querySelector('.aw-title');return {overlay:o.visible,height:h.getBoundingClientRect().height,room:parseFloat(getComputedStyle(h).paddingRight),drag:getComputedStyle(h).webkitAppRegion,button:getComputedStyle(h.querySelector('button')).webkitAppRegion};})()") as {overlay:boolean;height:number;room:number;drag:string;button:string};
+  assert.deepEqual([bar.overlay,bar.height,bar.drag,bar.button],[true,40,'drag','no-drag']);assert.ok(bar.room>100,String(bar.room));
+  assert.deepEqual((await windowState()).minimum,[720,540]);
+  await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setBounds({x:60,y:40,width:1000,height:640}));
+  await page.getByRole('button',{name:'설정'}).or(page.getByRole('button',{name:'Settings'})).click();
+  await page.locator('.pick select').nth(1).selectOption('light');
+  await page.getByRole('button',{name:'목록 접기'}).or(page.getByRole('button',{name:'Hide list'})).click();
+  await delay(800);
+  const before=await windowState();assert.equal(before.theme,'light');assert.equal(before.background,'#f1f1f2');
+  const port=new URL(page.url()).port;
+  await quit();
+
+  page=await launch();
+  const after=await windowState();
+  assert.deepEqual(after.bounds,before.bounds);assert.deepEqual([after.theme,after.background,after.maximized],['light','#f1f1f2',false]);
+  assert.equal(new URL(page.url()).port,port);
+  await page.getByRole('button',{name:'목록 펼치기'}).or(page.getByRole('button',{name:'Show list'})).waitFor();
+  await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].maximize());await delay(800);
+  await quit();
+
+  page=await launch();
+  assert.equal((await windowState()).maximized,true);
+  const pid=await electron!.evaluate(()=>process.pid);
+  const rows=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command','Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'],{encoding:'utf8'})) as {ProcessId:number;ParentProcessId:number;Name:string}[];
+  const guard=rows.find(r=>r.ParentProcessId===pid&&r.Name==='job-guard.exe')!,backend=rows.find(r=>r.ParentProcessId===guard.ProcessId&&r.Name==='node.exe')!;
+  process.kill(backend.ProcessId);
+  await page.getByRole('heading',{name:'실행 오류',exact:true}).waitFor();
+  assert.equal(await page.evaluate("getComputedStyle(document.querySelector('header')).webkitAppRegion"),'drag');
+  await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());await delay(200);
+  assert.equal(await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false,'the failure page still closes');
+  await electron!.evaluate(({app})=>app.exit());await gone(pid);
+ }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+});
+test('the packaged tests leave the Start Menu as it was',{skip:process.platform!=='win32'},async()=>{
+ assert.deepEqual(await shortcuts(),shortcutsBefore);
 });

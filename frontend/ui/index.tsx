@@ -15,7 +15,8 @@ export function Switch({label, checked, onChange, disabled}: {label: ReactNode; 
     onChange={event => onChange(event.target.checked)} />{label}</label>;
 }
 /** Opens the folder dialog of the desktop app, and is absent without it. picked is not called after Cancel. */
-export function FolderButton({start, picked}: {start?: string; picked(folder: string): void}) {
+export function FolderButton({start, picked, failed: broke, kind = 'sec'}:
+  {start?: string; picked(folder: string): void; failed?(): void; kind?: 'pri' | 'sec'}) {
   const bridge = folderBridge(), words = useWords(common), [failed, setFailed] = useState(false);
   // The button stays enabled while the dialog is open: a disabled button would lose the focus.
   const button = useRef<HTMLButtonElement>(null), open = useRef(false), latest = useRef(picked);
@@ -28,14 +29,14 @@ export function FolderButton({start, picked}: {start?: string; picked(folder: st
     try {
       const folder = await bridge!.pickFolder(start ? {start} : {});
       if (folder !== null && button.current) latest.current(folder);
-    } catch {setFailed(true);}
+    } catch {setFailed(true); broke?.();}
     finally {
       open.current = false;
       button.current?.focus();
     }
   }
   return <div className="bar">
-    <button type="button" className="sec" ref={button} onClick={() => void pick()}>{words.chooseFolder}</button>
+    <button type="button" className={kind} ref={button} onClick={() => void pick()}>{words.chooseFolder}</button>
     {failed && <span role="alert" className="err sm">{words.pickFailed}</span>}
   </div>;
 }
@@ -109,12 +110,12 @@ export function Confirm({title, body, action, run, onClose}:
     <p className="mute">{body}</p></Form></Modal>;
 }
 /** A list row with its own rare actions behind one button. */
-export function RowMenu({name, current, open, actions, children}: {name: string; current?: boolean; open(): void;
+export function RowMenu({name, icon, current, open, actions, children}: {name: string; icon?: ReactNode; current?: boolean; open(): void;
   actions: {label: string; run(): void}[]; children?: ReactNode}) {
   const [shown, setShown] = useState(false), words = useWords(common);
   return <div className="item" onKeyDown={event => {if (event.key === 'Escape' && shown) {event.preventDefault(); event.stopPropagation(); setShown(false);}}}>
     <div className="bar tight"><button type="button" className={'grow' + (current ? ' cur' : '')} aria-current={current ? 'page' : undefined}
-      title={name} onClick={open}>{name}</button>
+      title={name} onClick={open}>{icon}<span className="aw-label">{name}</span></button>
       <button type="button" className="more" aria-expanded={shown} aria-label={words.menu(name)} onClick={() => setShown(!shown)}>⋯</button></div>
     {shown && <div className="actions">{actions.map(a => <Button key={a.label} className="sm" onClick={() => {setShown(false); a.run();}}>{a.label}</Button>)}</div>}
     {children}

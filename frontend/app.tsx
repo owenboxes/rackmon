@@ -1,4 +1,4 @@
-// The frame: the left list, settings at the bottom, and the screen the address names.
+// The frame: the title bar, the left list with settings at the bottom, and the screen the address names.
 import {useCallback, useEffect, useId, useRef, useState, type MouseEvent} from 'react';
 import type {AppEvent} from '../shared/app-api.js';
 import type {RuntimeSnapshot} from '../shared/workplace.js';
@@ -7,9 +7,11 @@ import {useConversations} from './chat/data.js';
 import {ChatList} from './chat/list.js';
 import {useAuth} from './core/auth.js';
 import {createClient} from './core/client.js';
-import {AppContext, useWords, type App} from './core/context.js';
+import {AppContext, useLoad, type App} from './core/context.js';
+import {inDesktop, tellTheme} from './core/desktop.js';
 import {watchEvents, watchWorkplace} from './core/live.js';
-import {applyLook, startLang, startTheme, writePref} from './core/prefs.js';
+import {applyLook, readPref, startLang, startTheme, writePref} from './core/prefs.js';
+import {PRODUCT} from './core/product.js';
 import {parseRoute, routeHash, type Route} from './core/route.js';
 import {common} from './i18n/common.js';
 import {dict} from './i18n/dict.js';
@@ -17,6 +19,10 @@ import {ProjectPage} from './project/project-page.js';
 import {RunPage} from './run/run-page.js';
 import {Settings} from './settings/settings.js';
 import {TeamPage} from './team/team-page.js';
+import {Icon} from './ui/icons.js';
+import {Search} from './ui/search.js';
+import {TitleBar} from './ui/title-bar.js';
+import {WorkHome} from './ui/work-home.js';
 import {WorkList} from './work-list.js';
 
 const api = createClient();
@@ -32,10 +38,11 @@ const phoneWords = dict({
   backToGraph: 'Back to graph', agentPanel: 'Selected session',
 });
 
+// A narrow desktop window keeps the desktop frame.
 function usePhone() {
-  const [phone, setPhone] = useState(() => typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches);
+  const [phone, setPhone] = useState(() => !inDesktop() && typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches);
   useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
+    if (inDesktop() || typeof matchMedia !== 'function') return;
     const query = matchMedia(PHONE_MEDIA);
     const update = () => setPhone(query.matches);
     update();
@@ -52,6 +59,8 @@ export function Root() {
   const [thread, setThread] = useState(() => ({turn: 0, conversation: route.view === 'chat' ? route.conversation : undefined}));
   const phone = usePhone();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(() => readPref('list') !== 'closed'), [searching, setSearching] = useState(false);
+  const toggleList = useCallback(() => setListOpen(open => {writePref('list', open ? 'closed' : 'open'); return !open;}), []);
   const [sheetOpen, setSheetOpen] = useState(false), [hasPanelContent, setHasPanelContent] = useState(false);
   const drawerId = useId();
   const menuBtnRef = useRef<HTMLButtonElement>(null), drawerCloseRef = useRef<HTMLButtonElement>(null), drawerRef = useRef<HTMLElement>(null);
@@ -81,6 +90,18 @@ export function Root() {
   useEffect(() => watchEvents(event => {for (const listener of listeners.current) listener(event);}), []);
   useEffect(() => watchWorkplace(api, setSnapshot, setConnected), []);
   useEffect(() => applyLook(lang, theme), [lang, theme]);
+  useEffect(() => tellTheme(theme), [theme]);
+
+  // Ctrl+K searches, Ctrl+B closes and opens the list. By key position, so they work with Korean input on.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || document.querySelector('dialog[open]:not(.aw-find)')) return;
+      if (event.code === 'KeyK') {event.preventDefault(); setSearching(open => !open);}
+      else if (event.code === 'KeyB' && !phone) {event.preventDefault(); toggleList();}
+    };
+    addEventListener('keydown', onKeyDown);
+    return () => removeEventListener('keydown', onKeyDown);
+  }, [phone, toggleList]);
 
   // Reset phone overlays when leaving phone layout or switching works.
   const runKey = route.view === 'run' ? `${route.project}:${route.goal}` : '';
@@ -179,10 +200,11 @@ export function Root() {
   if (route.view === 'chat' && route.conversation !== thread.conversation) setThread({turn: thread.turn + 1, conversation: route.conversation});
   const list = section(route) ?? lastList.current;
   lastList.current = list;
-  if (route.view === 'project' || route.view === 'build' || route.view === 'run') lastProject.current = route;
+  if (route.view === 'project' || route.view === 'build' || route.view === 'run' || route.view === 'work') lastProject.current = route;
 
-  const auth = useAuth(api, snapshot?.providers), chats = useConversations(api, snapshot);
-  const app: App = {api, lang, theme, route, navigate, snapshot, auth, chats, subscribe,
+  const auth = useAuth(api, snapshot?.providers), chats = useConversations(api, snapshot), projects = useProjects(subscribe);
+  const app: App = {api, lang, theme, route, navigate, snapshot, auth, chats, projects, subscribe,
+    openSearch: () => {setDrawerOpen(false); setSearching(true);},
     setLang: value => {writePref('lang', value); setLang(value);},
     setTheme: value => {writePref('theme', value); setTheme(value);},
     newChat: () => {setThread(old => ({turn: old.turn + 1, conversation: undefined})); navigate({view: 'chat'});},
@@ -193,7 +215,8 @@ export function Root() {
   const words = common[lang], pw = phoneWords[lang];
   const barTitle = route.view === 'chat' ? words.chat : route.view === 'settings' ? words.settings : words.work;
   return <AppContext.Provider value={app}>
-    <div className="aw" data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
+    <div className="aw" data-list={!phone && !listOpen ? 'closed' : undefined} data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
+      {!phone && <TitleBar listOpen={listOpen} toggle={toggleList} />}
       {phone && <header className="aw-bar">
         <button type="button" ref={menuBtnRef} className="aw-menu" aria-expanded={drawerOpen} aria-controls={drawerId}
           aria-label={pw.openMenu} onClick={() => setDrawerOpen(true)}>
@@ -203,9 +226,9 @@ export function Root() {
       </header>}
       {phone && drawerOpen && <div className="aw-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
       <nav id={drawerId} ref={drawerRef} className={'side' + (phone ? ' aw-drawer' : '') + (drawerOpen ? ' open' : '')}
-        hidden={phone && !drawerOpen} aria-label={phone ? pw.menu : undefined}>
+        hidden={phone ? !drawerOpen : !listOpen} aria-label={phone ? pw.menu : undefined}>
         {phone && <div className="aw-drawer-head">
-          <b>Agent World</b>
+          <b>{PRODUCT}</b>
           <button type="button" ref={drawerCloseRef} className="aw-drawer-close" aria-label={pw.closeMenu}
             onClick={() => setDrawerOpen(false)}>✕</button>
         </div>}
@@ -213,11 +236,11 @@ export function Root() {
           <button type="button" aria-current={section(route) === 'chat' ? 'page' : undefined}
             onClick={() => go({view: 'chat', conversation: thread.conversation}, false, phone)}>{words.chat}</button>
           <button type="button" aria-current={section(route) === 'work' ? 'page' : undefined}
-            onClick={() => go(lastProject.current, false, phone)}>{words.work}</button>
+            onClick={() => go(section(route) === 'work' ? {view: 'work'} : lastProject.current, false, phone)}>{words.work}</button>
         </div>
         {list === 'chat' ? <ChatList /> : <WorkList />}
         <button type="button" className={'end' + (route.view === 'settings' ? ' cur' : '')} aria-current={route.view === 'settings' ? 'page' : undefined}
-          onClick={() => navigate({view: 'settings'})}>{words.settings}</button>
+          onClick={() => navigate({view: 'settings'})}><Icon name="settings" /><span>{words.settings}</span></button>
       </nav>
       {sheetActive && <div className="aw-sheet-bar" role="region" aria-label={pw.agentPanel}>
         <button type="button" ref={sheetBackRef} className="aw-sheet-back" onClick={() => setSheetOpen(false)}>
@@ -234,10 +257,13 @@ export function Root() {
         {route.view === 'build' && <TeamPage key={route.project} projectId={route.project} />}
         {route.view === 'run' && <RunPage key={route.goal} projectId={route.project} goalId={route.goal} />}
       </main>
+      {searching && <Search onClose={() => setSearching(false)} />}
     </div>
   </AppContext.Provider>;
 }
-function WorkHome() {
-  const words = useWords(common);
-  return <><h1>Work</h1><div className="mute">{words.pickProject}</div></>;
+/** The projects, read once for the list, the title bar, the search and the Work home. */
+function useProjects(subscribe: App['subscribe']): App['projects'] {
+  const {data, error, reload} = useLoad('projects', async () => (await api.call('GET /api/projects')).projects);
+  useEffect(() => subscribe(event => {if (!event || event.type === 'project' || event.type === 'org') void reload();}), [subscribe, reload]);
+  return {items: data, error, reload};
 }

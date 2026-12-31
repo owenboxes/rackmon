@@ -19,3 +19,14 @@ export function loginSetting(app:Login,path:string,enabled?:boolean){
  if(enabled!==undefined)app.setLoginItemSettings({...options,openAtLogin:enabled});
  return enabled??app.getLoginItemSettings(options).openAtLogin;
 }
+// Entries made before the app set its own id are named after Electron. The same entry moves to today's name once,
+// and only if it starts this very exe: a copy of the app elsewhere never takes it over.
+export const OLD_LOGIN_NAME='electron.app.Electron';
+interface Entries {getLoginItemSettings(options:{path:string;args:string[]}):{launchItems?:{name:string;path:string;scope:string;enabled:boolean}[]};setLoginItemSettings(options:{openAtLogin:boolean;path?:string;args?:string[];enabled?:boolean;name?:string}):void}
+export function keepLoginEntry(app:Entries,path:string){
+ const options={path,args:['--hidden']};
+ const old=app.getLoginItemSettings(options).launchItems?.find(item=>item.name===OLD_LOGIN_NAME&&item.scope==='user'&&item.path.toLowerCase()===path.toLowerCase());
+ if(!old)return;
+ app.setLoginItemSettings({...options,openAtLogin:true,enabled:old.enabled});
+ app.setLoginItemSettings({openAtLogin:false,name:OLD_LOGIN_NAME});
+}
