@@ -1,5 +1,5 @@
 // What really runs for one work: the top coordinator, then teams and their agents, and the picked session.
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {GoalView, TaskView} from '../../shared/app-api.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
@@ -16,9 +16,14 @@ import {words} from './words.js';
 type Picked = {task: string | null; role: string} | null;
 /** The real server announces only goal status changes, so progress is read again while the work goes on. */
 const REFRESH = 3000;
+const PHONE_MEDIA = '(max-width: 779px), (max-height: 500px)';
+
+const Icon = ({path}: {path: string}) =>
+  <svg viewBox="0 0 16 16" aria-hidden="true" className="rn-ico"><path d={path} /></svg>;
 
 export function RunPage({projectId, goalId}: {projectId: string; goalId: string}) {
   const {api, navigate} = useApp(), t = useWords(words), shared = useWords(common);
+  const [expanded, setExpanded] = useState(false);
   const goal = useResource(`goal:${projectId}:${goalId}`,
     () => api.call('GET /api/projects/:id/goals/:goal', {params: {id: projectId, goal: goalId}}),
     event => event.type === 'goal' && event.project === projectId && event.goal === goalId);
@@ -33,67 +38,125 @@ export function RunPage({projectId, goalId}: {projectId: string; goalId: string}
     return () => clearInterval(timer);
   }, [active, reload]);
 
-  return <section data-screen="run" data-project={projectId} data-goal={goalId}>
+  return <section data-screen="run" data-project={projectId} data-goal={goalId} data-expanded={expanded ? 'true' : undefined}>
     <div className="tm-crumb"><Button onClick={() => navigate({view: 'project', project: projectId})} title={name}>{name}</Button>
       /<span>{goal.data?.text ?? t.work}</span></div>
     {goal.error !== undefined && <Failed error={goal.error} retry={() => void reload()} />}
     {org.error !== undefined && <Failed error={org.error} retry={() => void org.reload()} />}
     {goal.loading && <div className="mute sm" role="status">{shared.loading}</div>}
     {goal.data && <Work projectId={projectId} goal={goal.data} view={graph(goal.data, org.data ?? null)} names={roleNames(org.data ?? null)}
-      reload={reload} />}
+      reload={reload} expanded={expanded} setExpanded={setExpanded} />}
   </section>;
 }
 
-function Work({projectId, goal, view, names, reload}:
-  {projectId: string; goal: GoalView; view: Graph; names: Map<string, string>; reload(): Promise<unknown>}) {
+function Work({projectId, goal, view, names, reload, expanded, setExpanded}:
+  {projectId: string; goal: GoalView; view: Graph; names: Map<string, string>; reload(): Promise<unknown>;
+    expanded: boolean; setExpanded(open: boolean): void}) {
   const {api, lang, navigate} = useApp(), t = useWords(words), status = useWords(goalWords), queued = useQueueText();
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings')).data?.catalog;
   const [picked, setPicked] = useState<Picked>(null), [details, setDetails] = useState(false);
   const panel = useRef<HTMLElement>(null), action = useAction();
+  const savedScroll = useRef(0), wasExpanded = useRef(false);
+  const expandBtn = useRef<HTMLButtonElement>(null), backBtn = useRef<HTMLButtonElement>(null);
   const params = {id: projectId, goal: goal.id};
-  const pick = (next: Picked, open = false) => {
-    setPicked(next);
-    setDetails(open);
-    // Below the graph on a narrow window, so it is brought into view; live updates never scroll.
-    if (matchMedia('(max-width: 1000px)').matches) requestAnimationFrame(() => panel.current?.scrollIntoView({block: 'nearest'}));
-  };
-  const control = (route: 'POST /api/projects/:id/goals/:goal/stop' | 'POST /api/projects/:id/goals/:goal/resume') =>
-    void action.run(async () => {await api.call(route, {params, request: {}}); await reload();});
 
   const task = picked?.task ? goal.tasks.find(x => x.id === picked.task) : undefined;
   const agent = task?.agents.find(a => a.role === picked!.role);
   const team = task && view.teams.find(x => x.id === task.team);
+  const showTop = !!picked && picked.task === null;
+  const showAgent = !!(task && agent && team);
+  const hasPanel = showTop || showAgent;
+  const isExpanded = expanded && hasPanel;
+
+  useEffect(() => {if (expanded && !hasPanel) setExpanded(false);}, [expanded, hasPanel, setExpanded]);
+
+  useLayoutEffect(() => {
+    const main = panel.current?.closest('main') ?? document.querySelector<HTMLElement>('main.main');
+    if (isExpanded) {
+      if (main) main.scrollTop = 0;
+      backBtn.current?.focus();
+    } else if (wasExpanded.current) {
+      wasExpanded.current = false;
+      if (main) main.scrollTop = savedScroll.current;
+      if (hasPanel) expandBtn.current?.focus();
+    }
+  }, [isExpanded]);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches) return;
+      event.preventDefault();
+      setExpanded(false);
+    };
+    addEventListener('keydown', onKeyDown);
+    return () => removeEventListener('keydown', onKeyDown);
+  }, [isExpanded, setExpanded]);
+
+  const pick = (next: Picked, open = false) => {
+    setPicked(next);
+    setDetails(open);
+    // Below the graph on a narrow desktop window, so it is brought into view; live updates never scroll.
+    if (typeof matchMedia === 'function' && matchMedia('(max-width: 1000px)').matches && !matchMedia(PHONE_MEDIA).matches)
+      requestAnimationFrame(() => panel.current?.scrollIntoView({block: 'nearest'}));
+  };
+  const expand = () => {
+    const main = panel.current?.closest('main');
+    if (main) savedScroll.current = main.scrollTop;
+    wasExpanded.current = true;
+    setExpanded(true);
+  };
+  const shrink = () => setExpanded(false);
+  const closePanel = () => {setExpanded(false); setPicked(null);};
+  const control = (route: 'POST /api/projects/:id/goals/:goal/stop' | 'POST /api/projects/:id/goals/:goal/resume') =>
+    void action.run(async () => {await api.call(route, {params, request: {}}); await reload();});
+
   const shared = {projectId, goal, reload};
   const label: Label = id => names.get(id) ?? (id === view.top.id ? t.top : roleLabel(id, lang));
   const topText = [view.top.id && names.get(view.top.id), view.top.agent && AGENT_NAMES[view.top.agent]].filter(Boolean).join(' · ');
+  const controls = !isExpanded ? <div className="rn-panel-acts">
+    <button type="button" ref={expandBtn} className="rn-ib" aria-label={t.expand} title={t.expand} onClick={expand}>
+      <Icon path="M9.5 3H13v3.5M6.5 13H3V9.5M13 3 9 7M3 13l4-4" />
+    </button>
+    <button type="button" className="rn-ib" aria-label={t.closePanel} title={t.closePanel} onClick={closePanel}>
+      <Icon path="m4 4 8 8M12 4l-8 8" />
+    </button>
+  </div> : undefined;
 
   return <>
-    <div className="bar">
-      <h1 className="grow rn-title" title={goal.text}>{goal.text}</h1>
-      <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>
-      {isActive(goal.status) && <Button kind="sec" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/stop')}>{t.stop}</Button>}
-      {goal.status === 'stopped' && <Button kind="pri" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/resume')}>{t.resume}</Button>}
-      <Button kind="sec" onClick={() => navigate({view: 'build', project: projectId})}>{t.setUp}</Button>
+    <div className="rn-head">
+      <div className="bar">
+        <h1 className="grow rn-title" title={goal.text}>{goal.text}</h1>
+        <Status kind={statusKind(goal.status)}>{status[goal.status]}</Status>
+        {isActive(goal.status) && <Button kind="sec" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/stop')}>{t.stop}</Button>}
+        {goal.status === 'stopped' && <Button kind="pri" disabled={action.busy} onClick={() => control('POST /api/projects/:id/goals/:goal/resume')}>{t.resume}</Button>}
+        <Button kind="sec" onClick={() => navigate({view: 'build', project: projectId})}>{t.setUp}</Button>
+      </div>
+      <div className="mute sm">{t.usage}: <Money usd={goal.cost.usd} partial={goal.cost.partial} /></div>
     </div>
-    <div className="mute sm">{t.usage}: <Money usd={goal.cost.usd} partial={goal.cost.partial} /></div>
     {action.error !== null && <Failed error={action.error} />}
 
-    {goal.limit && <div className="note" role="status">{goal.status === 'stopped' ? t.limitStop : t.limitWait}
-      {goal.limit.resetsAt !== null && <> · {t.resets} <Time at={goal.limit.resetsAt} /></>}</div>}
-    {goal.queued && <div className="note" role="status">{queued(goal.queued)}</div>}
-    {goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className={'prewrap ' + (goal.status === 'failed' ? 'err' : 'note')}>{goal.reason}</div>}
-    {goal.status === 'failed' && <div className="bar"><span>{t.failedNext}</span>
-      <Button kind="sec" onClick={() => navigate({view: 'project', project: projectId})}>{t.toProject}</Button></div>}
-    {goal.status === 'unchecked' && <div className="note">{t.uncheckedNext}</div>}
-    {goal.status === 'stopped' && !goal.limit && <div className="mute sm">{t.stoppedNext}</div>}
-    {goal.summary && <div><b>{t.result}</b> <span className="prewrap">{goal.summary}</span></div>}
+    <div className="rn-banners">
+      {goal.limit && <div className="rn-banner rn-warn note" role="status">{goal.status === 'stopped' ? t.limitStop : t.limitWait}
+        {goal.limit.resetsAt !== null && <> · {t.resets} <Time at={goal.limit.resetsAt} /></>}</div>}
+      {goal.queued && <div className="rn-banner rn-warn note" role="status">{queued(goal.queued)}</div>}
+      {goal.status === 'failed' ? <div className="rn-banner rn-bad stack">
+        {goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className="err prewrap">{goal.reason}</div>}
+        <div className="bar"><span className="grow">{t.failedNext}</span>
+          <Button kind="sec" onClick={() => navigate({view: 'project', project: projectId})}>{t.toProject}</Button></div>
+      </div> : goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className="rn-banner rn-warn note prewrap">{goal.reason}</div>}
+      {goal.status === 'unchecked' && <div className="rn-banner rn-warn note">{t.uncheckedNext}</div>}
+      {goal.status === 'stopped' && !goal.limit && <div className="mute sm">{t.stoppedNext}</div>}
+      {goal.summary && <div className="rn-banner"><b>{t.result}</b> <span className="prewrap">{goal.summary}</span></div>}
+    </div>
 
     <Waiting {...shared} view={view} pick={pick} />
 
-    <div className="rn-cols">
+    <div className={'rn-cols' + (hasPanel ? ' rn-open' : '')}>
       <div className="rn-graph">
         <Tree label={t.graph} top={
-          <button type="button" className="tm-node tm-topnode rn-node" aria-pressed={!!picked && picked.task === null}
+          <button type="button" className="tm-node tm-topnode rn-node" aria-pressed={showTop}
             onClick={() => pick({task: null, role: view.top.id ?? ''})}>
             <b>{t.top}</b>
             {topText && <span className="mute sm">{topText}</span>}
@@ -102,14 +165,20 @@ function Work({projectId, goal, view, names, reload}:
           teams={view.teams.map(x => ({key: x.id, node: <TeamBox team={x} label={label} catalog={catalog} picked={picked} pick={pick} />}))} />
         {!view.teams.length && <div className="mute sm rn-center">{t.noTasks}</div>}
       </div>
-      <aside className="rn-panel" ref={panel} aria-label={!picked ? t.work : picked.task === null ? t.top : label(picked.role)}>
-        {picked && picked.task === null
-          ? <TopPanel {...shared} role={view.top.id} agent={topText} />
-          : task && agent && team
-            ? <AgentPanel key={`${task.id} ${agent.role}`} {...shared} label={label} task={task} agent={agent} team={team} catalog={catalog}
-                details={details} setDetails={setDetails} />
-            : <p className="mute">{t.pick}</p>}
-      </aside>
+      {hasPanel && <aside className="rn-panel" ref={panel} aria-label={showTop ? t.top : label(picked!.role)}>
+        {isExpanded && <div className="rn-expand-bar">
+          <button type="button" ref={backBtn} className="rn-back" onClick={shrink}>
+            <Icon path="M9.5 4 5.5 8l4 4" /><span>{t.backToGraph}</span>
+          </button>
+          <button type="button" className="rn-ib" aria-label={t.closePanel} title={t.closePanel} onClick={closePanel}>
+            <Icon path="m4 4 8 8M12 4l-8 8" />
+          </button>
+        </div>}
+        {showTop
+          ? <TopPanel {...shared} role={view.top.id} agent={topText} controls={controls} />
+          : <AgentPanel key={`${task!.id} ${agent!.role}`} {...shared} label={label} task={task!} agent={agent!} team={team!} catalog={catalog}
+              details={details} setDetails={setDetails} controls={controls} />}
+      </aside>}
     </div>
   </>;
 }

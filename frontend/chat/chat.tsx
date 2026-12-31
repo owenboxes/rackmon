@@ -156,7 +156,7 @@ export function Chat({conversation: id}: {conversation: string | undefined}) {
     {past.state === 'unsupported' && <div className="mute sm">{t.noHistory}</div>}
     {past.state === 'unreadable' && <div className="note sm">{t.unreadable}</div>}
     {gone && <div role="alert" className="err">{t.gone}</div>}
-    <div aria-live="polite"><Messages items={items} /></div>
+    <div className="chat-log" aria-live="polite"><Messages items={items} /></div>
     {approvals.map(request => <ApprovalCard key={request.id} request={request} />)}
     {desk?.terminalId && snapshot?.approvalNotices?.[desk.terminalId] && <div className="mute sm">{snapshot.approvalNotices[desk.terminalId]}</div>}
     {answering && <div className="mute sm" role="status">{t.answering}</div>}

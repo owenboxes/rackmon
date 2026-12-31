@@ -1,5 +1,5 @@
 // The picked session: what it does, its task, the orders already sent, a new order, the model and the details.
-import {useEffect, useState} from 'react';
+import {useEffect, useState, type ReactNode} from 'react';
 import type {AgentView, GoalView, OrderView, QueueInfo, TaskView} from '../../shared/app-api.js';
 import type {ModelSettingsView} from '../../shared/workplace.js';
 import {modelLabel} from '../chat/logic.js';
@@ -47,37 +47,49 @@ type Shared = {projectId: string; goal: GoalView; reload(): Promise<unknown>};
 /** What a role is called on this screen. */
 export type Label = (role: string) => string;
 
-export function TopPanel({projectId, goal, reload, role, agent}: Shared & {role: string | null; agent: string}) {
+export function TopPanel({projectId, goal, reload, role, agent, controls}: Shared & {role: string | null; agent: string; controls?: ReactNode}) {
   const t = useWords(words), status = useWords(goalWords);
   return <>
-    <h2>{t.top}</h2>
-    <div className="mute sm">{agent}</div>
+    <div className="rn-phead">
+      <div className="rn-phead-main">
+        <h2 className="rn-name">{t.top}</h2>
+        {agent && <div className="mute sm">{agent}</div>}
+      </div>
+      {controls}
+    </div>
     <div><Status kind={statusKind(goal.status)}>{status[goal.status]}</Status></div>
-    <h3>{t.asked}</h3>
-    <div className="prewrap rn-long">{goal.text}</div>
+    <div className="rn-card">
+      <h3>{t.asked}</h3>
+      <div className="prewrap rn-long">{goal.text}</div>
+    </div>
     {role && <><Orders orders={ordersFor(goal, role)} status={goal.status} />
       <OrderBox key={role} projectId={projectId} goal={goal} reload={reload} role={role} note={t.toTop} /></>}
   </>;
 }
 
-export function AgentPanel({projectId, goal, reload, label, task, agent, team, catalog, details, setDetails}:
-  Shared & {label: Label; task: TaskView; agent: AgentView; team: GraphTeam; catalog: Catalog; details: boolean; setDetails(open: boolean): void}) {
+export function AgentPanel({projectId, goal, reload, label, task, agent, team, catalog, details, setDetails, controls}:
+  Shared & {label: Label; task: TaskView; agent: AgentView; team: GraphTeam; catalog: Catalog; details: boolean; setDetails(open: boolean): void; controls?: ReactNode}) {
   const t = useWords(words), agents = useWords(agentWords), tasks = useWords(taskWords), queued = useQueueText();
   const coordinator = agent.role === team.coordinator;
   const after = task.after.map(id => goal.tasks.find(x => x.id === id)?.title ?? id);
   const risk = {low: t.riskLow, mid: t.riskMid, high: t.riskHigh}[task.risk];
   return <>
-    <div className="bar"><h2 className="grow rn-name">{label(agent.role)}</h2>{coordinator && <span className="rn-tag">{t.coordinator}</span>}</div>
+    <div className="rn-phead">
+      <div className="bar grow rn-phead-main"><h2 className="grow rn-name">{label(agent.role)}</h2>{coordinator && <span className="rn-tag">{t.coordinator}</span>}</div>
+      {controls}
+    </div>
     <div><Status kind={agentKind(agent.status, task.status)}>{agents[agent.status]}</Status></div>
     {agent.doing ? <div className="prewrap">{agent.doing}</div> : agent.status === 'idle' && <div className="mute">{t.idle}</div>}
 
-    <h3>{t.task}</h3>
-    <div className="rn-name"><b>{task.title}</b></div>
-    <div className="bar"><Status kind={statusKind(task.status)}>{tasks[task.status]}</Status>
-      <span className="mute sm">{risk} · {team.container ? t.container : t.host}</span></div>
-    {task.reason && <div className="note sm prewrap">{task.reason}</div>}
-    {task.queued && <div className="note sm">{t.queued}: {queued(task.queued)}</div>}
-    {after.length > 0 && <div className="mute sm rn-name">{t.after}: {after.join(', ')}</div>}
+    <div className="rn-card">
+      <h3>{t.task}</h3>
+      <div className="rn-name"><b>{task.title}</b></div>
+      <div className="bar"><Status kind={statusKind(task.status)}>{tasks[task.status]}</Status>
+        <span className="mute sm">{risk} · {team.container ? t.container : t.host}</span></div>
+      {task.reason && <div className="note sm prewrap">{task.reason}</div>}
+      {task.queued && <div className="note sm">{t.queued}: {queued(task.queued)}</div>}
+      {after.length > 0 && <div className="mute sm rn-name">{t.after}: {after.join(', ')}</div>}
+    </div>
 
     <Orders orders={ordersFor(goal, agent.role)} status={goal.status} />
     <OrderBox key={agent.role} projectId={projectId} goal={goal} reload={reload} role={agent.role}
