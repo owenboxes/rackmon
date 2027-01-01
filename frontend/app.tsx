@@ -17,6 +17,7 @@ import {parseRoute, routeHash, type Route} from './core/route.js';
 import {common, goalWords} from './i18n/common.js';
 import {dict} from './i18n/dict.js';
 import {ProjectPage} from './project/project-page.js';
+import {ModelsPage} from './models/models-page.js';
 import {RunPage} from './run/run-page.js';
 import {Settings} from './settings/settings.js';
 import {UpdateNotice} from './settings/updates.js';
@@ -30,7 +31,7 @@ import {WorkHome} from './ui/work-home.js';
 import {WorkList} from './work-list.js';
 
 const api = createClient();
-const section = (route: Route) => route.view === 'chat' ? 'chat' : route.view === 'settings' ? null : 'work';
+const section = (route: Route) => route.view === 'chat' ? 'chat' : route.view === 'settings' || route.view === 'models' ? null : 'work';
 const PHONE_MEDIA = '(max-width: 779px), (max-height: 500px)';
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
@@ -217,7 +218,7 @@ export function Root() {
       if (route.view === 'chat') go({view: 'chat', conversation}, true, true);
     }};
   const words = common[lang], pw = phoneWords[lang];
-  const barTitle = route.view === 'chat' ? words.chat : route.view === 'settings' ? words.settings : words.work;
+  const barTitle = route.view === 'chat' ? words.chat : route.view === 'settings' ? words.settings : route.view === 'models' ? words.models : words.work;
   // A question in the chat on screen is already in sight; one anywhere else is marked on the way to it.
   const needsYou = goalWords[lang]['needs-user'];
   const waiting = waitingChats(snapshot).some(d => route.view !== 'chat' || d.conversationId !== route.conversation);
@@ -249,6 +250,8 @@ export function Root() {
         <UpdateNotice open={() => navigate({view: 'settings'})} />
         {/* Mounted only where it can be seen: the title bar has its own while the list is shut. */}
         {(phone ? drawerOpen : listOpen) && <UsageDock place="list" />}
+        <button type="button" className={'aw-models-nav' + (route.view === 'models' ? ' cur' : '')} aria-current={route.view === 'models' ? 'page' : undefined}
+          onClick={() => navigate({view: 'models'})}><Icon name="models" /><span>{words.models}</span></button>
         <button type="button" className={'end' + (route.view === 'settings' ? ' cur' : '')} aria-current={route.view === 'settings' ? 'page' : undefined}
           onClick={() => navigate({view: 'settings'})}><Icon name="settings" /><span>{words.settings}</span></button>
       </nav>
@@ -261,6 +264,7 @@ export function Root() {
         {!connected && <div role="status" className="note sm">{words.reconnecting}</div>}
         {/* Chat stays mounted so what was typed and the open run are kept while other screens show. */}
         <div className="aw-chat-wrap" hidden={route.view !== 'chat'}><Chat key={thread.turn} conversation={thread.conversation} /></div>
+        {route.view === 'models' && <ModelsPage />}
         {route.view === 'settings' && <Settings />}
         {route.view === 'work' && <WorkHome />}
         {route.view === 'project' && <ProjectPage key={route.project} projectId={route.project} />}

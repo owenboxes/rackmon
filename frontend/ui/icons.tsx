@@ -10,6 +10,7 @@ const PATHS = {
   find: <><circle cx="7" cy="7" r="4" /><path d="m10 10 3 3" /></>,
   folder: <path d="M2 5V4a1 1 0 0 1 1-1h3l1.5 2H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />,
   chat: <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />,
+  models: <path d="M8 2.2 13.5 5.2v5.6L8 13.8 2.5 10.8V5.2zM2.5 5.2 8 8.2l5.5-3M8 8.2v5.6" />,
   settings: <><path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7" /><circle cx="11" cy="5" r="1.5" /><circle cx="5" cy="11" r="1.5" /></>,
 };
 export const Icon = ({name}: {name: keyof typeof PATHS}) => <svg className="aw-icon" viewBox="0 0 16 16" aria-hidden="true">{PATHS[name]}</svg>;

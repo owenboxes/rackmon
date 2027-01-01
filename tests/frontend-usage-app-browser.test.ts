@@ -58,13 +58,15 @@ const shot = async (page: Page, name: string) => {
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 const RUN = `#run/${FAKE_PROJECT}/${encodeURIComponent('goal:g-run')}`;
 
-/** The rows stand directly above 설정, and both are inside the window. */
+/** The rows stand directly above 모델, with 설정 under it, and all are inside the window. */
 async function aboveSettings(page: Page, height: number) {
   const dock = page.locator('.side .usage-list');
   await dock.locator('.usage-value').first().waitFor();
-  const [rows, settings] = [await box(dock), await box(page.locator('.side .end'))];
-  const gap = settings.y - (rows.y + rows.height);
-  assert.ok(gap >= 0 && gap <= 4, `directly above settings: ${gap}`);
+  const [rows, models, settings] = [await box(dock), await box(page.locator('.side .aw-models-nav')), await box(page.locator('.side .end'))];
+  const gap = models.y - (rows.y + rows.height);
+  assert.ok(gap >= 0 && gap <= 4, `directly above models: ${gap}`);
+  const below = settings.y - (models.y + models.height);
+  assert.ok(below >= 0 && below <= 4, `models directly above settings: ${below}`);
   assert.ok(settings.y + settings.height <= height, `settings on screen: ${settings.y + settings.height} of ${height}`);
 }
 

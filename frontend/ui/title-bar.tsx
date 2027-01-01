@@ -22,7 +22,7 @@ export function TitleBar({listOpen, waiting, toggle}: {listOpen: boolean; waitin
       {route.view === 'project' ? <b>{projects.items?.find(p => p.id === route.project)?.name}</b> : <>
         <button type="button" onClick={() => navigate({view: 'project', project: route.project})}>{projects.items?.find(p => p.id === route.project)?.name}</button>
         <span aria-hidden="true">/</span><b>{route.view === 'build' ? t.team : t.work}</b></>}
-    </> : <b>{route.view === 'chat' ? shared.chat : route.view === 'settings' ? shared.settings : shared.work}</b>}</nav>
+    </> : <b>{route.view === 'chat' ? shared.chat : route.view === 'settings' ? shared.settings : route.view === 'models' ? shared.models : shared.work}</b>}</nav>
     {!listOpen && <UsageDock place="bar" />}
   </header>;
 }
