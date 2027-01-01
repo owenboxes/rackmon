@@ -1,8 +1,8 @@
 // Explicit real-install acceptance test. Never included in npm test or a product package.
 // In desktop/, from PowerShell (Git Bash's tar cannot read C: paths): node ../node_modules/tsx/dist/cli.mjs tests/f28-install.ts
 // Every install has a throwaway app id, names and folders. Old versions are built from their own sources, the new one from
-// a copy of this worktree (uncommitted changes included). F28_ONLY=id,id runs some scenarios; F28_KEEP=1 keeps the setups,
-// and F28_STAMP with F28_FEED_PORT (printed at the start) uses them again.
+// a copy of this worktree (uncommitted changes included). F28_ONLY=id,id runs some scenarios and builds only the versions
+// they use; F28_KEEP=1 keeps the setups, and F28_STAMP with F28_FEED_PORT (printed at the start) uses them again.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -10,10 +10,10 @@ import {mkdtemp,mkdir,readFile,writeFile,cp,rm,readdir,stat,realpath} from 'node
 import {tmpdir} from 'node:os';
 import {join,resolve,basename,dirname,relative,isAbsolute} from 'node:path';
 import {createServer} from 'node:http';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {_electron,type ElectronApplication,type Page} from 'playwright-core';
 import {snapshot,installerGuid} from './f28-safety.js';
-import {extractFile} from '@electron/asar';
+import {extractFile,uncache} from '@electron/asar';
 import {PRODUCT} from '../product.js';
 const execute=promisify(execFile),root=resolve('..');
 const delay=(ms=200)=>new Promise(done=>setTimeout(done,ms));
@@ -59,7 +59,12 @@ async function build(version:Version){
  else{await cp(join(root,'node_modules'),join(copy,'node_modules'),{recursive:true});await cp(resolve('node_modules'),join(copy,'desktop/node_modules'),{recursive:true});}
  const edit=async(file:string,change:(text:string)=>string)=>{const path=join(copy,file);await writeFile(path,change(await readFile(path,'utf8')));};
  await edit('desktop/package.json',text=>{const pkg=JSON.parse(text);assert.equal(pkg.version,version,'source version');pkg.name=dataName;return JSON.stringify(pkg);});
- await edit('desktop/main.ts',text=>{
+ // The folder names: in main.ts up to 0.4.2. Since the mac support the window's is in desktop/platform.ts and the
+ // service's in backend/platform.ts, which the window and the whole backend read.
+ if(version==='0.5.0'){
+  await edit('desktop/platform.ts',text=>swap(text,"'agent-world-desktop'",JSON.stringify(profileName)));
+  await edit('backend/platform.ts',text=>swap(text,"'agent-world'",JSON.stringify(dataName)));
+ }else await edit('desktop/main.ts',text=>{
   text=swap(swap(text,"'agent-world-desktop'",JSON.stringify(profileName)),"'agent-world'",JSON.stringify(dataName));
   if(version==='0.4.0')text=swap(text,'const locked=',`app.setName(${JSON.stringify(name)});app.setAppUserModelId(${JSON.stringify(legacy)});\nconst locked=`);
   return text;
@@ -76,11 +81,16 @@ async function build(version:Version){
  await run(process.execPath,[join(copy,'node_modules/tsx/dist/cli.mjs'),'package.ts'],join(copy,'desktop'));
  const release=join(copy,'desktop/release'),main=extractFile(join(release,'win-unpacked/resources/app.asar'),'build/main.cjs').toString();
  assert.ok(main.includes(profileName)&&!/["']agent-world(-desktop)?["']/.test(main)&&!/["']org\.agentworld\.desktop["']/.test(main),'the built app has only throwaway identities');
+ if(version==='0.5.0'){
+  const service=await readFile(join(release,'win-unpacked/resources/runtime/backend/platform.mjs'),'utf8');
+  assert.ok(service.includes(dataName)&&!/["'`]agent-world["'`]/.test(service),'the built service has only the throwaway data folder');
+ }
  const setup=join(release,(await readdir(release)).find(n=>n.endsWith('-Setup.exe'))!);
  if(process.env.F28_KEEP){await mkdir(dirname(saved),{recursive:true});await cp(setup,saved);}
  return setup;
 }
-let setups:Record<Version,string>;
+const setups:Partial<Record<Version,string>>={};
+const setupOf=(v:Version)=>{const setup=setups[v];assert.ok(setup,'the scenario does not say that it uses '+v);return setup;};
 
 // ---- Installing and running
 /** First install, silent, into a chosen folder. */
@@ -96,8 +106,8 @@ async function byHand(setup:string){
 async function launch(folder:string,name:string){await guard();app=await _electron.launch({executablePath:helper,args:['--hidden'],cwd:folder,env:{...env,F28_EXE:join(folder,name+'.exe')} as Record<string,string>,timeout:90000});const page=await app.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:/,{timeout:90000});await page.waitForLoadState('domcontentloaded');return page;}
 async function close(){if(app){await app.evaluate(({app})=>app.quit());await app.close().catch(()=>{});app=undefined;}await wait(processes,v=>v.length===0);await guard();}
 /** Only processes of the test's own program folder. The command line stays in PowerShell. */
-async function processes():Promise<{path:string;updated:boolean}[]>{
- return JSON.parse(await ps(`ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {@{path=$_.ExecutablePath;updated=[bool]($_.CommandLine -match '(^| )--updated( |$)')}})`)||'[]');
+async function processes():Promise<{pid:number;path:string;updated:boolean}[]>{
+ return JSON.parse(await ps(`ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {@{pid=$_.ProcessId;path=$_.ExecutablePath;updated=[bool]($_.CommandLine -match '(^| )--updated( |$)')}})`)||'[]');
 }
 async function stopTest(){
  await ps(`Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue};exit 0`);
@@ -110,6 +120,12 @@ interface Found {uninstall:string[];links:{name:string;target:string}[];run:{nam
 async function found():Promise<Found>{
  return JSON.parse(await ps(`$u=@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -like '*f28 ${stamp}*'} | ForEach-Object {[string]$_.DisplayName});$sh=New-Object -ComObject WScript.Shell;$l=@(foreach($r in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){Get-ChildItem -LiteralPath $r -Recurse:($r.EndsWith('\\Programs')) -Filter '*.lnk' -File -ErrorAction SilentlyContinue | ForEach-Object {$t=$sh.CreateShortcut($_.FullName).TargetPath;if($_.Name -like '*f28 ${stamp}*' -or ($t -and $t.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase))){@{name=$_.Name;target=$t}}}});$k=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue;$v=@($k.PSObject.Properties | Where-Object {$_.Name -like '*f28.${stamp}*' -or ([string]$_.Value).Contains('${parent}\\')} | ForEach-Object {@{name=$_.Name;value=[string]$_.Value}});ConvertTo-Json -Compress -Depth 4 -InputObject @{uninstall=$u;links=$l;run=$v}`));
 }
+/** The version of the app in a folder. The reader keeps an archive's header, and an update under the same name writes a
+ *  new archive to the same path. */
+function versionIn(folder:string):string{
+ const archive=join(folder,'resources/app.asar');uncache(archive);
+ return JSON.parse(extractFile(archive,'package.json').toString()).version;
+}
 /** One uninstall entry, one app folder, two shortcuts and (login) one login entry, all of this version's name. */
 async function counts(version:Version,login:string|null){
  const f=await found(),name=names[version],exe=exeOf(version);
@@ -118,7 +134,7 @@ async function counts(version:Version,login:string|null){
  assert.ok(await exists(exe),'the app is in it');
  assert.deepEqual(f.links.map(l=>[l.name,l.target.toLowerCase()]),[[name+'.lnk',exe.toLowerCase()],[name+'.lnk',exe.toLowerCase()]],'desktop and Start menu shortcuts');
  assert.deepEqual(f.run.map(r=>[r.name,r.value.toLowerCase()]),login?[[login,`"${exe}" --hidden`.toLowerCase()]]:[],'login start entry');
- assert.equal(JSON.parse(extractFile(join(folderOf(version),'resources/app.asar'),'package.json').toString()).version,version,'installed version');
+ assert.equal(versionIn(folderOf(version)),version,'installed version');
  return {uninstallEntries:1,appFolders:1,emptyOldFolders:0,shortcutsToNewExe:2,loginEntry:login?(login===appId?'app id, this exe':'old name, this exe'):'none'};
 }
 async function uninstall(folder:string){
@@ -135,46 +151,59 @@ async function clean(){
 async function reset(){await clean();assert.deepEqual(await found(),{uninstall:[],links:[],run:[]},'clean start');await mkdir(parent,{recursive:true});}
 
 // ---- The user's data
-async function read(page:Page,id:string){
- const state=await page.evaluate(async id=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json());return {projects:JSON.stringify(projects),goals:JSON.stringify(goals),lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},id);
+async function read(page:Page,id:string,chat?:string){
+ const state=await page.evaluate(async({id,chat})=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json()),chats=chat?{list:await fetch('/api/local-chats',{headers}).then(r=>r.json()),view:await fetch('/api/local-chats/'+chat,{headers}).then(r=>r.json())}:null;return {projects:JSON.stringify(projects),goals:JSON.stringify(goals),chats,lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},{id,chat:chat??''});
  const window=await readFile(join(profile,'window.json'),'utf8').then(JSON.parse).catch(()=>({})) as {theme?:string};
- return {project:state.projects.includes(id),finishedRecord:state.goals.includes('goal:f28-finished'),lang:state.lang,theme:state.theme,windowTheme:window.theme??null};
+ return {project:state.projects.includes(id),finishedRecord:state.goals.includes('goal:f28-finished'),lang:state.lang,theme:state.theme,windowTheme:window.theme??null,...(chat?{chats:state.chats}:{})};
 }
 /** A clean install of an old version with a project, a finished record, language, theme and login start; left running. */
-async function seed(version:'0.4.0'|'0.4.1'){
+async function seed(version:'0.4.0'|'0.4.1'|'0.4.2'){
  await reset();const folder=folderOf(version),name=names[version];
- await install(setups[version],folder);let page=await launch(folder,name);
+ await install(setupOf(version),folder);let page=await launch(folder,name);
  await app!.evaluate(({app})=>app.setLoginItemSettings({openAtLogin:true,path:process.execPath,args:['--hidden']}));
  // Create the project with the real API; credentials remain within the renderer.
  const repo=join(dir,'f28-project-'+(++seeds));await mkdir(repo);
  const project=await page.evaluate(async repo=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const response=await fetch('/api/projects',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-agent-world-token':token},body:JSON.stringify({name:'f28 project',rootCwd:repo})});if(!response.ok)throw Error('project create failed');return response.json();},repo) as {id:string};
  const own=join(data,'projects',createHash('sha256').update(project.id).digest('hex'),'goals');await mkdir(own,{recursive:true});
  await writeFile(join(own,'f28-finished.json'),JSON.stringify({id:'goal:f28-finished',tenant:'tenant:f28',text:'f28 finished record',check:[],base:'f28',order:1,status:'done',round:1,attempts:0,errors:[],replanned:false,answers:[],rows:[],usage:{calls:0,tokens:0,usd:0,partial:false}}));
+ // A chat with a model on this PC, as the app saves one. Reading it back asks no model.
+ const chat=version==='0.4.2'?randomUUID():undefined;
+ if(chat){
+  await mkdir(join(data,'local-chats'),{recursive:true});
+  await writeFile(join(data,'local-chats',chat+'.json'),JSON.stringify({version:1,id:chat,model:'f28-model:latest',customName:'f28 chat',lastUsedAt:'2026-01-01T00:00:00.000Z',from:0,noticeAt:null,key:null,messages:[{role:'user',text:'f28 question'},{role:'assistant',text:'f28 answer',state:'done'}]}));
+ }
  await page.evaluate(async()=>{localStorage.setItem('agent-world.lang','en');localStorage.setItem('agent-world.theme','dark');await (window as unknown as {agentWorldDesktop?:{setTheme?(value:string):Promise<void>}}).agentWorldDesktop?.setTheme?.('dark');});
  // A restart, so that the values are on disk before anything ends the app by force.
  await close();page=await launch(folder,name);
- const kept=await read(page,project.id);assert.ok(kept.project&&kept.finishedRecord,'seeded');
+ const kept=await read(page,project.id,chat);assert.ok(kept.project&&kept.finishedRecord,'seeded');
+ if(chat)assert.ok(JSON.stringify(kept.chats).includes('f28 answer'),'the old app reads the chat');
  // 0.4.0 takes a new port, so a new web origin, at every start: it forgets language and theme by itself.
  assert.deepEqual([kept.lang,kept.theme,kept.windowTheme],version==='0.4.0'?[null,null,null]:['en','dark','dark'],'settings after a restart of the old app');
- return {page,id:project.id,kept,login:version==='0.4.0'?legacy:appId};
+ return {page,id:project.id,chat,kept,login:version==='0.4.0'?legacy:appId};
 }
 /** The new app, started by the test: its name, version, screen title and the data of before. */
-async function newApp(id:string,kept:unknown){
+async function newApp(id:string,kept:unknown,chat?:string){
  const page=await launch(folderOf('0.5.0'),names['0.5.0']);
  assert.equal(await app!.evaluate(({app})=>app.getName()),names['0.5.0'],'new name');
  assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.5.0');
  assert.equal(await page.title(),PRODUCT,'window title');
- const after=await read(page,id);assert.deepEqual(after,kept,'project, record, language and theme kept');
+ const after=await read(page,id,chat);assert.deepEqual(after,kept,'project, record, language, theme and any chat kept');
  await close();return after;
 }
 
 // ---- Scenarios
+/** What the user does in the old app: look for the update and download it, then let it install. */
+async function download(page:Page){
+ payload=await readFile(setupOf('0.5.0'));
+ const state=await page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();}) as {phase:string};
+ assert.equal(state.phase,'downloaded','test feed download must complete');
+}
+async function installUpdate(page:Page){
+ await page.evaluate(()=>void (window as unknown as {agentWorldDesktop:{installUpdate():Promise<unknown>}}).agentWorldDesktop.installUpdate());app=undefined;
+}
 async function inApp(){
  const old=await seed('0.4.1');const baseline=await counts('0.4.1',old.login);
- payload=await readFile(setups['0.5.0']);
- const state=await old.page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();}) as {phase:string};
- assert.equal(state.phase,'downloaded','test feed download must complete');
- await old.page.evaluate(()=>void (window as unknown as {agentWorldDesktop:{installUpdate():Promise<unknown>}}).agentWorldDesktop.installUpdate());app=undefined;
+ await download(old.page);await installUpdate(old.page);
  // The test starts nothing from here: the new app has to appear by itself.
  const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf('0.5.0'))),180000);
  assert.equal(await title(),PRODUCT,'the restarted app serves the new name');
@@ -184,11 +213,30 @@ async function inApp(){
  await stopTest();const kept=await newApp(old.id,old.kept);
  return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.5.0',old.login),kept};
 }
+/** The published 0.4.2 updates itself. Both have one name, so the folder, exe and shortcuts must stay the only ones. */
+async function inAppSameName(){
+ const old=await seed('0.4.2');const baseline=await counts('0.4.2',old.login);
+ await download(old.page);
+ const oldIds=new Set((await processes()).map(p=>p.pid));assert.ok(oldIds.size,'the old app runs');
+ await installUpdate(old.page);
+ // The test starts nothing from here. The exe has the old one's path, so the restart is a process that was not there
+ // before, with none of the old processes left, of an install that says 0.5.0. The archive is not opened before that:
+ // the installer is still replacing it.
+ const restarted=await wait(async()=>{
+  const running=await processes(),fresh=running.some(p=>same(p.path,exeOf('0.5.0')))&&running.every(p=>!oldIds.has(p.pid));
+  return {running,version:fresh?versionIn(folderOf('0.5.0')):''};
+ },v=>v.version==='0.5.0',180000);
+ assert.equal(await title(),PRODUCT,'the restarted app serves its screen');
+ const startedWithUpdatedFlag=[...restarted.running,...await processes()].some(p=>p.updated);
+ const after=await counts('0.5.0',old.login);
+ await stopTest();const kept=await newApp(old.id,old.kept,old.chat);
+ return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.5.0',old.login),kept};
+}
 async function hand(version:'0.4.0'|'0.4.1',running:boolean){
  const old=await seed(version);if(!running)await close();
  const baseline=await counts(version,old.login);
  assert.equal((await processes()).some(p=>same(p.path,exeOf(version))),running,'old app '+(running?'runs':'is closed')+' before setup');
- const dialogs=await byHand(setups['0.5.0']);
+ const dialogs=await byHand(setupOf('0.5.0'));
  if(running){await app!.close().catch(()=>{});app=undefined;}
  assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names['0.5.0'])),'the setup names the new product: '+dialogs.join(' || '));
  // The wizard has no "run the app" box (runAfterFinish: false), so nothing of the app runs when it ends.
@@ -199,30 +247,32 @@ async function hand(version:'0.4.0'|'0.4.1',running:boolean){
 }
 async function fresh(){
  await reset();const folder=folderOf('0.5.0'),name=names['0.5.0'];
- await install(setups['0.5.0'],folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
+ await install(setupOf('0.5.0'),folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
  const installed=await counts('0.5.0',null);await uninstall(folder);
  const f=await found();assert.deepEqual(f,{uninstall:[],links:[],run:[]},'uninstall leaves no entry or shortcut');
  assert.deepEqual(await readdir(folder).catch(()=>[]),[],'uninstall leaves no file');
  return {installed,uninstalled:f,dataKept:await exists(data)};
 }
-const scenarios:[id:string,check:string,run:()=>Promise<object>][]=[
- ['inapp','in-app update 0.4.1 to 0.5.0 under the new name',inApp],
- ['closed','by hand, 0.4.1, app closed',()=>hand('0.4.1',false)],
- ['running','by hand, 0.4.1, app running',()=>hand('0.4.1',true)],
- ['closed40','by hand, 0.4.0, app closed',()=>hand('0.4.0',false)],
- ['running40','by hand, 0.4.0, app running',()=>hand('0.4.0',true)],
- ['fresh','fresh install, start and uninstall',fresh],
+// uses: the versions a scenario installs; no other is built.
+const scenarios:[id:string,check:string,uses:Version[],run:()=>Promise<object>][]=[
+ ['inapp','in-app update 0.4.1 to 0.5.0 under the new name',['0.4.1','0.5.0'],inApp],
+ ['inapp42','in-app update of the published 0.4.2 to 0.5.0 under the same name',['0.4.2','0.5.0'],inAppSameName],
+ ['closed','by hand, 0.4.1, app closed',['0.4.1','0.5.0'],()=>hand('0.4.1',false)],
+ ['running','by hand, 0.4.1, app running',['0.4.1','0.5.0'],()=>hand('0.4.1',true)],
+ ['closed40','by hand, 0.4.0, app closed',['0.4.0','0.5.0'],()=>hand('0.4.0',false)],
+ ['running40','by hand, 0.4.0, app running',['0.4.0','0.5.0'],()=>hand('0.4.0',true)],
+ ['fresh','fresh install, start and uninstall',['0.5.0'],fresh],
 ];
 const reason=(error:unknown)=>{const message=(error as Error).message;return (message.startsWith('Command failed:')?'external test command failed, exit '+(error as {code?:unknown}).code:message).replaceAll(dir,'<temporary>').replaceAll(root,'<workspace>').slice(0,1500);};
 const report=(row:Record<string,unknown>)=>{results.push(row);console.log(JSON.stringify(row));};
 try{
+ const only=process.env.F28_ONLY?.split(','),chosen=scenarios.filter(([id])=>!only||only.includes(id));
+ assert.equal(chosen.length,only?new Set(only).size:scenarios.length,'F28_ONLY names a scenario that is not there');
  await run('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+helper,resolve('tests/f28-desktop.cs')]);
- const versions=Object.keys(names) as Version[],built=await Promise.all(versions.map(build));
- setups=Object.fromEntries(versions.map((v,i)=>[v,built[i]!])) as Record<Version,string>;
+ const versions=[...new Set(chosen.flatMap(([,,uses])=>uses))];
+ await Promise.all(versions.map(async version=>{setups[version]=await build(version);}));
  report({check:'build',status:'가능',appId,dataFolder:dataName,versions:versions.map(version=>({version,source:sources[version],name:names[version]}))});
- const only=process.env.F28_ONLY?.split(',');
- for(const [id,check,scenario] of scenarios){
-  if(only&&!only.includes(id))continue;
+ for(const [,check,,scenario] of chosen){
   try{report({check,status:'가능',...await scenario()});}
   catch(error){if(changedProduction)throw error;report({check,status:'불가',reason:reason(error)});process.exitCode=1;}
  }
