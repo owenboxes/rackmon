@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import type {AppOrg} from '../shared/app-api.js';
 import {validateOrg, type Org} from '../shared/org.mjs';
 import {coordinatorTeams, resolvePatch, validatePatch} from '../shared/patch.mjs';
-import {addTeam, applyDraft, patchIssues, patchTenant, readDraft, rebase, type Draft} from '../frontend/team/logic.js';
-import {addBranch, addClassify, connect, coordinatorTargets, drawn, easyWiring, emptyWiring, isEmpty, removeBranch, removeModule,
-  setCoordinatorTeam, setDestination, splitByDifficulty, teamCables, toPatch, withoutTeams, type Wiring} from '../frontend/patch/logic.js';
+import {addTeam, addTeamBelow, applyDraft, patchIssues, patchTenant, pickReviewer, presetDraft, readDraft, rebase, upperRefusal,
+  type Draft} from '../frontend/team/logic.js';
+import {addBranch, addClassify, addReview, connect, coordinatorTargets, drawn, easyWiring, emptyWiring, isEmpty, lowerOf, removeBranch, removeModule,
+  reviewChains, reviewLimit, setCoordinatorTeam, setDestination, setReviewLimit, setReviewTeam, setUpper, splitByDifficulty, teamCables, toPatch,
+  withoutTeams, type Wiring} from '../frontend/patch/logic.js';
 import {BRANCHES} from '../scripts/classify-eval.mjs';
 import {explain} from '../frontend/patch/words.js';
 
@@ -161,4 +163,190 @@ test('every rule the screen can break reads in both languages with names instead
     }
   }
   assert.ok(seen >= cases.length);
+});
+
+// ---- Review and teams below a team (P4)
+const NAMES = ['dev', 'docs', 'api'];
+const T = NAMES.map(n => 'team:' + n);
+/** Three teams, each led by Claude on the default model. */
+const led = (patch?: Wiring): AppOrg => ({version: 1, tenants: [{id: 'tenant:main', name: '메인',
+  topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, teams: NAMES.map(name => (
+    {id: 'team:' + name, name, owns: [name], container: false, coordinator: {id: `role:${name}-lead`, kind: 'team-coordinator' as const, agent: 'claude' as const},
+      members: [{id: 'role:' + name, kind: 'worker' as const, agent: 'codex' as const}]})),
+  ...(patch ? {patch: toPatch(patch)} : {})}]});
+const REVIEWER = {name: '검토', agent: 'antigravity' as const};
+const runs = (wiring: Wiring) => assert.deepEqual(validatePatch(toPatch(wiring), patchTenant(readDraft(led()))), []);
+const chainsOf = (wiring: Wiring) => Object.fromEntries(reviewChains(wiring, T));
+const review = (wiring: Wiring, targets: string[]) => addReview(wiring, T, targets, REVIEWER).wiring;
+const under = (wiring: Wiring, team: string, upper: string | null) => setUpper(wiring, T, team, upper);
+const sorted = (list: {from: string; out?: string; to: string}[]) => list.map(c => `${c.from}${c.out ? '.' + c.out : ''}>${c.to}`).sort();
+
+test('a review of one team stands between it and merge, and sends work back twice at most unless set', () => {
+  const {wiring, id} = addReview(emptyWiring(), T, ['team:dev'], REVIEWER);
+  runs(wiring);
+  assert.equal(id, 'review:1');
+  assert.deepEqual(wiring.cables, [{from: 'team:dev', to: 'review:1'}, {from: 'review:1', out: 'back', to: 'maker', limit: 2}]);
+  assert.deepEqual(chainsOf(wiring), {'team:dev': ['review:1'], 'team:docs': [], 'team:api': []});
+  assert.equal(reviewLimit(setReviewLimit(wiring, id, 5), id), 5);
+  // A second one of the same team comes first, so the other teams of the earlier one are left as they were.
+  const both = review(review(emptyWiring(), ['team:dev', 'team:docs']), ['team:dev']);
+  runs(both);
+  assert.deepEqual(chainsOf(both), {'team:dev': ['review:2', 'review:1'], 'team:docs': ['review:1'], 'team:api': []});
+});
+
+test('a review of every team goes after what each already passes', () => {
+  const all = review(emptyWiring(), T);
+  runs(all);
+  assert.deepEqual(Object.values(chainsOf(all)), [['review:1'], ['review:1'], ['review:1']]);
+  // Teams that pass different reviews get the new one at their end.
+  const mixed = review(review(emptyWiring(), ['team:dev']), T);
+  runs(mixed);
+  assert.deepEqual(chainsOf(mixed), {'team:dev': ['review:1', 'review:2'], 'team:docs': ['review:2'], 'team:api': ['review:2']});
+});
+
+test('removing a review closes the gap it leaves, in the middle of two as well', () => {
+  const two = review(review(emptyWiring(), T), T);
+  assert.deepEqual(chainsOf(two)['team:dev'], ['review:1', 'review:2']);
+  const first = removeModule(two, 'review:1'), second = removeModule(two, 'review:2');
+  runs(first);
+  runs(second);
+  assert.deepEqual(Object.values(chainsOf(first)), [['review:2'], ['review:2'], ['review:2']]);
+  assert.deepEqual(Object.values(chainsOf(second)), [['review:1'], ['review:1'], ['review:1']]);
+  assert.ok(isEmpty(removeModule(first, 'review:2')));
+});
+
+test('whose results a review looks at is set team by team; what one way out cannot say is refused', () => {
+  const one = review(emptyWiring(), ['team:dev']);
+  const two = setReviewTeam(one, T, 'review:1', 'team:docs', true)!;
+  runs(two);
+  assert.deepEqual(chainsOf(two), {'team:dev': ['review:1'], 'team:docs': ['review:1'], 'team:api': []});
+  assert.deepEqual(chainsOf(setReviewTeam(two, T, 'review:1', 'team:dev', false)!), {'team:dev': [], 'team:docs': ['review:1'], 'team:api': []});
+  // Both go through review 2 and then 1. Taking 1 from one of them alone would need two ways out of review 2.
+  const chained = review(review(emptyWiring(), ['team:dev', 'team:docs']), ['team:dev', 'team:docs']);
+  assert.deepEqual(chainsOf(chained)['team:docs'], ['review:1', 'review:2']);
+  assert.equal(setReviewTeam(chained, T, 'review:2', 'team:docs', false), null);
+});
+
+test('a team moved below another takes its work from there only, and gets its place back', () => {
+  const moved = under(emptyWiring(), 'team:docs', 'team:dev');
+  runs(moved);
+  assert.deepEqual(moved.cables, [{from: 'team:dev', out: 'sub', to: 'team:docs'}]);
+  assert.deepEqual([...lowerOf(moved)], [['team:docs', 'team:dev']]);
+  assert.deepEqual(coordinatorTargets(moved, T), ['team:dev', 'team:api']);
+  // A second one does not replace the first.
+  assert.equal(lowerOf(under(moved, 'team:api', 'team:dev')).size, 2);
+  // What led to it leads to the team above it, and no branch is left without a place.
+  const split = setDestination(splitByDifficulty(emptyWiring(), 'team:docs', 'ko'), {node: 'classify:difficulty', out: 'unknown'}, 'team:docs');
+  const below = under(split, 'team:docs', 'team:dev');
+  runs(below);
+  assert.deepEqual(below.cables.filter(c => c.to === 'team:docs'), [{from: 'team:dev', out: 'sub', to: 'team:docs'}]);
+  assert.equal(below.cables.find(c => c.out === 'easy')!.to, 'team:dev');
+  // The coordinator listed only this one: it does not go back to every team.
+  const listed: Wiring = {modules: [], cables: [{from: 'coordinator', to: 'team:docs'}]};
+  assert.deepEqual(coordinatorTargets(under(listed, 'team:docs', 'team:dev'), T), ['team:dev']);
+  // Out again: a coordinator with listed teams gives it work too.
+  const some: Wiring = {modules: [], cables: [{from: 'coordinator', to: 'team:dev'}, {from: 'team:dev', out: 'sub', to: 'team:docs'}]};
+  assert.deepEqual(coordinatorTargets(under(some, 'team:docs', null), T), ['team:dev', 'team:docs']);
+  assert.ok(isEmpty(under(moved, 'team:docs', null)));
+  // All the teams the coordinator can give work to, listed, is the same as nothing saved.
+  assert.ok(!setCoordinatorTeam(setCoordinatorTeam(moved, T, 'team:api', false), T, 'team:api', true).cables.some(c => c.from === 'coordinator'));
+});
+
+test('taking a team away leaves no review without work and no team below without a place', () => {
+  const one = review(emptyWiring(), ['team:dev']);
+  assert.ok(isEmpty(withoutTeams(one, ['team:dev'])));
+  const chained = review(review(emptyWiring(), ['team:dev']), ['team:dev']);
+  assert.ok(isEmpty(withoutTeams(chained, ['team:dev'])));
+  const shared = review(emptyWiring(), ['team:dev', 'team:docs']);
+  assert.equal(withoutTeams(shared, ['team:dev']).modules, shared.modules);
+  // The upper team goes: its lower team takes its place in the coordinator's list.
+  const family: Wiring = {modules: [], cables: [{from: 'coordinator', to: 'team:dev'}, {from: 'coordinator', to: 'team:api'},
+    {from: 'team:dev', out: 'sub', to: 'team:docs'}]};
+  const left = withoutTeams(family, ['team:dev']);
+  assert.deepEqual(sorted(left.cables), ['coordinator>team:api', 'coordinator>team:docs']);
+  assert.ok(isEmpty(withoutTeams(under(emptyWiring(), 'team:docs', 'team:dev'), ['team:dev'])));
+});
+
+test('review and teams below are drawn as they would run, also from the wiring a run carries', () => {
+  const both = review(under(emptyWiring(), 'team:docs', 'team:dev'), ['team:docs', 'team:api']);
+  const split = under(review(splitByDifficulty(emptyWiring(), 'team:dev', 'ko'), T), 'team:api', 'team:dev');
+  for (const wiring of [both, split, review(review(emptyWiring(), T), ['team:api'])]) {
+    runs(wiring);
+    const resolved = resolvePatch(toPatch(wiring), led().tenants[0]!);
+    assert.deepEqual(sorted(drawn(wiring, T)), sorted(resolved.cables));
+    assert.deepEqual(sorted(drawn({modules: resolved.modules, cables: resolved.cables}, T)), sorted(resolved.cables));
+  }
+});
+
+test('saving keeps review and the teams below, with the numbers new teams get', () => {
+  const org = led();
+  let draft = addTeamBelow(readDraft(org), 'team:dev', 'ko');
+  const added = draft.teams.at(-1)!;
+  assert.equal(lowerOf(draft.patch).get(added.key), 'team:dev');
+  assert.ok(added.members.some(m => m.coord));
+  draft = {...draft, patch: addReview(draft.patch, teamKeys(draft), [added.key], REVIEWER).wiring};
+  assert.deepEqual(patchIssues(draft), []);
+  const next = applyDraft(org, draft), made = next.tenants[0]!.teams.at(-1)!;
+  valid(next);
+  assert.ok(!JSON.stringify(next.tenants[0]!.patch).includes(added.key));
+  const again = readDraft(next);
+  assert.equal(lowerOf(again.patch).get(made.id), 'team:dev');
+  assert.deepEqual(reviewChains(again.patch, teamKeys(again)).get(made.id), ['review:1']);
+  assert.deepEqual(applyDraft(next, again), next);
+});
+
+test('a team can be above only with a Claude coordinator, and only one level deep', () => {
+  const draft = readDraft(led());
+  assert.equal(upperRefusal(draft, 'team:dev'), null);
+  const codex = {...draft, teams: draft.teams.map(t => ({...t, members: t.members.map(m => m.coord ? {...m, agent: 'codex' as const} : m)}))};
+  assert.equal(upperRefusal(codex, 'team:dev'), 'lead');
+  const without = {...draft, teams: draft.teams.map(t => ({...t, members: t.members.map(m => ({...m, coord: false}))}))};
+  assert.equal(upperRefusal(without, 'team:dev'), 'lead');
+  const moved = {...draft, patch: under(emptyWiring(), 'team:docs', 'team:dev')};
+  assert.equal(upperRefusal(moved, 'team:docs'), 'depth', 'a team below cannot have teams below');
+  assert.equal(upperRefusal(moved, 'team:api', 'team:dev'), 'depth', 'a team with teams below cannot move below');
+});
+
+test('the reviewer first chosen is another AI than the teams use, one the rules take', () => {
+  const candidates = [{agent: 'antigravity' as const, model: ''}, {agent: 'claude' as const, model: ''}, {agent: 'opencode' as const, model: 'qwen3.5:9b'}];
+  const draft = readDraft(led());
+  assert.deepEqual(pickReviewer(draft, T, candidates), candidates[0]);
+  // The standard setup uses claude, codex and antigravity without models, which leaves the model of this PC.
+  const base = {...draft, teams: presetDraft('base', 'ko'), patch: emptyWiring()};
+  assert.deepEqual(pickReviewer(base, base.teams.map(t => t.key), candidates), candidates[2]);
+  assert.equal(pickReviewer(base, base.teams.map(t => t.key), candidates.slice(0, 2)), null);
+});
+
+test('every rule of review and teams below reads in both languages with names', () => {
+  const draft = readDraft(led()), names = (id: string) => ({'team:dev': '개발', 'team:docs': '문서', 'team:api': '서버'})[id];
+  const module = (more: object = {}) => ({id: 'review:1', kind: 'review' as const, name: '검토', agent: 'antigravity' as const, ...more});
+  const reviewed = (more: object = {}, limit = 2, back = 'maker'): Wiring => ({modules: [module(more)],
+    cables: [{from: 'team:dev', to: 'review:1'}, {from: 'review:1', out: 'back', to: back, limit}]});
+  const sub = (from: string, to: string) => ({from, out: 'sub', to});
+  const cases: Wiring[] = [
+    reviewed({agent: 'codex'}),
+    reviewed({agent: 'claude'}),
+    reviewed({}, 9),
+    reviewed({}, 2, 'team:dev'),
+    {modules: [module()], cables: [{from: 'team:dev', to: 'review:1'}]},
+    {modules: [module()], cables: [{from: 'review:1', out: 'back', to: 'maker', limit: 2}]},
+    {modules: [], cables: [sub('team:dev', 'merge')]},
+    {modules: [], cables: [sub('team:dev', 'team:dev')]},
+    {modules: [], cables: [sub('team:dev', 'team:docs'), sub('team:docs', 'team:api')]},
+    {modules: [], cables: [sub('team:dev', 'team:api'), sub('team:docs', 'team:api')]},
+    {modules: [], cables: [sub('team:dev', 'team:docs'), {from: 'coordinator', to: 'team:docs'}]},
+  ];
+  const codexLead = {...draft, teams: draft.teams.map(t => ({...t, members: t.members.map(m => m.coord ? {...m, agent: 'codex' as const} : m)}))};
+  for (const [on, wiring] of [...cases.map(w => [draft, w] as const), [codexLead, under(emptyWiring(), 'team:docs', 'team:dev')] as const]) {
+    const issues = patchIssues({...on, patch: wiring});
+    assert.ok(issues.length > 0, JSON.stringify(wiring));
+    for (const issue of issues) {
+      const ko = explain(issue, wiring, 'ko', names), en = explain(issue, wiring, 'en', id => id);
+      assert.ok(!/review:\d|team:(dev|docs|api)/.test(ko), ko);
+      assert.ok(!/케이블|잭|꽂|maker|없는 모듈/.test(ko), ko);
+      assert.ok(!/cable|jack|plug|maker|missing module/i.test(en), en);
+      assert.ok(!/\p{Script=Hangul}/u.test(en.replace(/검토|개발|문서|서버/g, '')), en);
+      assert.ok(!en.includes('breaks a rule'), `${issue.path}: ${issue.message}`);
+    }
+  }
 });

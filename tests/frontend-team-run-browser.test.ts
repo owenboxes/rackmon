@@ -419,9 +419,12 @@ test('names and models chosen on the team screen are saved and shown on the work
   assert.deepEqual(web.members, [{id: 'role:web-1', kind: 'worker', agent: 'codex', name: '버튼 담당', model: 'gpt-6-astra', effort: 'high'}]);
 
   const stored = new RegExp(`gpt-6-astra.*${reasoningName('high', 'ko')}`);
+  // The level is said once the model list has come, which can be after the screen itself.
+  const saysStored = () => summary.filter({hasText: stored}).waitFor();
+  await page.route('**/model-settings', async route => {await new Promise(done => setTimeout(done, 1000)); await route.continue();});
   await page.reload();
   await card(page, 'web').waitFor();
-  assert.match(await summary.innerText(), stored);
+  await saysStored();
 
   // The catalogue fails to load: what is stored stays on screen, and it can be read again.
   await page.route('**/model-settings', route => route.fulfill({status: 500, json: {error: '요청 처리 실패'}}));
@@ -432,7 +435,7 @@ test('names and models chosen on the team screen are saved and shown on the work
   await page.unroute('**/model-settings');
   await page.getByRole('button', {name: '다시 시도'}).click();
   await page.getByRole('button', {name: '다시 시도'}).waitFor({state: 'detached'});
-  assert.match(await summary.innerText(), stored);
+  await saysStored();
   assert.ok(texts(await offered(page, ai, 'model')).includes('gpt-6-sol'));
 
   await go(run('run'));

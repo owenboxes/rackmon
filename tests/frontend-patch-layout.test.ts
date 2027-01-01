@@ -2,7 +2,7 @@
 // Every case is drawn both ways, left to right and top to bottom, with teams of different sizes.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {addClassify, connect, emptyWiring, type Wiring} from '../frontend/patch/logic.js';
+import {addClassify, addReview, connect, drawn, emptyWiring, lowerOf, reviewChains, splitByDifficulty, type Wiring} from '../frontend/patch/logic.js';
 import {layoutFlow, wayId, type Flow, type FlowLine, type Rect, type TeamCard} from '../frontend/patch/flow-layout.js';
 
 /** Teams of 0 to 7 agents, so that cards of different heights stand side by side. */
@@ -44,7 +44,8 @@ function sound(flow: Flow, label: string, touch = false) {
     for (const r of [...boxes, ...(group ? [group] : [])]) {
       const through = horizontal(l) ? inside(l.y1, [r.y, r.y + r.h]) && shared(xs(l), [r.x, r.x + r.w]) > 0
         : inside(l.x1, [r.x, r.x + r.w]) && shared(ys(l), [r.y, r.y + r.h]) > 0;
-      assert.ok(!through, `${label}: ${at(l)} runs over ${JSON.stringify(r)}`);
+      // The way to a team below starts inside the group, at the card of the team above it.
+      assert.ok(!through || r === group && !!l.subs, `${label}: ${at(l)} runs over ${JSON.stringify(r)}`);
     }
   }
   lines.forEach((a, i) => lines.slice(i + 1).forEach(b => {
@@ -75,6 +76,17 @@ function sound(flow: Flow, label: string, touch = false) {
     if (touch) assert.ok(a.w >= 44 && a.h >= 44, `${label}: ${a.id} is ${a.w}x${a.h}`);
   });
   assert.equal(new Set(boxes.map(b => b.id)).size, boxes.length, `${label}: box ids repeat`);
+  // The words on the way back lie on nothing else.
+  flow.labels.forEach((words, i) => {
+    assert.ok(words.x >= 0 && words.y >= 0 && words.x + words.w <= flow.width && words.y + words.h <= flow.height, `${label}: words outside the map`);
+    for (const r of [...boxes, ...(group ? [group] : []), ...flow.labels.slice(i + 1)]) assert.ok(!over(words, r), `${label}: words over ${JSON.stringify(r)}`);
+    for (const l of lines) {
+      if (l.back?.includes(words.review)) continue;
+      const through = horizontal(l) ? inside(l.y1, [words.y, words.y + words.h]) && shared(xs(l), [words.x, words.x + words.w]) > 0
+        : inside(l.x1, [words.x, words.x + words.w]) && shared(ys(l), [words.y, words.y + words.h]) > 0;
+      assert.ok(!through, `${label}: ${at(l)} through the words of ${words.review}`);
+    }
+  });
 }
 /** Rows that end at one place follow each other. */
 function neighbours(flow: Flow, wiring: Wiring, label: string) {
@@ -176,13 +188,127 @@ test('a team that takes work directly and is also in the group appears twice, an
   assert.deepEqual(flow.lines.filter(l => l.x2 === team.x && l.y2 === team.y + team.h / 2).map(l => l.rows), [[0]]);
 });
 
-test('a stage before merge can be given, for the review that comes later', () => {
-  const wiring = sorted(['team:t1', 'coordinator']);
-  for (const shape of SHAPES) {
-    const flow = layoutFlow(wiring, teamsOf(3), {...shape, stages: ['review:1']}), label = JSON.stringify(shape);
-    sound(flow, label, shape.touch);
-    const [stage, merge] = ['stage', 'merge'].map(kind => flow.boxes.find(b => b.kind === kind)!);
-    assert.equal(stage!.node, 'review:1');
-    assert.ok(shape.vertical ? stage!.y + stage!.h < merge!.y : stage!.x + stage!.w < merge!.x, label);
+// ---- Reviews before merge and teams below a team
+const LOWERS = ['team:s0', 'team:s1', 'team:s2'];
+/** count teams, then lowers teams below the first of them, or shared out between the first and the last. */
+function family(count: number, lowers: number, apart: boolean, base: Wiring): {teams: TeamCard[]; wiring: Wiring} {
+  const top = teamsOf(count), below = LOWERS.slice(0, lowers).map((key, i) => ({key, agents: [2, 0, 5][i]!}));
+  const cables = below.map((t, i) => ({from: top[apart && i % 2 ? count - 1 : 0]!.key, out: 'sub', to: t.key}));
+  return {teams: [...top, ...below], wiring: {modules: base.modules, cables: [...base.cables, ...cables]}};
+}
+const REVIEW = {name: '검토', agent: 'antigravity' as const};
+type Where = (top: string[], lower: string[]) => string[][];
+/** Which teams each added review looks at, in the order they are added. */
+const REVIEWS: Record<string, Where> = {
+  'none': () => [],
+  'one of all': (top, lower) => [[...top, ...lower]],
+  'one of the first': top => [[top[0]!]],
+  'one of the last': top => [[top.at(-1)!]],
+  'two of all': (top, lower) => [[...top, ...lower], [...top, ...lower]],
+  'two apart': top => [[top[0]!], [top.at(-1)!]],
+  'one of a team below': (_, lower) => lower.length ? [[lower.at(-1)!]] : [],
+};
+const STARTS: Record<string, (top: string[]) => Wiring> = {
+  'the coordinator': () => emptyWiring(),
+  'split by difficulty': top => splitByDifficulty(emptyWiring(), top[0]!, 'ko'),
+  'three ways': top => sorted([top.at(-1)!, 'coordinator', top[0]!], 'coordinator'),
+};
+
+type Point = {m: number; c: number};
+/** The reviews met on the solid lines from these points on, following the flow as far as merge. */
+function follow(flow: Flow, vertical: boolean, starts: Point[], label: string): string[] {
+  const turn = (r: Rect) => vertical ? {m: r.y, c: r.x, main: r.h, cross: r.w} : {m: r.x, c: r.y, main: r.w, cross: r.h};
+  const solid = flow.lines.filter(l => !l.back).map(l => vertical ? {m1: l.y1, c1: l.x1, m2: l.y2, c2: l.x2} : {m1: l.x1, c1: l.y1, m2: l.x2, c2: l.y2});
+  const ends = [...solid.flatMap(l => [{m: l.m1, c: l.c1}, {m: l.m2, c: l.c2}]), ...starts];
+  const merge = turn(flow.boxes.find(b => b.kind === 'merge')!), reviews = flow.boxes.filter(b => b.kind === 'review');
+  const met: string[] = [], seen = new Set<string>(), queue = [...starts];
+  let arrived = false;
+  while (queue.length) {
+    const p = queue.shift()!;
+    if (seen.has(p.m + ',' + p.c)) continue;
+    seen.add(p.m + ',' + p.c);
+    if (p.m === merge.m && p.c >= merge.c && p.c <= merge.c + merge.cross) arrived = true;
+    for (const box of reviews) {
+      const r = turn(box);
+      if (p.m === r.m && p.c > r.c && p.c < r.c + r.cross) {met.push(box.node); queue.push({m: r.m + r.main, c: p.c});}
+    }
+    for (const l of solid) {
+      // Along the flow only forwards; across it, either way.
+      if (l.c1 === l.c2 && p.c === l.c1 && p.m >= Math.min(l.m1, l.m2) && p.m < Math.max(l.m1, l.m2)) {
+        const next = ends.filter(e => e.c === p.c && e.m > p.m && e.m <= Math.max(l.m1, l.m2)).sort((a, b) => a.m - b.m)[0];
+        if (next) queue.push(next);
+      }
+      if (l.m1 === l.m2 && p.m === l.m1 && p.c >= Math.min(l.c1, l.c2) && p.c <= Math.max(l.c1, l.c2)) {
+        for (const e of ends) if (e.m === p.m && e.c >= Math.min(l.c1, l.c2) && e.c <= Math.max(l.c1, l.c2)) queue.push(e);
+      }
+    }
   }
+  assert.ok(arrived, `${label}: a result does not reach merge`);
+  return met.sort();
+}
+/** Where lines leave the end side of a box or the group. */
+function leaving(flow: Flow, vertical: boolean, r: Rect): Point[] {
+  const end = vertical ? r.y + r.h : r.x + r.w, [from, to] = vertical ? [r.x, r.x + r.w] : [r.y, r.y + r.h];
+  return flow.lines.filter(l => !l.back).flatMap(l => vertical ? (l.x1 === l.x2 && l.y1 === end && l.x1 > from && l.x1 < to ? [{m: end, c: l.x1}] : [])
+    : (l.y1 === l.y2 && l.x1 === end && l.y1 > from && l.y1 < to ? [{m: end, c: l.y1}] : []));
+}
+
+for (const count of [1, 4, 8]) for (const [reviews, where] of Object.entries(REVIEWS)) for (const [start, wire] of Object.entries(STARTS)) {
+  test(`${count} teams, reviews ${reviews}, ${start}, with no, one and three teams below: every result takes its own way`, () => {
+    for (const [lowers, apart] of [[0, false], [1, false], [3, false], [3, true]] as const) {
+      const top = teamsOf(count).map(t => t.key);
+      const made = family(count, lowers, apart, wire(top)), keys = made.teams.map(t => t.key), lower = LOWERS.slice(0, lowers);
+      let wiring = made.wiring;
+      for (const targets of where(top, lower)) wiring = addReview(wiring, keys, targets, REVIEW).wiring;
+      const chains = reviewChains(wiring, keys), above = lowerOf(wiring);
+      for (const shape of SHAPES) {
+        const label = `${lowers}${apart ? ' apart' : ''} ${JSON.stringify(shape)}`, flow = layoutFlow(wiring, made.teams, shape);
+        sound(flow, label, shape.touch);
+        assert.deepEqual([flow.unreached, flow.unused], [[], []], label);
+        const card = (key: string) => flow.boxes.filter(b => b.kind === 'card' && b.node === key);
+        for (const key of keys) assert.equal(card(key).length, 1, `${label}: ${key}`);
+        const chain = (key: string) => [...chains.get(key)!].sort();
+        // A team below stands one step further along the flow than its team, to one side, outside the group.
+        for (const [key, upper] of above) {
+          const [a, b] = [card(upper)[0]!, card(key)[0]!];
+          assert.equal(b.below, upper, label);
+          assert.ok(shape.vertical ? b.y >= a.y + a.h && b.x > a.x : b.x >= a.x + a.w && b.y > a.y, `${label}: ${key} is not below ${upper}`);
+          if (flow.group) assert.ok(!over(b, flow.group), `${label}: ${key} stands in the group`);
+          assert.ok(flow.lines.some(l => l.subs?.includes(key)), `${label}: no line to ${key}`);
+        }
+        // Cards outside the group, and teams reached directly, each have one way out, through their own reviews.
+        const grouped = flow.boxes.filter(b => b.kind === 'card' && flow.group && over(b, flow.group));
+        for (const box of flow.boxes.filter(b => b.kind === 'direct' || b.kind === 'card' && !grouped.includes(b))) {
+          const out = leaving(flow, shape.vertical, box);
+          assert.equal(out.length, 1, `${label}: ${box.id} has ${out.length} ways out`);
+          assert.deepEqual(follow(flow, shape.vertical, out, label), chain(box.node), `${label}: ${box.id}`);
+        }
+        if (flow.group) {
+          const out = leaving(flow, shape.vertical, flow.group);
+          assert.deepEqual([...new Set(out.map(p => follow(flow, shape.vertical, [p], label).join()))].sort(),
+            [...new Set(grouped.map(b => chain(b.node).join()))].sort(), `${label}: the ways out of the group`);
+        }
+        // Each review that looks at something has its dashed way back and says the limit once.
+        const used = [...new Set([...chains.values()].flat())].sort();
+        assert.deepEqual(flow.labels.map(l => l.review).sort(), used, label);
+        assert.ok(flow.labels.every(l => l.limit === 2), label);
+        for (const box of flow.boxes.filter(b => b.kind === 'review')) {
+          assert.ok(flow.lines.some(l => l.back?.includes(box.node)), `${label}: ${box.id} sends nothing back`);
+        }
+      }
+    }
+  });
+}
+
+test('one review that every result passes is drawn once, and reviews nothing comes to are left out of the flow', () => {
+  const teams = teamsOf(3), keys3 = keys(teams);
+  const all = addReview(splitByDifficulty(emptyWiring(), keys3[0]!, 'ko'), keys3, keys3, REVIEW).wiring;
+  for (const shape of SHAPES) {
+    const flow = layoutFlow(all, teams, shape);
+    assert.equal(flow.boxes.filter(b => b.kind === 'review').length, 1);
+    const [review, merge] = ['review', 'merge'].map(kind => flow.boxes.find(b => b.kind === kind)!);
+    assert.ok(shape.vertical ? review!.y + review!.h < merge!.y : review!.x + review!.w < merge!.x);
+  }
+  const idle: Wiring = {modules: all.modules, cables: drawn(emptyWiring(), keys3).filter(() => false)};
+  assert.deepEqual(layoutFlow(idle, teams).unused, ['classify:difficulty', 'review:1']);
 });

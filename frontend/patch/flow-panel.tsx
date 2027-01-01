@@ -1,11 +1,12 @@
-// What the goal, a branch, a sorting module or merge of the map sets: where work goes and how it is sorted.
+// What the goal, a branch, a sorting or review module or merge of the map sets: where work goes, how it is sorted and read.
 // Teams and the coordinator are set in frontend/team/team-panel.tsx.
 import {useApp, useWords} from '../core/context.js';
 import {parseFolders, type Draft} from '../team/logic.js';
 import {Button, Select, type Option} from '../ui/index.js';
 import {BranchFields, ClassifySettings, type Models} from './classify-settings.js';
 import {readWay, wayId} from './flow-layout.js';
-import {drawn, removeBranch, removeModule, setDestination, type Out, type Wiring} from './logic.js';
+import {drawn, lowerOf, removeBranch, removeModule, setDestination, type Out, type Wiring} from './logic.js';
+import {ReviewSettings} from './review-settings.js';
 import {nodeName, words} from './words.js';
 
 /** Where a way (or the goal) sends its work now. */
@@ -30,10 +31,11 @@ export function FlowPanel({draft, node, models, onChange, onSelect}: {
 
   function destination(from: Out, label: string) {
     const now = destinationOf(wiring, keys, from);
-    // A team needs an owned folder to take work directly.
+    // A team needs an owned folder, of its own or of a team below it, to take work directly. A team below takes none.
+    const lower = lowerOf(wiring);
     const options: Option[] = [{value: 'coordinator', label: t.toCoordinator},
-      ...draft.teams.map(team => {
-        const owns = parseFolders(team.folders).length > 0, title = name(team.key);
+      ...draft.teams.filter(team => !lower.has(team.key) || now === team.key).map(team => {
+        const owns = draft.teams.some(x => (x.key === team.key || lower.get(x.key) === team.key) && parseFolders(x.folders).length > 0), title = name(team.key);
         return {value: team.key, label: owns ? t.toTeam(title) : t.noFolder(title), disabled: !owns && now !== team.key};
       }),
       // Sorting again is shown where it is saved; the goal can also be given back to any sorting module.
@@ -64,6 +66,11 @@ export function FlowPanel({draft, node, models, onChange, onSelect}: {
     {head(name(module.id))}
     <ClassifySettings key={module.id} wiring={wiring} module={module} models={models} onChange={onChange}
       onBranch={branch => onSelect(wayId(module.id, branch))} onRemove={() => {onSelect('coordinator'); onChange(removeModule(wiring, module.id));}} />
+  </>;
+  if (module?.kind === 'review') return <>
+    {head(name(module.id))}
+    <ReviewSettings key={module.id} draft={draft} module={module} models={models} onChange={onChange}
+      onRemove={next => {onSelect('coordinator'); onChange(next);}} />
   </>;
   if (node === 'goal') return <>
     {head(t.goal)}

@@ -17,8 +17,8 @@ import {createGoalApi} from '../backend/goal-api.js';
 import {saveOrg} from '../backend/org-store.js';
 import type {Ask} from '../backend/top-agent.js';
 import {checkOrg} from './fakes/app-api.js';
-import {addMember, addTeam, addTeamCoordinator, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, isAdvisor, isCodingTeam, isExtraAgent,
-  localModelRow, memoryGB, parseFolders, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent,
+import {addMember, addTeam, addTeamCoordinator, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, isAdvisor, isCodingTeam, isExtraAgent,
+  localModelRow, memoryGB, parseFolders, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, withAgent,
   type Draft} from '../frontend/team/logic.js';
 import {aiLetter} from '../frontend/core/ai.js';
 import {words as teamWords} from '../frontend/team/words.js';
@@ -255,23 +255,6 @@ test('changing the AI drops the model and effort but keeps the name', () => {
   assert.deepEqual([lead.name, lead.agent, 'model' in lead, 'effort' in lead], ['총괄', 'antigravity', false, false]);
   // Picking the same AI again is not a change.
   assert.equal(withAgent(readDraft(org).top, 'claude').model, 'claude-fable-5-2');
-});
-
-test('the effort offered for a model is exactly what the server accepts', () => {
-  for (const agent of AGENTS) {
-    const models = ['', 'some-other-model', ...CATALOG.filter(c => c.provider === agent && c.modelId !== 'cli').map(c => c.modelId)];
-    for (const model of models) for (const effort of EFFORTS) {
-      const org = saved(), role = webOf(org).members[0]!;
-      webOf(org).members[0] = {id: role.id, kind: agent === 'antigravity' ? 'advisor' : 'worker', agent, effort, ...(model ? {model} : {})};
-      assert.equal(effortsFor(CATALOG, agent, model).includes(effort), validateOrg(org).ok, `${agent} ${model} ${effort}`);
-    }
-  }
-  // A new model keeps the effort only when it can.
-  const choice = {agent: 'codex' as const, model: 'gpt-6-astra', effort: 'high' as const};
-  assert.equal(setModel(choice, 'gpt-6-sol', CATALOG).effort, 'high');
-  assert.equal(setModel({agent: 'claude', model: '', effort: 'max'}, 'claude-next-9', CATALOG).effort, '');
-  // A catalogue that did not load is no reason to lose what is stored.
-  assert.equal(setModel(choice, 'gpt-6-sol', []).effort, 'high');
 });
 
 test('a newer save and my edit of the same agent keep both, with AI, model and effort as one', () => {

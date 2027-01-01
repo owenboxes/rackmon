@@ -13,6 +13,14 @@ export type Out = {node: string; out?: string};
 export type Drawn = Cable & {normal: boolean};
 
 const sameOut = (cable: Cable, from: Out) => cable.from === from.node && (cable.out ?? '') === (from.out ?? '');
+/** The teams below another one, each with the team above it. */
+export const lowerOf = (wiring: Wiring): Map<string, string> =>
+  new Map(wiring.cables.filter(c => c.out === 'sub' && c.to !== c.from).map(c => [c.to, c.from]));
+/** The teams that can take work from elsewhere than a team above them. */
+export const topTeams = (wiring: Wiring, teams: string[]) => {
+  const lower = lowerOf(wiring);
+  return teams.filter(t => !lower.has(t));
+};
 
 /** The cables plus the normal ones. resolvePatch() gives nothing for a wiring that is not finished yet. */
 export function drawn(wiring: Wiring, teams: string[]): Drawn[] {
@@ -21,15 +29,17 @@ export function drawn(wiring: Wiring, teams: string[]): Drawn[] {
     if (!wiring.cables.some(c => sameOut(c, {node, out}))) cables.push(...to.map(t => ({from: node, ...(out ? {out} : {}), to: t, normal: true})));
   };
   normal('goal', undefined, ['coordinator']);
-  normal('coordinator', undefined, teams);
+  // A team below another one gets its work from that team only.
+  normal('coordinator', undefined, topTeams(wiring, teams));
   for (const team of teams) normal(team, undefined, ['merge']);
   for (const m of wiring.modules) normal(m.id, m.kind === 'classify' ? 'unknown' : 'pass', [m.kind === 'classify' ? 'coordinator' : 'merge']);
   return cables;
 }
 
-/** One output holds one cable, so a new one replaces it. The coordinator holds one per team. */
+/** One output holds one cable, so a new one replaces it. The coordinator, and a team's way down, hold one per team. */
 export function connect(wiring: Wiring, from: Out, to: string): Wiring {
-  const kept = wiring.cables.filter(c => !sameOut(c, from) || from.node === 'coordinator' && c.to !== to);
+  const many = from.node === 'coordinator' || from.out === 'sub';
+  const kept = wiring.cables.filter(c => !sameOut(c, from) || many && c.to !== to);
   return {...wiring, cables: [...kept, {from: from.node, ...(from.out ? {out: from.out} : {}), to}]};
 }
 /** Where the goal or a branch sends its work. What goes to the coordinator by itself needs nothing saved. */
@@ -37,23 +47,63 @@ export function setDestination(wiring: Wiring, from: Out, to: string): Wiring {
   return to === 'coordinator' && (from.node === 'goal' || from.out === 'unknown')
     ? {...wiring, cables: wiring.cables.filter(c => !sameOut(c, from))} : connect(wiring, from, to);
 }
-export const coordinatorTargets = (wiring: Wiring, teams: string[]) =>
-  drawn(wiring, teams).filter(c => c.from === 'coordinator' && teams.includes(c.to)).map(c => c.to);
+export const coordinatorTargets = (wiring: Wiring, teams: string[]) => {
+  const top = topTeams(wiring, teams);
+  return drawn(wiring, teams).filter(c => c.from === 'coordinator' && top.includes(c.to)).map(c => c.to);
+};
 /** Nothing saved means every team, so the last one cannot be taken out and choosing all saves nothing. */
 export function setCoordinatorTeam(wiring: Wiring, teams: string[], team: string, on: boolean): Wiring {
-  const now = coordinatorTargets(wiring, teams), next = teams.filter(t => t === team ? on : now.includes(t));
+  const top = topTeams(wiring, teams), now = coordinatorTargets(wiring, teams), next = top.filter(t => t === team ? on : now.includes(t));
   if (!next.length) return wiring;
   const rest = wiring.cables.filter(c => c.from !== 'coordinator');
-  return {...wiring, cables: next.length === teams.length ? rest : [...rest, ...next.map(to => ({from: 'coordinator', to}))]};
+  return {...wiring, cables: next.length === top.length ? rest : [...rest, ...next.map(to => ({from: 'coordinator', to}))]};
+}
+const listed = (wiring: Wiring) => wiring.cables.some(c => c.from === 'coordinator');
+/** A coordinator with every team it can give work to listed says the same as with none listed. */
+function tidy(wiring: Wiring, teams: string[]): Wiring {
+  if (!listed(wiring)) return wiring;
+  const top = topTeams(wiring, teams), to = new Set(wiring.cables.filter(c => c.from === 'coordinator').map(c => c.to));
+  return to.size === top.length && top.every(t => to.has(t)) ? {...wiring, cables: wiring.cables.filter(c => c.from !== 'coordinator')} : wiring;
 }
 
-export type PatchTeams = {teams: {id: string; owns: string[]; members: object[]}[]};
+// ---- Teams below a team
+/** Puts a team below another, or takes it out again. What led to it leads to the team above, so nothing is left without a place. */
+export function setUpper(wiring: Wiring, teams: string[], team: string, upper: string | null): Wiring {
+  const rest = wiring.cables.filter(c => !(c.out === 'sub' && c.to === team));
+  if (upper === null) {
+    if (rest.length === wiring.cables.length) return wiring;
+    // A coordinator that lists its teams gets this one back.
+    const back = {...wiring, cables: rest};
+    return tidy(listed(back) ? connect(back, {node: 'coordinator'}, team) : back, teams);
+  }
+  const cables: Cable[] = [];
+  for (const cable of rest) {
+    const next = cable.to === team ? {...cable, to: upper} : cable;
+    if (!cables.some(c => sameOut(c, {node: next.from, ...(next.out ? {out: next.out} : {})}) && c.to === next.to)) cables.push(next);
+  }
+  return tidy({...wiring, cables: [...cables, {from: upper, out: 'sub', to: team}]}, teams);
+}
+
+export type PatchTeams = {teams: {id: string; owns: string[]; members: object[]; coordinator?: object}[]};
 
 // ---- Teams
 export const teamCables = (wiring: Wiring, teams: string[]) => wiring.cables.filter(c => teams.includes(c.from) || teams.includes(c.to));
+/** The reviews some result or other review leads to. */
+const fed = (wiring: Wiring) => new Set(wiring.cables.filter(c => c.out !== 'back').map(c => c.to));
+/** With these teams go their cables and the reviews that only they led to. Their teams below take their place. */
 export function withoutTeams(wiring: Wiring, teams: string[]): Wiring {
   const lost = new Set(teamCables(wiring, teams));
-  return lost.size ? {...wiring, cables: wiring.cables.filter(c => !lost.has(c))} : wiring;
+  if (!lost.size) return wiring;
+  const below = [...lowerOf(wiring)].filter(([team, upper]) => teams.includes(upper) && !teams.includes(team)).map(([team]) => team);
+  let next: Wiring = {...wiring, cables: wiring.cables.filter(c => !lost.has(c))};
+  if (listed(wiring)) for (const team of below) next = connect(next, {node: 'coordinator'}, team);
+  const before = fed(wiring);
+  for (let gone = true; gone;) {
+    const now = fed(next), idle = next.modules.find(m => m.kind === 'review' && before.has(m.id) && !now.has(m.id));
+    gone = !!idle;
+    if (idle) next = {modules: next.modules.filter(m => m !== idle), cables: next.cables.filter(c => c.from !== idle.id && c.to !== idle.id)};
+  }
+  return next;
 }
 export const remap = (wiring: Wiring, ids: Map<string, string>): Wiring =>
   ({...wiring, cables: wiring.cables.map(c => ({...c, from: ids.get(c.from) ?? c.from, to: ids.get(c.to) ?? c.to}))});
@@ -78,9 +128,76 @@ export function addClassify(wiring: Wiring, lang: Lang): Wiring {
   return {...wiring, modules: [...wiring.modules, {id, kind: 'classify', name: (lang === 'ko' ? '분류' : 'Sort') + (n === '1' ? '' : ' ' + n),
     branches: DEFAULT_BRANCHES[lang].map(([name, hint], i) => ({id: 'b' + (i + 1), name, hint})), by: byModel()}]};
 }
-export const setModule = (wiring: Wiring, next: Classify): Wiring => ({...wiring, modules: wiring.modules.map(m => m.id === next.id ? next : m)});
-export const removeModule = (wiring: Wiring, id: string): Wiring =>
-  ({modules: wiring.modules.filter(m => m.id !== id), cables: wiring.cables.filter(c => c.from !== id && c.to !== id)});
+export const setModule = (wiring: Wiring, next: Classify | Review): Wiring =>
+  ({...wiring, modules: wiring.modules.map(m => m.id === next.id ? next : m)});
+/** What led into a review that goes leads on to where the review led. */
+export function removeModule(wiring: Wiring, id: string): Wiring {
+  const review = wiring.modules.some(m => m.id === id && m.kind === 'review');
+  const on = review ? wiring.cables.find(c => c.from === id && c.out === 'pass')?.to : undefined;
+  return {modules: wiring.modules.filter(m => m.id !== id), cables: wiring.cables.flatMap(c => c.from === id ? []
+    : c.to !== id ? [c] : on !== undefined && on !== 'merge' ? [{...c, to: on}] : [])};
+}
+
+// ---- Reviews. A team's result goes through its reviews, one way out of each, to merge.
+const passOf = (node: string, review: boolean): Out => review ? {node, out: 'pass'} : {node};
+/** The reviews each team's result passes, in order. */
+export function reviewChains(wiring: Wiring, teams: string[]): Map<string, string[]> {
+  const reviews = new Set(wiring.modules.filter(m => m.kind === 'review').map(m => m.id));
+  return new Map(teams.map(team => {
+    const chain: string[] = [];
+    for (let from = passOf(team, false); ; from = passOf(chain.at(-1)!, true)) {
+      const to = wiring.cables.find(c => sameOut(c, from))?.to;
+      if (to === undefined || !reviews.has(to) || chain.includes(to)) return [team, chain];
+      chain.push(to);
+    }
+  }));
+}
+/** One way out of a node: to a review, or to merge, which needs no cable. */
+const send = (wiring: Wiring, from: Out, to: string): Wiring =>
+  to === 'merge' ? {...wiring, cables: wiring.cables.filter(c => !sameOut(c, from))} : connect(wiring, from, to);
+export const REVIEW_LIMIT = 2;
+/** A new review of these teams' results. It goes as close to merge as it can without looking at another team's
+ *  result, so a second review of one team comes before the one it shares, and a second review of all comes after. */
+export function addReview(wiring: Wiring, teams: string[], targets: string[], review: Omit<Review, 'id' | 'kind'>): {wiring: Wiring; id: string} {
+  const id = free(wiring.modules.map(m => m.id), 'review:'), n = id.slice('review:'.length);
+  const chains = reviewChains(wiring, teams);
+  const only = (node: string) => teams.every(t => targets.includes(t) || !chains.get(t)!.includes(node));
+  // Per target: the output the new review takes over, and where that output led.
+  const places = targets.map(team => {
+    const chain = chains.get(team)!;
+    let i = chain.length - 1;
+    while (i >= 0 && !only(chain[i]!)) i--;
+    return {from: i < 0 ? passOf(team, false) : passOf(chain[i]!, true), to: chain[i + 1] ?? 'merge'};
+  });
+  const to = places[0]?.to ?? 'merge';
+  // Outputs that lead to different places cannot pass through one review there, so it goes after the last one of each.
+  const outs = places.every(p => p.to === to) ? places.map(p => p.from)
+    : targets.map(team => { const last = chains.get(team)!.at(-1); return last ? passOf(last, true) : passOf(team, false); });
+  let next: Wiring = {...wiring, modules: [...wiring.modules, {...review, name: n === '1' ? review.name : `${review.name} ${n}`, id, kind: 'review'}]};
+  for (const from of outs) next = send(next, from, id);
+  next = send(next, passOf(id, true), places.every(p => p.to === to) ? to : 'merge');
+  return {wiring: {...next, cables: [...next.cables, {from: id, out: 'back', to: 'maker', limit: REVIEW_LIMIT}]}, id};
+}
+/** The wiring with the review looking at this team's results too, or no longer; null when one way out of each cannot say it. */
+export function setReviewTeam(wiring: Wiring, teams: string[], id: string, team: string, on: boolean): Wiring | null {
+  const chains = reviewChains(wiring, teams), now = chains.get(team)!;
+  if (now.includes(id) === on) return wiring;
+  // What follows this review for the teams it looks at follows it for this one too.
+  const holder = [...chains.values()].find(c => c.includes(id)), tail = holder ? holder.slice(holder.indexOf(id)) : [id];
+  chains.set(team, on ? [...now.filter(x => !tail.includes(x)), ...tail] : now.filter(x => x !== id));
+  const after = new Map<string, string>();
+  for (const chain of chains.values()) for (const [i, node] of chain.entries()) {
+    const to = chain[i + 1] ?? 'merge';
+    if ((after.get(node) ?? to) !== to) return null;
+    after.set(node, to);
+  }
+  let next = send(wiring, passOf(team, false), chains.get(team)![0] ?? 'merge');
+  for (const [node, to] of after) next = send(next, passOf(node, true), to);
+  return next;
+}
+export const reviewLimit = (wiring: Wiring, id: string) => wiring.cables.find(c => c.from === id && c.out === 'back')?.limit ?? REVIEW_LIMIT;
+export const setReviewLimit = (wiring: Wiring, id: string, limit: number): Wiring =>
+  ({...wiring, cables: [...wiring.cables.filter(c => c.from !== id || c.out !== 'back'), {from: id, out: 'back', to: 'maker', limit}]});
 /** A new branch starts at the coordinator, so adding one leaves nothing to fix. */
 export function addBranch(wiring: Wiring, id: string, name: string): Wiring {
   const module = wiring.modules.find((m): m is Classify => m.id === id && m.kind === 'classify');

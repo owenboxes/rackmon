@@ -8,7 +8,7 @@ import type {Role, RoleKind} from '../../shared/org.mjs';
 import {validatePatch, type PatchIssue} from '../../shared/patch.mjs';
 import type {Lang} from '../i18n/dict.js';
 import {failedMostCoding, isDownloaded} from '../models/logic.js';
-import {isEmpty, remap, toPatch, type PatchTeams, type Wiring} from '../patch/logic.js';
+import {addReview, isEmpty, lowerOf, remap, setUpper, toPatch, type PatchTeams, type Wiring} from '../patch/logic.js';
 
 /** The AI a role runs on. '' for model or effort means the default. */
 export type Choice = {agent: Agent; model: string; effort: Effort | ''};
@@ -112,16 +112,6 @@ export const withAgent = <T extends Choice>(choice: T, agent: Agent): T =>
 export const setAgent = (team: DraftTeam, at: string, agent: Agent) =>
   change(team, at, old => ({...withAgent(old, agent), coord: old.coord && agent !== 'antigravity' && !isExtraAgent(agent)}));
 
-type Catalog = readonly {provider: Agent; modelId: string; efforts: readonly Effort[] | null}[];
-/** The efforts shared/org.mjs accepts with this model. Antigravity names that end in a level carry it themselves. */
-export function effortsFor(catalog: Catalog, agent: Agent, model: string): readonly Effort[] {
-  const id = model || DEFAULT_GOAL_MODELS[agent];
-  if (agent === 'antigravity' && /-(?:low|medium|high|xhigh|max)$/.test(id)) return [];
-  return catalog.find(entry => entry.provider === agent && entry.modelId === id)?.efforts ?? [];
-}
-/** The effort stays while the new model supports it. Without a catalogue nothing can be judged, so it stays too. */
-export const setModel = <T extends Choice>(choice: T, model: string, catalog: Catalog): T => ({...choice, model,
-  effort: !choice.effort || !catalog.length || effortsFor(catalog, choice.agent, model).includes(choice.effort) ? choice.effort : ''});
 /** A team has at most one coordinator, and never Antigravity, OpenCode or Copilot. */
 export function setCoordinator(team: DraftTeam, at: string, on: boolean): DraftTeam {
   const agent = team.members.find(m => m.key === at)?.agent;
@@ -184,6 +174,32 @@ export function addTeam(draft: Draft, lang: Lang): Draft {
     patch: named ? {...draft.patch, cables: [...draft.patch.cables, {from: 'coordinator', to: team.key}]} : draft.patch};
 }
 
+// ---- Teams below a team, and reviews
+/** The AIs that can answer without tools: what shared/patch.mjs asks of a reviewer and of the lead above other teams. */
+export const TOOL_FREE: readonly Agent[] = ['claude', 'antigravity', 'opencode'];
+export type UpperRefusal = 'depth' | 'lead';
+/** Why this team cannot have a team below it, or why `moving` cannot be that team; null when it can. */
+export function upperRefusal(draft: Draft, upper: string, moving?: string): UpperRefusal | null {
+  const lower = lowerOf(draft.patch);
+  if (lower.has(upper) || moving !== undefined && [...lower.values()].includes(moving)) return 'depth';
+  const lead = draft.teams.find(t => t.key === upper)?.members.find(m => m.coord);
+  return lead && TOOL_FREE.includes(lead.agent) ? null : 'lead';
+}
+/** A new team below `upper`: like any new team, but its work comes from there only. */
+export function addTeamBelow(draft: Draft, upper: string, lang: Lang): Draft {
+  const next = addTeam(draft, lang);
+  return {...next, patch: setUpper(next.patch, next.teams.map(t => t.key), next.teams.at(-1)!.key, upper)};
+}
+/** The first of these AIs the rules take as the reviewer of these teams' results; null when none is another AI than theirs. */
+export function pickReviewer<T extends {agent: Agent; model: string}>(draft: Draft, targets: string[], candidates: readonly T[]): T | null {
+  const keys = draft.teams.map(t => t.key);
+  return candidates.find(({agent, model}) => {
+    const {wiring} = addReview(draft.patch, keys, targets, {name: 'x', agent, ...(model ? {model} : {})});
+    const path = `modules.${wiring.modules.length - 1}.`;
+    return !patchIssues({...draft, patch: wiring}).some(i => i.path.startsWith(path));
+  }) ?? null;
+}
+
 // ---- Rules
 export type IssueCode = 'topAgent' | 'noTeam' | 'teamName' | 'noAgent' | 'noCoordinator' | 'manyCoordinators'
   | 'noFolder' | 'badFolder' | 'overlap' | 'badName' | 'coordinatorAgent' | 'containerAgent' | 'noWorker';
@@ -229,8 +245,10 @@ export function check(draft: Draft): Issue[] {
 }
 
 /** What the wiring's rules need of the teams on screen, numbered by key. */
-export const patchTenant = (draft: Draft): PatchTeams => ({teams: draft.teams.map(team => (
-  {id: team.key, owns: parseFolders(team.folders), members: team.members}))});
+export const patchTenant = (draft: Draft): PatchTeams => ({teams: draft.teams.map(team => {
+  const coordinator = team.members.find(m => m.coord);
+  return {id: team.key, owns: parseFolders(team.folders), members: team.members, ...(coordinator ? {coordinator} : {})};
+})});
 export const patchIssues = (draft: Draft): PatchIssue[] =>
   isEmpty(draft.patch) ? [] : validatePatch(toPatch(draft.patch), patchTenant(draft));
 
