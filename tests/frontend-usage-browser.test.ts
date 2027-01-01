@@ -637,3 +637,28 @@ test('the ring, also the dotted one, and the dots touch neither each other nor t
   }
   await shot(page, 'unknown-five-accounts');
 });
+
+test('two-letter Copilot Co and OpenCode O marks fit cleanly inside the usage ring', {skip}, async t => {
+  const {page} = await open(t, {ais: [
+    DESIGN[0]!,
+    ai('opencode', 'OpenCode', account(1, win(60, 2), win(80, 70))),
+    ai('copilot', 'Copilot', account(1, win(40, 2), win(50, 70))),
+  ]});
+  assert.deepEqual(await letters(page, '.usage-list'), ['C', 'O', 'Co']);
+  for (const id of ['opencode', 'copilot'] as const) {
+    const fit = await page.locator(`.usage-list [data-usage="${id}"] .usage-letter`).first().evaluate(el => {
+      const text = el as SVGTextElement;
+      const b = text.getBBox();
+      const fontSize = parseFloat(getComputedStyle(text).fontSize);
+      const cap = 0.71 * fontSize;
+      // Baseline is at y attribute; visible capital extends cap above it, horizontally [b.x, b.x + b.width].
+      const y = Number(text.getAttribute('y'));
+      const corners = [[b.x, y - cap], [b.x + b.width, y - cap], [b.x, y], [b.x + b.width, y]];
+      const maxDist = Math.max(...corners.map(([cx, cy]) => Math.hypot(cx! - 20, cy! - 20)));
+      return {x: b.x, width: b.width, cap, y, maxDist};
+    });
+    // Ring inner edge is at radius 17.5 - 1.2 = 16.3.
+    assert.ok(fit.maxDist < 16.0, `${id} letter overflows ring: ${JSON.stringify(fit)}`);
+  }
+  await shot(page, 'two-letter-marks');
+});
