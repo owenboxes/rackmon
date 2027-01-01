@@ -1,5 +1,5 @@
 // Right column of the project screen: team card and in-place editors for project settings, org limits/approvals, and usage.
-import {useId, useState, type ReactNode} from 'react';
+import {useId, useRef, useState, type ReactNode} from 'react';
 import {usesContainer, type AppOrg, type OrgView, type ProjectInfo, type ProjectPatch, type Roi} from '../../shared/app-api.js';
 import type {Preset} from '../../shared/org.mjs';
 import {ApiFailure, errorText} from '../core/client.js';
@@ -21,6 +21,7 @@ import {
 import {presetLabel, words, type ProjectWords} from './words.js';
 
 type Panel = 'instructions' | 'limits' | 'check' | 'setup' | 'approval' | 'folder';
+type OrgPanel = 'limits' | 'approval';
 
 function cmdErrorText(reason: CommandError, t: ProjectWords): string {
   const map: Record<CommandError, string> = {
@@ -42,6 +43,8 @@ function SettingRow({
   summaryClass = 'mute sm',
   open,
   onToggle,
+  saving,
+  error,
   children,
 }: {
   id: Panel;
@@ -50,6 +53,8 @@ function SettingRow({
   summaryClass?: string;
   open: boolean;
   onToggle(): void;
+  saving: boolean;
+  error: ReactNode;
   children: ReactNode;
 }) {
   const shared = useWords(common), bodyId = useId();
@@ -63,7 +68,7 @@ function SettingRow({
         {open ? shared.close : shared.edit}
       </Button>
     </div>
-    {open && <div className="edit" id={bodyId}>{children}</div>}
+    {open ? <div className="edit" id={bodyId} inert={saving}>{children}</div> : error}
   </div>;
 }
 
@@ -92,8 +97,10 @@ export function ProjectSidebar({
 }) {
   const {api, lang, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const [open, setOpen] = useState<Panel | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // One save at a time. Each setting keeps its own error.
+  const [saving, setSaving] = useState<Panel | null>(null);
+  const [errors, setErrors] = useState<Partial<Record<Panel, string>>>({});
+  const busy = saving !== null;
 
   // Per-panel editable drafts; initialized when opening a row and preserved across errors/conflicts.
   const [instrDraft, setInstrDraft] = useState('');
@@ -103,16 +110,28 @@ export function ProjectSidebar({
   const [limitInitial, setLimitInitial] = useState<LimitDraft>({teamsRunning: '', teams: {}});
   const [limitDraft, setLimitDraft] = useState<LimitDraft>({teamsRunning: '', teams: {}});
   const [presetDraft, setPresetDraft] = useState<Preset>('balanced');
-  const [editRevision, setEditRevision] = useState<string | null>(null);
+  // The limits and approval editors each save against the version they were opened on.
+  const [revisions, setRevisions] = useState<Record<OrgPanel, string | null>>({limits: null, approval: null});
+  // What our last org save stored: the screen may not have read it back yet.
+  const written = useRef<{org: AppOrg; revision: string}>(undefined);
 
   const org = orgView?.org ?? null;
   const tenant = org?.tenants[0] ?? null;
   const containerTeams = tenant?.teams.filter(usesContainer) ?? [];
   const hostTeams = tenant?.teams.filter(team => !usesContainer(team)) ?? [];
 
+  const setError = (panel: Panel, message?: string) => setErrors(old => ({...old, [panel]: message}));
+  const alert = (panel: Panel) => errors[panel] && <div role="alert" className="err sm">{errors[panel]}</div>;
+
   function toggle(panel: Panel) {
-    setError(null);
+    if (open) setError(open);
     if (open === panel) {setOpen(null); return;}
+    // A draft that is being saved, or failed to save after it was closed, is still the person's text.
+    if (saving !== panel && errors[panel] === undefined) initDraft(panel);
+    setOpen(panel);
+  }
+
+  function initDraft(panel: Panel) {
     if (panel === 'instructions') setInstrDraft(project.instructions);
     if (panel === 'check') setCheckDraft(formatCommandLine(project.check));
     if (panel === 'setup') setSetupDraft(formatCommandLine(project.setup));
@@ -121,69 +140,78 @@ export function ProjectSidebar({
       const read = readLimitDraft(org);
       setLimitInitial(read);
       setLimitDraft(structuredClone(read));
-      setEditRevision(orgView?.revision ?? null);
+      setRevisions(old => ({...old, limits: orgView?.revision ?? null}));
     }
     if (panel === 'approval' && tenant) {
       setPresetDraft(tenant.preset ?? 'balanced');
-      setEditRevision(orgView?.revision ?? null);
+      setRevisions(old => ({...old, approval: orgView?.revision ?? null}));
     }
-    setOpen(panel);
   }
 
-  async function savePatch(patch: ProjectPatch) {
+  // A finished save closes only its own editor, whatever else was opened meanwhile.
+  const close = (panel: Panel) => setOpen(now => now === panel ? null : now);
+
+  async function savePatch(panel: Panel, patch: ProjectPatch) {
     if (busy) return;
-    setBusy(true);
-    setError(null);
+    setSaving(panel);
+    setError(panel);
     try {
       await api.call('PATCH /api/projects/:id', {params: {id: project.id}, request: patch});
       await onReloadProject();
-      setOpen(null);
+      close(panel);
       onSaved(t.saved);
     } catch (failure) {
-      setError(`${errorText(failure, lang)} ${t.retryHint}`);
+      setError(panel, `${errorText(failure, lang)} ${t.retryHint}`);
     } finally {
-      setBusy(false);
+      setSaving(null);
     }
   }
 
   async function saveCommand(field: 'check' | 'setup', raw: string) {
     const parsed = parseCommandLine(raw);
-    if (!parsed.ok) {setError(cmdErrorText(parsed.reason, t)); return;}
-    await savePatch({[field]: parsed.args.length ? parsed.args : null});
+    if (!parsed.ok) {setError(field, cmdErrorText(parsed.reason, t)); return;}
+    await savePatch(field, {[field]: parsed.args.length ? parsed.args : null});
   }
 
-  async function saveOrg(buildNext: (base: AppOrg) => AppOrg | null) {
+  async function saveOrg(panel: OrgPanel, buildNext: (base: AppOrg) => AppOrg | null) {
     if (busy || !org) return;
-    const next = buildNext(org);
+    const revision = revisions[panel];
+    const next = buildNext(written.current?.revision === revision ? written.current.org : org);
     if (!next) return;
-    setBusy(true);
-    setError(null);
+    setSaving(panel);
+    setError(panel);
     try {
-      await api.call('PUT /api/projects/:id/org', {
+      const stored = await api.call('PUT /api/projects/:id/org', {
         params: {id: project.id},
-        request: {org: next, revision: editRevision},
+        request: {org: next, revision},
       });
+      written.current = stored;
       await onReloadOrg();
-      setOpen(null);
+      // Our own save must not make the other team editor's save a conflict.
+      setRevisions(old => ({
+        limits: old.limits === revision ? stored.revision : old.limits,
+        approval: old.approval === revision ? stored.revision : old.approval,
+      }));
+      close(panel);
       onSaved(t.saved);
     } catch (failure) {
       if (failure instanceof ApiFailure && failure.code === 'ORG_CONFLICT') {
         const fresh = await onReloadOrg();
-        if (fresh) setEditRevision(fresh.revision);
-        setError(t.orgConflictReloaded);
+        if (fresh) setRevisions(old => ({...old, [panel]: fresh.revision}));
+        setError(panel, t.orgConflictReloaded);
       } else {
-        setError(`${errorText(failure, lang)} ${t.retryHint}`);
+        setError(panel, `${errorText(failure, lang)} ${t.retryHint}`);
       }
     } finally {
-      setBusy(false);
+      setSaving(null);
     }
   }
 
   function saveLimits() {
-    void saveOrg(base => {
+    void saveOrg('limits', base => {
       const applied = applyLimitDraft(base, limitInitial, limitDraft);
       if (!applied.ok) {
-        setError(applied.error.kind === 'positive-int' ? t.positiveIntError : t.positiveNumError);
+        setError('limits', applied.error.kind === 'positive-int' ? t.positiveIntError : t.positiveNumError);
         return null;
       }
       return applied.org;
@@ -237,6 +265,8 @@ export function ProjectSidebar({
         summary={project.instructions.trim() || undefined}
         open={open === 'instructions'}
         onToggle={() => toggle('instructions')}
+        saving={saving === 'instructions'}
+        error={alert('instructions')}
       >
         <textarea
           rows={3}
@@ -245,8 +275,8 @@ export function ProjectSidebar({
           value={instrDraft}
           onChange={event => setInstrDraft(event.target.value)}
         />
-        {error && <div role="alert" className="err sm">{error}</div>}
-        <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void savePatch({instructions: instrDraft})}>{shared.save}</Button>
+        {alert('instructions')}
+        <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void savePatch('instructions', {instructions: instrDraft})}>{shared.save}</Button>
       </SettingRow>
 
       <SettingRow
@@ -255,6 +285,8 @@ export function ProjectSidebar({
         summary={limitsBrief}
         open={open === 'limits'}
         onToggle={() => toggle('limits')}
+        saving={saving === 'limits'}
+        error={alert('limits')}
       >
         {!tenant || tenant.teams.length === 0 ? (
           <div className="mute sm">{t.limitsNoTeam}</div>
@@ -299,7 +331,7 @@ export function ProjectSidebar({
             </div>;
           })}
           {hostTeams.length > 0 && <div className="mute sm">{t.limitsHostNote}</div>}
-          {error && <div role="alert" className="err sm">{error}</div>}
+          {alert('limits')}
           <Button kind="sec" className="prj-save" disabled={busy} onClick={saveLimits}>{shared.save}</Button>
         </>}
       </SettingRow>
@@ -311,6 +343,8 @@ export function ProjectSidebar({
         summaryClass={project.check ? 'mute sm' : 'note sm'}
         open={open === 'check'}
         onToggle={() => toggle('check')}
+        saving={saving === 'check'}
+        error={alert('check')}
       >
         <input
           aria-label={t.check}
@@ -323,10 +357,10 @@ export function ProjectSidebar({
           kind="sec"
           className="sm prj-suggest"
           title={suggestedLine}
-          onClick={() => {setCheckDraft(suggestedLine); setError(null);}}
+          onClick={() => {setCheckDraft(suggestedLine); setError('check');}}
         >{t.useSuggestion(suggestedLine)}</Button>}
         <div className="mute sm">{t.checkEmptyHint}</div>
-        {error && <div role="alert" className="err sm">{error}</div>}
+        {alert('check')}
         <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void saveCommand('check', checkDraft)}>{shared.save}</Button>
       </SettingRow>
 
@@ -336,6 +370,8 @@ export function ProjectSidebar({
         summary={project.setup ? formatCommandLine(project.setup) : t.setupNone}
         open={open === 'setup'}
         onToggle={() => toggle('setup')}
+        saving={saving === 'setup'}
+        error={alert('setup')}
       >
         <input
           aria-label={t.setup}
@@ -345,7 +381,7 @@ export function ProjectSidebar({
           onChange={event => setSetupDraft(event.target.value)}
         />
         <div className="mute sm">{t.setupHint}</div>
-        {error && <div role="alert" className="err sm">{error}</div>}
+        {alert('setup')}
         <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void saveCommand('setup', setupDraft)}>{shared.save}</Button>
       </SettingRow>
 
@@ -355,11 +391,13 @@ export function ProjectSidebar({
         summary={approvalBrief}
         open={open === 'approval'}
         onToggle={() => toggle('approval')}
+        saving={saving === 'approval'}
+        error={alert('approval')}
       >
         {!tenant || tenant.teams.length === 0 ? (
           <div className="mute sm">{t.approvalNoTeam}</div>
         ) : <>
-          {hostTeams.map(team=><label key={team.id} className="prj-field sm"><span>{team.name} · {t.approval}</span><input type="checkbox" checked={!!team.approvals} onChange={event=>{const enabled=event.target.checked;void saveOrg(base=>{const next=structuredClone(base),saved=next.tenants[0]?.teams.find(t=>t.id===team.id);if(saved){if(enabled)saved.approvals={};else delete saved.approvals;}return next;});}} /></label>)}
+          {hostTeams.map(team=><label key={team.id} className="prj-field sm"><span>{team.name} · {t.approval}</span><input type="checkbox" checked={!!team.approvals} disabled={busy} onChange={event=>{const enabled=event.target.checked;void saveOrg('approval', base=>{const next=structuredClone(base),saved=next.tenants[0]?.teams.find(t=>t.id===team.id);if(saved){if(enabled)saved.approvals={};else delete saved.approvals;}return next;});}} /></label>)}
           <Select
             label={t.approval}
             value={presetDraft}
@@ -372,8 +410,8 @@ export function ProjectSidebar({
           />
           <div className="mute sm">{t.approvalContainerNote}</div>
           {hostTeams.length>0&&<div className="mute sm">{t.approvalHostOnly}</div>}
-          {error && <div role="alert" className="err sm">{error}</div>}
-          <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void saveOrg(base => applyApprovalPreset(base, presetDraft))}>
+          {alert('approval')}
+          <Button kind="sec" className="prj-save" disabled={busy} onClick={() => void saveOrg('approval', base => applyApprovalPreset(base, presetDraft))}>
             {shared.save}
           </Button>
         </>}
@@ -386,6 +424,8 @@ export function ProjectSidebar({
         summaryClass={project.git.state === 'missing' ? 'err sm' : 'mute sm'}
         open={open === 'folder'}
         onToggle={() => toggle('folder')}
+        saving={saving === 'folder'}
+        error={alert('folder')}
       >
         <input
           aria-label={t.folder}
@@ -393,10 +433,10 @@ export function ProjectSidebar({
           value={folderDraft}
           onChange={event => setFolderDraft(event.target.value)}
         />
-        <FolderButton start={project.rootCwd} picked={path => {setFolderDraft(path); setError(null);}} />
+        <FolderButton start={project.rootCwd} picked={path => {setFolderDraft(path); setError('folder');}} />
         <div className="mute sm">{shared.folderHint}</div>
-        {error && <div role="alert" className="err sm">{error}</div>}
-        <Button kind="sec" className="prj-save" disabled={busy || !folderDraft.trim()} onClick={() => void savePatch({rootCwd: folderDraft.trim()})}>
+        {alert('folder')}
+        <Button kind="sec" className="prj-save" disabled={busy || !folderDraft.trim()} onClick={() => void savePatch('folder', {rootCwd: folderDraft.trim()})}>
           {shared.save}
         </Button>
       </SettingRow>

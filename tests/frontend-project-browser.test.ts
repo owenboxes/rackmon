@@ -57,6 +57,28 @@ async function shot(page: Page, name: string) {
 }
 
 const sees = (page: Page, text: string | RegExp) => page.locator('[data-screen=project]').getByText(text).first().waitFor();
+/** The right column. A save has really ended only when its editor is gone: an app event can refresh the summary first. */
+function sidebar(page: Page) {
+  const row = (id: string) => page.locator(`aside [data-setting=${id}]`), edit = (id: string) => row(id).locator('.edit');
+  return {
+    row, edit,
+    toggle: (id: string) => row(id).locator('.row button').click(),
+    save: (id: string) => row(id).getByRole('button', {name: '저장'}).click(),
+    closed: (id: string) => edit(id).waitFor({state: 'detached'}),
+    savedNotice: () => page.getByRole('status').filter({hasText: '저장했습니다'}).waitFor(),
+  };
+}
+/** Keeps requests of one method waiting until the returned function lets them through, or fails them. */
+async function hold(page: Page, url: string, method: string) {
+  let release!: (ok: boolean) => void;
+  const gate = new Promise<boolean>(resolve => {release = resolve;});
+  await page.route(url, async route => {
+    if (route.request().method() !== method) return route.fallback();
+    if (await gate) return route.fallback();
+    return route.fulfill({status: 500, json: {error: '서버가 바쁩니다.', code: 'INTERNAL'}});
+  });
+  return (ok = true) => release(ok);
+}
 const fits = (page: Page) => page.evaluate(() =>
   [...document.querySelectorAll('.aw, .main, .side, [data-screen=project]')].every(e => e.scrollWidth <= e.clientWidth + 1),
 );
@@ -100,10 +122,11 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await page.unroute('**/api/projects/*/goals');
 
   // Right column: instructions
-  const aside = page.locator('aside');
+  const aside = page.locator('aside'), {closed} = sidebar(page);
   await aside.locator('[data-setting=instructions] button').click();
   await aside.getByLabel('지침').fill('작은 단위로 변경하세요.');
   await aside.locator('[data-setting=instructions]').getByRole('button', {name: '저장'}).click();
+  await closed('instructions');
   await sees(page, '작은 단위로 변경하세요.');
 
   // Right column: check command - refuse unparseable, clear -> not checked, one-click suggestion
@@ -115,17 +138,20 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   assert.equal(await checkInput.inputValue(), 'npm "unclosed');
   await checkInput.fill('');
   await aside.locator('[data-setting=check]').getByRole('button', {name: '저장'}).click();
+  await closed('check');
   await aside.locator('[data-setting=check]').getByText('없음 (검사 안 함)').waitFor();
   await aside.locator('[data-setting=check] button').click();
   await aside.locator('[data-setting=check]').getByRole('button', {name: /추천 적용/}).click();
   assert.equal(await aside.getByLabel('검사 명령').inputValue(), 'npm test');
   await aside.locator('[data-setting=check]').getByRole('button', {name: '저장'}).click();
+  await closed('check');
   await aside.locator('[data-setting=check]').getByText('npm test').waitFor();
 
   // Right column: setup command with quotes
   await aside.locator('[data-setting=setup] button').click();
   await aside.getByLabel('준비 명령').fill('node "scripts/prep step.mjs"');
   await aside.locator('[data-setting=setup]').getByRole('button', {name: '저장'}).click();
+  await closed('setup');
   await aside.locator('[data-setting=setup]').getByText('node "scripts/prep step.mjs"').waitFor();
 
   // Right column: limits - only container team shown, host team explained, ORG_CONFLICT reloads & keeps typed value
@@ -153,6 +179,7 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await shot(page, '02-project-limits-conflict-ko-dark');
   // Retry save now succeeds with fresh revision and keeps concurrent strict preset
   await aside.locator('[data-setting=limits]').getByRole('button', {name: '저장'}).click();
+  await closed('limits');
   await aside.locator('[data-setting=limits]').getByText(/팀별 설정/).waitFor();
   await aside.locator('[data-setting=approval]').getByText('꼼꼼하게').waitFor();
 
@@ -161,7 +188,7 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await aside.locator('[data-setting=approval]').getByText(/컨테이너 팀에서는 외부 전송과 되돌릴 수 없는 삭제/).waitFor();
   await aside.locator('[data-setting=approval] select').selectOption('autonomous');
   await aside.locator('[data-setting=approval]').getByRole('button', {name: '저장'}).click();
-  // The saved summary only: while the editor is still open its option has the same word.
+  await closed('approval');
   await aside.locator('[data-setting=approval] .prj-rowhead').getByText('자율').waitFor();
 
   // Right column: folder failure keeps typed path
@@ -186,6 +213,97 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await page.locator('.prj-rowb', {hasText: 'run 목표'}).click();
   await page.waitForURL(/#run\//);
   assert.ok(await fits(page));
+});
+
+test('a save that finishes late leaves another open editor and its typed text alone', {skip}, async t => {
+  const {page, start} = await open(t, 'working');
+  await start();
+  const {row, edit, toggle, save, closed, savedNotice} = sidebar(page);
+  const release = await hold(page, '**/api/projects/*', 'PATCH');
+  await toggle('check');
+  await row('check').getByLabel('검사 명령').fill('npm run check');
+  await save('check');
+  await toggle('setup');
+  await row('setup').getByLabel('준비 명령').fill('npm ci');
+  release();
+  await savedNotice();
+  assert.equal(await edit('setup').count(), 1, 'the setup editor stays open');
+  assert.equal(await row('setup').getByLabel('준비 명령').inputValue(), 'npm ci');
+  await row('check').locator('.prj-rowhead').getByText('npm run check').waitFor();
+  await save('setup');
+  await closed('setup');
+  await row('setup').locator('.prj-rowhead').getByText('npm ci').waitFor();
+});
+
+test('a save that fails late reports under its own setting and keeps the typed text', {skip}, async t => {
+  const {page, start} = await open(t, 'working');
+  await start();
+  const {row, edit, toggle, save} = sidebar(page);
+  const release = await hold(page, '**/api/projects/*', 'PATCH');
+  await toggle('check');
+  await row('check').getByLabel('검사 명령').fill('npm run check');
+  await save('check');
+  await toggle('setup');
+  await row('setup').getByLabel('준비 명령').fill('npm ci');
+  release(false);
+  await page.locator('aside [role=alert]').waitFor();
+  assert.equal(await row('setup').getByRole('alert').count(), 0, 'no error under another editor');
+  assert.equal(await row('check').getByRole('alert').count(), 1, 'the closed setting says its save failed');
+  assert.equal(await row('setup').getByLabel('준비 명령').inputValue(), 'npm ci');
+  await toggle('check');
+  assert.equal(await row('check').getByLabel('검사 명령').inputValue(), 'npm run check');
+  assert.equal(await edit('check').getByRole('alert').count(), 1);
+  // Closing it gives the failed text up, as before.
+  await toggle('check');
+  assert.equal(await row('check').getByRole('alert').count(), 0);
+});
+
+test('an editor cannot change during its own save, and reopening it then keeps the text', {skip}, async t => {
+  const {page, start} = await open(t, 'working');
+  await start();
+  const {row, edit, toggle, save, closed, savedNotice} = sidebar(page);
+  const release = await hold(page, '**/api/projects/*', 'PATCH');
+  await toggle('instructions');
+  await row('instructions').getByLabel('지침').fill('작게 나눠 주세요.');
+  await save('instructions');
+  assert.equal(await edit('instructions').getAttribute('inert'), '', 'nothing can be typed that the closing would drop');
+  await toggle('instructions');
+  await toggle('instructions');
+  assert.equal(await row('instructions').getByLabel('지침').inputValue(), '작게 나눠 주세요.');
+  // A checkbox that saves at once cannot be pressed while another save runs.
+  await toggle('approval');
+  const box = row('approval').getByRole('checkbox');
+  assert.equal(await box.isDisabled(), true);
+  release();
+  await savedNotice();
+  assert.equal(await edit('approval').count(), 1);
+  assert.equal(await box.isDisabled(), false);
+  await toggle('instructions');
+  assert.equal(await row('instructions').getByLabel('지침').inputValue(), '작게 나눠 주세요.');
+  await save('instructions');
+  await closed('instructions');
+});
+
+test('the other team editor saves at once after a late team save, without undoing it', {skip}, async t => {
+  const {page, start} = await open(t, 'working');
+  await start();
+  const {row, edit, toggle, save, closed, savedNotice} = sidebar(page);
+  const release = await hold(page, '**/api/projects/*/org', 'PUT');
+  await toggle('limits');
+  await row('limits').getByLabel(/작업당 비용/).first().fill('7');
+  await save('limits');
+  await toggle('approval');
+  await row('approval').locator('select').selectOption('autonomous');
+  release();
+  await savedNotice();
+  assert.equal(await edit('approval').count(), 1, 'the approval editor stays open');
+  assert.equal(await row('approval').locator('select').inputValue(), 'autonomous');
+  await save('approval');
+  await closed('approval');
+  assert.equal(await page.locator('aside [role=alert]').count(), 0, 'our own save is not a conflict');
+  await row('approval').locator('.prj-rowhead').getByText('자율').waitFor();
+  await toggle('limits');
+  assert.equal(await row('limits').getByLabel(/작업당 비용/).first().inputValue(), '7');
 });
 
 test('needs-user scenario: dirty folder notice, question, hash-bound approval after diff, held merge', {skip}, async t => {
