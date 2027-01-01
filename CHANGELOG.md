@@ -13,6 +13,7 @@
 - 왼쪽 목록을 닫으면 대화와 진행 화면이 창 전체를 사용
 - AI와 계정마다 남은 5시간·주간 사용량을 왼쪽 목록과 제목 줄에 표시
 - 앱 안에서 새 버전을 확인하고 받아서 설치. 이 버전부터 쓸 수 있어 0.4.1은 설치 파일로 한 번 설치해야 함
+- 사용량 아이콘에 내 PC의 `%LOCALAPPDATA%\agent-world\logos` 폴더에 넣은 AI 로고(`claude.svg`, `codex.svg`, `antigravity.svg`, 어두운 화면용 `-dark.svg`) 표시. 없으면 첫 글자
 - 새 의존성 electron-updater, 앱에 넣은 글꼴 Pretendard(OFL)
 
 ## 0.4.0 (2026-12-31)
