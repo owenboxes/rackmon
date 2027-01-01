@@ -8,7 +8,7 @@ import {extname, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
-  type AccountView, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
+  type AccountView, type AgentInfo, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
   type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView,
   type AgentUpdatesView} from '../../shared/app-api.js';
 import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
@@ -159,8 +159,8 @@ type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => 
 
 /** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
 /** askAgents: the question about automatic agent updates is still open. */
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false}:
-  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean}) {
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = []}:
+  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean; agents?: AgentInfo[]}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
   const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
@@ -269,16 +269,17 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   // ---- Local open models (docs/specs/more-agents.md 2.2, 2.3)
   const gib = (value: number) => Math.round(value * 1024 ** 3);
   const catalog: CatalogModel[] = [
-    {id: 'granite4.2:3b', use: 'summary', maker: 'IBM', vision: false,
-      summary: {ko: '작고 가벼우며 도구 호출과 여러 언어 대화를 다룹니다. 영어가 아닌 언어는 성능이 다를 수 있습니다.',
-        en: 'Small and light, supporting tool calling and multilingual chat. Non-English quality may vary.'},
-      released: {date: '2026-08-25', basis: 'announced'}, parameters: {ko: '37억', en: '3.7B'},
-      korean: {ko: '지원 언어에 있음', en: 'Listed as supported'}, tools: true, context: 131072, bytes: gib(2.2),
+    {id: 'qwen3.5:4b', use: 'summary', maker: 'Alibaba (Qwen)', vision: true,
+      summary: {ko: '요약과 분류, 간단한 대화에 맞는 작은 모델입니다. 이미지도 이해합니다.',
+        en: 'A small model for summary, triage, and light chat. It also understands images.'},
+      released: {date: '2026-02', basis: 'announced'}, parameters: {ko: '40억', en: '4B'},
+      korean: {ko: '201개 언어라고만 밝힘', en: 'Only says 201 languages'}, tools: true, context: 262144, bytes: 3_324_173_757,
       license: {name: 'Apache 2.0', note: null},
-      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '67.8', by: 'IBM'},
-        {test: 'LiveCodeBench v6', label: {ko: '코딩 문제', en: 'Coding'}, value: '69.7', by: 'IBM'}],
-      downloads: {count: 480_200, readAt: '2027-01-01'}, likes: {count: 155, readAt: '2027-01-01'},
-      huggingFace: 'ibm-granite/granite-4.2-3b', sources: [], checkedAt: '2027-01-01', coding: {passed: 2, runs: 6}},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '79.1', by: 'Qwen'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '76.2', by: 'Qwen'},
+        {test: 'LiveCodeBench v6', label: {ko: '코딩 문제', en: 'Coding problems'}, value: '55.8', by: 'Qwen'}],
+      downloads: {count: 32_900_000, readAt: '2027-01-01'}, likes: {count: 1486, readAt: '2027-01-01'},
+      huggingFace: 'Qwen/Qwen3.5-4B', sources: [], checkedAt: '2027-01-01', coding: {passed: 4, runs: 6}},
     {id: 'qwen3.5:9b', use: 'chat', maker: 'Alibaba (Qwen)', vision: true,
       summary: {ko: '여러 언어로 대화하고 이미지도 이해하는 범용 모델입니다.', en: 'General multilingual chat model that also understands images.'},
       released: {date: '2026-02', basis: 'announced'}, parameters: {ko: '90억', en: '9B'},
@@ -288,7 +289,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '81.7', by: 'Qwen'},
         {test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '53.2 / 60.0', by: 'Ornith / Xiaomi'}],
       downloads: {count: 32_900_000, readAt: '2027-01-01'}, likes: {count: 2647, readAt: '2027-01-01'},
-      huggingFace: 'Qwen/Qwen3.5-9B', sources: [], checkedAt: '2027-01-01', coding: null},
+      huggingFace: 'Qwen/Qwen3.5-9B', sources: [], checkedAt: '2027-01-01', coding: {passed: 4, runs: 6}},
     {id: 'ornith-1.5:9b', use: 'coding', maker: 'Ornith', vision: true,
       summary: {ko: '코드 수정과 도구 사용에 맞춘 모델입니다. 답하기 전에 생각하는 단계를 거칩니다.',
         en: 'Tuned for code editing and tool use, with a reasoning step before answering.'},
@@ -309,6 +310,16 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         {test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '43.4', by: 'Liquid AI'}],
       downloads: {count: 230_200, readAt: '2027-01-01'}, likes: {count: 1586, readAt: '2027-01-01'},
       huggingFace: 'LiquidAI/LFM3-1.7B', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'granite4.2:3b', use: 'summary', maker: 'IBM', vision: false,
+      summary: {ko: '작고 빠르며 도구 호출을 지원합니다. 다만 우리 한국어 확인 8개 중 2개만 통과해 요약과 분류 추천에서는 뺐습니다.',
+        en: 'Small and fast with tool support, but it passed only 2 of 8 of our Korean checks, so it is not recommended for summary and triage.'},
+      released: {date: '2026-08-25', basis: 'announced'}, parameters: {ko: '37억', en: '3.7B'},
+      korean: {ko: '지원 언어에 있음', en: 'Listed as supported'}, tools: true, context: 131072, bytes: gib(2.2),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '67.8', by: 'IBM'},
+        {test: 'LiveCodeBench v6', label: {ko: '코딩 문제', en: 'Coding'}, value: '69.7', by: 'IBM'}],
+      downloads: {count: 480_200, readAt: '2027-01-01'}, likes: {count: 155, readAt: '2027-01-01'},
+      huggingFace: 'ibm-granite/granite-4.2-3b', sources: [], checkedAt: '2027-01-01', coding: {passed: 2, runs: 6}},
     {id: 'gemma4:e4b', use: 'chat', maker: 'Google DeepMind', vision: true,
       summary: {ko: '개인 기기에서 쓰도록 만든 모델로 이미지를 이해합니다.', en: 'Built for personal devices and understands images.'},
       released: {date: '2026-03-31', basis: 'announced'}, parameters: {ko: '45억(실효)', en: '4.5B effective'},
@@ -387,8 +398,8 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     recommended: [
       {use: 'chat', model: 'qwen3.5:9b', why: {ko: '이미지도 볼 수 있는 대화용입니다. 일부가 일반 메모리로 넘어갈 수 있습니다.',
         en: 'General chat model with image understanding. Part of it may use normal memory.'}},
-      {use: 'summary', model: 'granite4.2:3b', why: {ko: '가장 빠르고 그래픽 메모리에 모두 들어갑니다. 코딩에는 맞지 않습니다.',
-        en: 'Fastest and fits entirely in graphics memory. Not suited for coding.'}},
+      {use: 'summary', model: 'qwen3.5:4b', why: {ko: '그래픽 메모리에 모두 들어갑니다.',
+        en: 'It fits entirely in graphics memory.'}},
       {use: 'coding', model: 'ornith-1.5:9b', why: {ko: '이 PC에서 작은 코딩 과제 6번을 모두 해냈습니다. 일부는 일반 메모리를 씁니다.',
         en: 'Passed all 6 small coding tasks on this PC. Uses some normal memory.'}},
     ],
@@ -461,7 +472,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       openUpdate: id === 'codex'}));
   const agentUpdates = (): AgentUpdatesView => structuredClone({consent, programs});
   const handlers: Handlers = {
-    'GET /api/agents': () => ({agents: []}),
+    'GET /api/agents': () => ({agents: structuredClone(agents)}),
     'GET /api/bootstrap': () => ({token, workplace: true}),
     'GET /api/projects': () => ({projects: [...state.values()].map(view)}),
     'POST /api/projects': ({body}) => {

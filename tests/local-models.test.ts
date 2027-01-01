@@ -50,7 +50,21 @@ test('the catalog states unknown facts as null and cites its sources', () => {
     assert.equal(m.released.basis === 'registered', ['lfm3:1.7b', 'mimo-v2.6:9b'].includes(m.id), m.id);
   }
   assert.deepEqual(MODEL_CATALOG.filter(m => m.coding).map(m => [m.id, m.coding!.passed, m.coding!.runs]),
-    [['granite4.2:3b', 2, 6], ['ornith-1.5:9b', 6, 6]]);
+    [['qwen3.5:4b', 4, 6], ['qwen3.5:9b', 4, 6], ['ornith-1.5:9b', 6, 6], ['granite4.2:3b', 2, 6]]);
+  const q4 = MODEL_CATALOG.find(m => m.id === 'qwen3.5:4b')!;
+  assert.ok(q4, 'qwen3.5:4b is in the catalog');
+  assert.equal(q4.use, 'summary');
+  assert.equal(q4.vision, true);
+  assert.equal(q4.bytes, 3_324_173_757);
+  assert.equal(q4.maker, 'Alibaba (Qwen)');
+  assert.equal(q4.license.name, 'Apache 2.0');
+  assert.equal(q4.context, 256 * 1024);
+  assert.equal(q4.huggingFace, 'Qwen/Qwen3.5-4B');
+  assert.equal(q4.likes?.count, 1486);
+  assert.equal(q4.likes?.readAt, '2027-01-01');
+  const gr = MODEL_CATALOG.find(m => m.id === 'granite4.2:3b')!;
+  assert.match(gr.summary.ko, /8.*2/);
+  assert.match(gr.summary.en, /2\s+of\s+8/i);
 });
 
 test('fit by free graphics memory on 8, 12, 16, 24 GB and without a card', () => {
@@ -81,8 +95,20 @@ test('lists installed models, never cloud, remote or our own copies, and recomme
   assert.equal(row(view, 'mine:7b').info, null);
   assert.equal(row(view, 'mine:7b').installed!.tools, false);
   assert.equal(row(view, 'lm/one').server, 'lmstudio');
-  assert.deepEqual(view.recommended.map(r => [r.use, r.model]), [['chat', 'qwen3.5:9b'], ['summary', 'granite4.2:3b'], ['coding', 'ornith-1.5:9b']]);
+  assert.deepEqual(view.recommended.map(r => [r.use, r.model]), [['chat', 'qwen3.5:9b'], ['summary', 'qwen3.5:4b'], ['coding', 'ornith-1.5:9b']]);
   assert.ok(view.recommended.every(r => r.why.ko && r.why.en));
+});
+
+test('granite4.2:3b is never recommended for summary across GPU sizes and without a GPU', async t => {
+  for (const gpuFree of [null, 2, 4, 5.5, 6, 11, 15, 23]) {
+    const {models} = await setup(t, [], {
+      gpu: async () => gpuFree === null ? null : {name: 'Test GPU', total: Math.max(8, gpuFree + 2) * GB, free: gpuFree * GB},
+      memory: () => 32 * GB,
+    });
+    const summary = (await models.view()).recommended.find(r => r.use === 'summary')!;
+    assert.notEqual(summary.model, 'granite4.2:3b', `gpuFree=${gpuFree}`);
+    if (gpuFree === null || gpuFree >= 6) assert.equal(summary.model, 'qwen3.5:4b', `gpuFree=${gpuFree}`);
+  }
 });
 
 test('memory of a loaded model counts as free; nothing is recommended when nothing fits; server states', async t => {

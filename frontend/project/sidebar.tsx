@@ -272,6 +272,8 @@ export function ProjectSidebar({
             const values = limitDraft.teams[team.id] ?? {usdPerTask: '', tokensPerTask: ''};
             const update = (key: 'usdPerTask' | 'tokensPerTask', value: string) =>
               setLimitDraft(old => ({...old, teams: {...old.teams, [team.id]: {...values, [key]: value}}}));
+            const hasOpenCode = team.members.some(m => m.agent === 'opencode');
+            const hasCopilot = team.members.some(m => m.agent === 'copilot');
             return <div key={team.id} className="prj-team-box">
               {tenant.teams.length > 1 && <b className="sm">{team.name}</b>}
               <label className="prj-field sm">
@@ -292,6 +294,8 @@ export function ProjectSidebar({
                   onChange={event => update('tokensPerTask', event.target.value)}
                 />
               </label>
+              {hasOpenCode && <div className="mute sm">{t.limitsOpenCodeNote}</div>}
+              {hasCopilot && <div className="mute sm">{t.limitsCopilotNote}</div>}
             </div>;
           })}
           {hostTeams.length > 0 && <div className="mute sm">{t.limitsHostNote}</div>}

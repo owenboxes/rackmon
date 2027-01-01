@@ -3,8 +3,10 @@
 // The rules are written again here because shared/org.mjs reaches node modules; tests compare the two.
 import type {AppOrg, AppTeam} from '../../shared/app-api.js';
 import type {Agent, Effort} from '../../shared/model-settings.mjs';
+import type {ModelRow, ModelsView} from '../../shared/models.js';
 import type {Role, RoleKind} from '../../shared/org.mjs';
 import type {Lang} from '../i18n/dict.js';
+import {failedMostCoding, isDownloaded} from '../models/logic.js';
 
 /** The AI a role runs on. '' for model or effort means the default. */
 export type Choice = {agent: Agent; model: string; effort: Effort | ''};
@@ -15,6 +17,36 @@ export type TopDraft = Choice & {name: string};
 /** folders is the text box: one folder per line. */
 export type DraftTeam = {key: string; id: string | null; slug: string; name: string; container: boolean; folders: string; members: Member[]};
 export type Draft = {top: TopDraft; teams: DraftTeam[]};
+
+export const EXTRA_AGENTS = ['opencode', 'copilot'] as const;
+export type ExtraAgent = (typeof EXTRA_AGENTS)[number];
+export const isExtraAgent = (agent: Agent): agent is ExtraAgent => agent === 'opencode' || agent === 'copilot';
+export const isAdvisor = (member: Pick<Member, 'agent' | 'coord' | 'advisor'>): boolean =>
+  !member.coord && (member.agent === 'antigravity' || member.advisor === member.agent);
+export const canUseExtraAgent = (team: Pick<DraftTeam, 'container'>, member: Pick<Member, 'agent' | 'coord' | 'advisor'>): boolean =>
+  !team.container && !member.coord && !isAdvisor(member);
+
+const modelKey = (id: string) => (id.slice(id.lastIndexOf('/') + 1).includes(':') ? id : id + ':latest').toLowerCase();
+/** Installed Ollama models that support tools; partial downloads and LM Studio models are excluded. */
+export const pickableLocalModels = (view: ModelsView | undefined): ModelRow[] =>
+  (view?.models ?? []).filter(row => row.server === 'ollama' && isDownloaded(row) && row.installed?.tools === true);
+export const defaultLocalModel = (models: readonly ModelRow[]): string =>
+  (models.find(m => m.id === DEFAULT_GOAL_MODELS.opencode) ?? models.find(m => !failedMostCoding(m)) ?? models[0])?.id ?? '';
+export const localModelRow = (view: ModelsView | undefined, modelId: string): ModelRow | undefined => {
+  if (!view || !modelId) return undefined;
+  const key = modelKey(modelId);
+  return view.models.find(m => m.server === 'ollama' && modelKey(m.id) === key);
+};
+
+const DOC_FOLDERS = new Set(['docs', 'doc', 'documentation', 'notes', 'memo', 'writing', 'research', 'drafts', 'content', 'blog', '문서', '조사', '글', '메모']);
+const CODE_NAME = /code|coding|dev|web|app|server|backend|frontend|screen|api|ui|build|eng|test|코딩|개발|화면|서버|프론트|백엔드|구현|앱/i;
+/** True unless every owned folder is docs/writing only and the team name does not indicate coding. */
+export function isCodingTeam(team: Pick<DraftTeam, 'name' | 'folders'>): boolean {
+  if (CODE_NAME.test(team.name)) return true;
+  const folders = parseFolders(team.folders);
+  if (!folders.length) return true;
+  return !folders.every(folder => DOC_FOLDERS.has(folder.split('/')[0]!.toLowerCase()));
+}
 
 export const AGENT_NAMES: Record<Agent, string> = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot'};
 /** What a goal run uses for a role without a model (backend/goal-api.ts models()); a test compares the two. */
@@ -75,7 +107,7 @@ const change = (team: DraftTeam, at: string, patch: (old: Member) => Partial<Mem
 export const withAgent = <T extends Choice>(choice: T, agent: Agent): T =>
   agent === choice.agent ? choice : {...choice, agent, model: '', effort: ''};
 export const setAgent = (team: DraftTeam, at: string, agent: Agent) =>
-  change(team, at, old => ({...withAgent(old, agent), coord: old.coord && agent !== 'antigravity'}));
+  change(team, at, old => ({...withAgent(old, agent), coord: old.coord && agent !== 'antigravity' && !isExtraAgent(agent)}));
 
 type Catalog = readonly {provider: Agent; modelId: string; efforts: readonly Effort[] | null}[];
 /** The efforts shared/org.mjs accepts with this model. Antigravity names that end in a level carry it themselves. */
@@ -87,9 +119,10 @@ export function effortsFor(catalog: Catalog, agent: Agent, model: string): reado
 /** The effort stays while the new model supports it. Without a catalogue nothing can be judged, so it stays too. */
 export const setModel = <T extends Choice>(choice: T, model: string, catalog: Catalog): T => ({...choice, model,
   effort: !choice.effort || !catalog.length || effortsFor(catalog, choice.agent, model).includes(choice.effort) ? choice.effort : ''});
-/** A team has at most one coordinator, and never Antigravity. */
+/** A team has at most one coordinator, and never Antigravity, OpenCode or Copilot. */
 export function setCoordinator(team: DraftTeam, at: string, on: boolean): DraftTeam {
-  if (on && team.members.find(m => m.key === at)?.agent === 'antigravity') return team;
+  const agent = team.members.find(m => m.key === at)?.agent;
+  if (on && (agent === 'antigravity' || (agent !== undefined && isExtraAgent(agent)))) return team;
   return {...team, members: team.members.map(m => ({...m, coord: m.key === at ? on : m.coord && !on}))};
 }
 /** A slug no role on screen has, so the label shown before saving is the one shown after it. */
@@ -139,7 +172,7 @@ export function addTeam(draft: Draft, lang: Lang): Draft {
 
 // ---- Rules
 export type IssueCode = 'topAgent' | 'noTeam' | 'teamName' | 'noAgent' | 'noCoordinator' | 'manyCoordinators'
-  | 'noFolder' | 'badFolder' | 'overlap' | 'badName' | 'coordinatorAgent' | 'noWorker';
+  | 'noFolder' | 'badFolder' | 'overlap' | 'badName' | 'coordinatorAgent' | 'containerAgent' | 'noWorker';
 /** at: 'top', 'teams', or the key of a team or member. */
 export type Issue = {at: string; code: IssueCode; value?: string};
 /** The name rule of shared/org.mjs, after the spaces around it are dropped. */
@@ -147,7 +180,7 @@ const badName = (name: string) => name.trim().length > 80 || /\p{Cc}/u.test(name
 
 export function check(draft: Draft): Issue[] {
   const issues: Issue[] = [], add = (at: string, code: IssueCode, value?: string) => issues.push({at, code, ...(value ? {value} : {})});
-  if (draft.top.agent === 'codex') add('top', 'topAgent');
+  if (draft.top.agent !== 'claude' && draft.top.agent !== 'antigravity') add('top', 'topAgent');
   if (badName(draft.top.name)) add('top', 'badName');
   if (!draft.teams.length) add('teams', 'noTeam');
   const owned: {team: string; parts: string[]; folder: string}[] = [];
@@ -160,7 +193,8 @@ export function check(draft: Draft): Issue[] {
     else if (!leads.length && !team.members.some(m => m.agent !== 'antigravity' && m.advisor !== m.agent)) add(team.key, 'noWorker');
     if (leads.length > 1) add(team.key, 'manyCoordinators');
     for (const m of team.members) {
-      if (m.coord && m.agent === 'antigravity') add(m.key, 'coordinatorAgent');
+      if (m.coord && (m.agent === 'antigravity' || isExtraAgent(m.agent))) add(m.key, 'coordinatorAgent', AGENT_NAMES[m.agent]);
+      if (team.container && isExtraAgent(m.agent)) add(m.key, 'containerAgent', AGENT_NAMES[m.agent]);
       if (badName(m.name)) add(m.key, 'badName');
     }
     const folders = parseFolders(team.folders);
@@ -181,7 +215,8 @@ export function check(draft: Draft): Issue[] {
 }
 
 // ---- Saving
-const allowed = (kind: RoleKind, agent: Agent) => kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity';
+const allowed = (kind: RoleKind, agent: Agent) =>
+  isExtraAgent(agent) ? kind === 'worker' : kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity';
 /** The saved role with what the draft says. An unchanged one stays the very same object. */
 function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K, to: TopDraft): Role<K> {
   const name = to.name === (old?.name ?? '') ? old?.name : to.name.trim() || undefined;
@@ -192,7 +227,7 @@ function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K
   delete next.model;
   delete next.effort;
   Object.assign(next, name && {name}, model && {model}, effort && {effort});
-  if (next.fallback) next.fallback = next.fallback.filter(other => other !== agent && allowed(kind, other));
+  if (next.fallback) next.fallback = next.fallback.filter(other => other !== agent && !isExtraAgent(other) && allowed(kind, other));
   return next;
 }
 
