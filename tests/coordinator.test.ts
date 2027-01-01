@@ -801,7 +801,7 @@ const outsidePlan = (owns: string, prompt: string) => {
   task.agents[0]!.prompt = prompt;
   return plan(task);
 };
-const asked = 'README.md 파일이 팀의 담당 폴더 밖입니다. 팀 구성하기 화면에서 web 팀의 담당 폴더에 README.md를 더해 주세요.';
+const asked = 'README.md 파일이 팀의 담당 폴더 밖입니다. 팀 구성 화면에서 web 팀의 담당 폴더에 README.md를 더해 주세요.';
 
 test('the planner is told what to do with a file outside every team, by the kind of teams it has', async t => {
   const containers = setup(t);
@@ -809,7 +809,7 @@ test('the planner is told what to do with a file outside every team, by the kind
   const closed = containers.top.prompts[0]!;
   assert.match(closed, /"name":"web","container":true/);
   assert.match(closed, /담당 밖 파일/);
-  assert.match(closed, /question 하나를 보내세요[^\n]*팀 구성하기[^\n]*담당 폴더/);
+  assert.match(closed, /question 하나를 보내세요[^\n]*팀 구성[^\n]*담당 폴더/);
   assert.doesNotMatch(closed, /"담당 밖 파일: 경로"/);
   assert.doesNotMatch(containers.runs[0]!.task.agents[0]!.prompt, /앱이 합치기 전에 사용자에게 묻습니다/);
 
@@ -818,7 +818,7 @@ test('the planner is told what to do with a file outside every team, by the kind
   const open = hosts.top.prompts[0]!;
   assert.match(open, /"name":"web","container":false/);
   assert.match(open, /owns에 적지 않습니다[^\n]*"담당 밖 파일: 경로"/);
-  assert.doesNotMatch(open, /팀 구성하기 화면/);
+  assert.doesNotMatch(open, /팀 구성 화면/);
 
   // With both kinds the file goes to a team that can write it, so nobody has to widen a folder.
   const mixed = organisation();
@@ -826,7 +826,7 @@ test('the planner is told what to do with a file outside every team, by the kind
   const both = setup(t, {org: mixed, host: writingHost(() => {})});
   await both.co.start(goal);
   assert.match(both.top.prompts[0]!, /"담당 밖 파일: 경로"/);
-  assert.doesNotMatch(both.top.prompts[0]!, /팀 구성하기 화면/);
+  assert.doesNotMatch(both.top.prompts[0]!, /팀 구성 화면/);
 });
 
 test('a host team changes a file outside its folders only after the user has seen the diff and approved', async t => {
@@ -865,7 +865,7 @@ test('a plan that keeps listing a file outside the team fails in plain words tha
   const env = setup(t, {plans: [bad, bad]});
   const view = await env.co.start(goal);
   assert.deepEqual([view.status, env.runs.length], ['failed', 0]);
-  assert.match(view.reason!, /'README\.md' 경로가 web 팀의 담당 폴더 밖입니다\. 팀 구성하기 화면에서 web 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요\./);
+  assert.match(view.reason!, /'README\.md' 경로가 web 팀의 담당 폴더 밖입니다\. 팀 구성 화면에서 web 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요\./);
   assert.doesNotMatch(view.reason!, /tasks\.\d/);
   assert.match(env.top.prompts[1]!, /'README\.md' 경로가 web 팀의 담당 폴더 밖/);
 });

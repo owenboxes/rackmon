@@ -241,8 +241,8 @@ function planErrors(teams: Team[], tasks: unknown, errors: {path: string; messag
     if (!team || !file) {rest.push(scrub(`${path}: ${message}`)); continue;}
     const other = teams.find(t => t !== team && within(t.owns, file));
     folders.add(other
-      ? `'${file}' 경로는 ${team.name} 팀이 아니라 ${other.name} 팀의 담당입니다. 팀 구성하기 화면에서 담당 폴더를 확인한 뒤 작업을 다시 맡기세요.`
-      : `'${file}' 경로가 ${team.name} 팀의 담당 폴더 밖입니다. 팀 구성하기 화면에서 ${team.name} 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요.`);
+      ? `'${file}' 경로는 ${team.name} 팀이 아니라 ${other.name} 팀의 담당입니다. 팀 구성 화면에서 담당 폴더를 확인한 뒤 작업을 다시 맡기세요.`
+      : `'${file}' 경로가 ${team.name} 팀의 담당 폴더 밖입니다. 팀 구성 화면에서 ${team.name} 팀의 담당 폴더에 이 경로를 더한 뒤 작업을 다시 맡기세요.`);
   }
   // What the user can change comes first: only a few errors are shown.
   return [...folders, ...rest].slice(0, 20);
@@ -535,7 +535,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     const outside = '담당 밖 파일 규칙(위아래의 다른 규칙과 어긋나면 이 규칙이 먼저입니다): 목표에 필요한 파일이 어느 팀의 담당 경로에도 없을 때만 따릅니다. 다른 팀의 담당 경로에 있는 파일은 그 팀에 맡깁니다. ' +
       (tenant.teams.some(team => team.container === false)
         ? `그런 파일이 필요한 과제는 container가 false인 팀에 맡기고 그 파일은 owns에 적지 않습니다. owns에는 그 팀의 담당 경로를 1개 이상 적고, 파일을 고치는 agent의 prompt에 "${OUTSIDE} 경로"를 한 줄로 따로 쓴 뒤 할 일을 적습니다. 앱이 합치기 전에 바뀐 내용을 사용자에게 보여 주고 묻습니다. 이 파일 때문에 question을 보내지 마세요.\n`
-        : '이 조직의 팀은 모두 컨테이너를 써서 담당 밖에는 쓸 수 없습니다. 계획 대신 tasks 없이 question 하나를 보내세요. question에는 그 파일의 경로와, 팀 구성하기 화면에서 어느 팀(name)의 담당 폴더에 그 경로를 더하면 되는지 적습니다.\n');
+        : '이 조직의 팀은 모두 컨테이너를 써서 담당 밖에는 쓸 수 없습니다. 계획 대신 tasks 없이 question 하나를 보내세요. question에는 그 파일의 경로와, 팀 구성 화면에서 어느 팀(name)의 담당 폴더에 그 경로를 더하면 되는지 적습니다.\n');
     return (part ? '당신은 아래 팀을 둔 팀의 코디네이터입니다. 받은 과제 하나를 우리 팀과 아래 팀들의 과제로 나눕니다. 도구 없이 정해진 형식의 JSON으로만 답하세요.\n' +
       'question은 보내지 않고 기술적인 선택은 스스로 정합니다. 모든 과제의 owns는 받은 과제의 담당 경로 안이어야 하고, 받은 과제에 없는 일은 더하지 않습니다.\n' +
       (part.agents.some(a => a.prompt.includes(OUTSIDE)) ? `받은 지시에 "${OUTSIDE}" 줄이 있으면 그 파일을 고치는 agent의 prompt에 같은 줄을 그대로 씁니다.\n` : '')

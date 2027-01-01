@@ -643,36 +643,59 @@ tests['U-2'] = async (run, t) => {
 };
 
 const hostTeam = (name, folder, member = HAIKU) => ({name, folders: [folder], container: false, members: [member]});
-/** Opens the run screen, unfolds what is finished and returns its text. */
+/** Chooses each team of the map in turn, unfolds its finished tasks and lets visit read it. */
+async function eachTeam(run, visit) {
+  const names = run.page.locator('.rn-graph .fl-box.card .fl-card-name');
+  await names.first().waitFor();
+  for (let i = 0, count = await names.count(); i < count; i++) {
+    await names.nth(i).click();
+    // Each click takes a button out of this set, so the first one is taken each time.
+    const folded = run.page.locator('.rn-done[aria-expanded=false]');
+    for (let left = await folded.count(); left > 0; left--) await folded.first().click();
+    await visit();
+  }
+}
+
+/** Green marks in the main area. The run screen shows one team at a time, so there each team is chosen. */
+async function greenMarks(run) {
+  const count = () => run.page.locator('.main .st.done').count();
+  let found = await count();
+  if (await run.page.locator('.rn-graph').count()) await eachTeam(run, async () => {found += await count();});
+  return found;
+}
+
+/** Opens the run screen and returns its text with each team chosen. */
 async function runScreen(run, project, goal) {
   await go(run, 'run', project, goal);
-  await run.page.locator('.rn-graph').waitFor();
-  // Each click takes a button out of this set, so the first one is taken each time.
-  const folded = run.page.locator('.rn-done[aria-expanded=false]');
-  for (let left = await folded.count(); left > 0; left--) await folded.first().click();
-  return run.page.locator('.main').innerText();
+  const texts = [];
+  await eachTeam(run, async () => texts.push(await run.page.locator('.main').innerText()));
+  return texts.join('\n');
 }
 async function approvalTexts(run) {
   const found = [];
-  for (const node of await run.page.locator('.rn-task .rn-node').all()) {
-    await node.click();
-    const more = run.page.locator('.rn-panel').getByRole('button', {name: '자세히'});
-    if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
-    found.push(await run.page.locator('.rn-panel').innerText());
-  }
+  await eachTeam(run, async () => {
+    for (const node of await run.page.locator('.rn-task .rn-node').all()) {
+      await node.click();
+      const more = run.page.locator('.rn-panel').getByRole('button', {name: '자세히'});
+      if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
+      found.push(await run.page.locator('.rn-panel').innerText());
+    }
+  });
   return found.join('\n');
 }
 
 /** The changed files each task's panel lists, once the panel has loaded them. */
 async function changedFiles(run) {
   const listed = new Set();
-  for (const node of await run.page.locator('.rn-task .rn-node').all()) {
-    await node.click();
-    const panel = run.page.locator('.rn-panel'), more = panel.getByRole('button', {name: '자세히'});
-    if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
-    await panel.locator('.rn-files li').first().waitFor({timeout: 20_000}).catch(() => {});
-    for (const file of await panel.locator('.rn-files li').allInnerTexts()) listed.add(file.trim());
-  }
+  await eachTeam(run, async () => {
+    for (const node of await run.page.locator('.rn-task .rn-node').all()) {
+      await node.click();
+      const panel = run.page.locator('.rn-panel'), more = panel.getByRole('button', {name: '자세히'});
+      if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
+      await panel.locator('.rn-files li').first().waitFor({timeout: 20_000}).catch(() => {});
+      for (const file of await panel.locator('.rn-files li').allInnerTexts()) listed.add(file.trim());
+    }
+  });
   return [...listed].sort();
 }
 
@@ -714,8 +737,8 @@ tests['U-4'] = async (run, t) => {
   run.shared.runScreen = await inspect(run.page);
   // The graph may scroll in its own box, but no team box may sit where scrolling cannot reach it.
   run.shared.graph = await run.page.evaluate(() => {
-    const scroll = document.querySelector('.tm-scroll'), before = scroll.scrollLeft;
-    const boxes = () => [...scroll.querySelectorAll('.tm-box')].map(box => box.getBoundingClientRect()), edge = scroll.getBoundingClientRect();
+    const scroll = document.querySelector('.rn-graph .fl-scroll'), before = scroll.scrollLeft;
+    const boxes = () => [...scroll.querySelectorAll('.fl-box')].map(box => box.getBoundingClientRect()), edge = scroll.getBoundingClientRect();
     scroll.scrollLeft = 0;
     const left = Math.min(...boxes().map(box => box.left)) - edge.left;
     scroll.scrollLeft = scroll.scrollWidth;
@@ -743,7 +766,7 @@ tests['U-9'] = async (run, t) => {
   const screen = await runScreen(run, project, goal);
   await shot(run, 'failed-run');
   t.check('검사에 실패한 작업은 실패', result.goal.status === 'failed', why(result));
-  t.check('실행 화면에 성공 표시가 없음', screen.includes('실패') && await run.page.locator('.main .st.done').count() === 0);
+  t.check('실행 화면에 성공 표시가 없음', screen.includes('실패') && await greenMarks(run) === 0);
   await go(run, 'project', project);
   await run.page.locator('h1.prj-title').waitFor();
   await delay(1000);
@@ -920,7 +943,7 @@ async function setTokenLimit(run, project, tokens) {
 }
 const untouched = async ({repo, start}, ...files) => await head(repo) === start && !(await git(repo, 'status', '--porcelain')).trim() &&
   files.every(file => !existsSync(join(repo, file)));
-const noSuccess = async run => await run.page.locator('.main .st.done, .side .dot.done').count() === 0;
+const noSuccess = async run => await greenMarks(run) + await run.page.locator('.side .dot.done').count() === 0;
 const asks = g => g.status === 'needs-user' || g.tasks.some(x => x.status === 'needs-user');
 /** A button was pressed: waits until the work has left the state it was in. */
 async function leaves(run, project, goal, status) {
@@ -1013,7 +1036,7 @@ parts.b = async (run, t) => {
     await delay(3000);
     t.check('반려하면 합치지 않고 성공이 아님', done.goal.status === 'stopped' && await untouched({repo, start: refused.start}, ...refused.files), why(done));
     await runScreen(run, project, refused.goal);
-    t.check('반려한 작업의 화면에 성공 표시가 없음', await run.page.locator('.main .st.done').count() === 0);
+    t.check('반려한 작업의 화면에 성공 표시가 없음', await greenMarks(run) === 0);
     const kept = await changedFiles(run);
     t.check('반려한 결과가 보관되어 화면에서 보임', refused.files.every(file => kept.includes(file)), kept.join(' ') || '파일 목록이 뜨지 않음');
     await shot(run, 'outside-kept');

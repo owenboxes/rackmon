@@ -310,22 +310,17 @@ test('team screen on phone: settings above, the flow runs down, no sideways scro
   await shot(page, '11-team-landscape-844x390-ko-dark');
 });
 
-test('work graph on phone: stacked column, picked agent opens over screen with clear way back', {skip}, async t => {
+test('work screen on phone: map above the chosen team, picked agent opens over screen with clear way back', {skip}, async t => {
   // working scenario at 390x844 Korean dark
   {
     const {page, go} = await open(t, 'working', {width: 390, height: 844, lang: 'ko', theme: 'dark'});
     await go(runHash('run'));
-    await page.getByRole('group', {name: 'web', exact: true}).waitFor();
+    await page.getByRole('region', {name: 'web', exact: true}).waitFor();
 
-    const layout = await page.evaluate(() => {
-      const scroll = document.querySelector('.tm-scroll')!;
-      const top = document.querySelector('.tm-topnode')!.getBoundingClientRect();
-      const boxes = [...document.querySelectorAll('.tm-col .tm-box')].map(e => e.getBoundingClientRect());
-      return {scrollOverflow: scroll.scrollWidth - scroll.clientWidth, top, boxes};
-    });
-    assert.ok(layout.scrollOverflow <= 1, `no sideways scroll in work graph: ${layout.scrollOverflow}`);
-    assert.ok(layout.boxes[0]!.top >= layout.top.bottom - 1, 'team 1 below coordinator');
-    assert.ok(layout.boxes[1]!.top >= layout.boxes[0]!.bottom - 1, 'team 2 below team 1');
+    const map = page.locator('[data-screen=run] .fl-map');
+    assert.equal(await map.getAttribute('data-direction'), 'down');
+    const graphBox = (await page.locator('.rn-graph').boundingBox())!, detailBox = (await page.locator('.rn-detail').boundingBox())!;
+    assert.ok(detailBox.y >= graphBox.y + graphBox.height - 1, 'the chosen team is below the map');
     assert.equal(await fitsNoSideScroll(page), '');
     assert.deepEqual(await checkTouchAndInputs(page), []);
     await shot(page, '12-run-graph-390-ko-dark');
@@ -359,12 +354,13 @@ test('work graph on phone: stacked column, picked agent opens over screen with c
     await backBtn.waitFor({state: 'detached'});
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('web-1')), true);
 
-    // Top coordinator also opens overlay cleanly.
-    await page.locator('.rn-graph .tm-topnode').tap();
-    await backBtn.waitFor();
-    await page.locator('.rn-panel').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
-    await backBtn.tap();
-    await backBtn.waitFor({state: 'detached'});
+    // The coordinator box shows its panel under the map, not over the screen.
+    await page.locator('.rn-graph').getByRole('button', {name: '코디네이터 설정', exact: true}).tap();
+    await page.locator('.rn-detail').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
+    assert.equal(await page.locator('.rn-panel').count(), 0);
+    assert.equal(await backBtn.count(), 0);
+    assert.equal(await fitsNoSideScroll(page), '');
+    assert.deepEqual(await checkTouchAndInputs(page), []);
   }
 
   // needs-user at 360x740 English light: "See the changes and decide" opens overlay directly with diff.

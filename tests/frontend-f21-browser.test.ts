@@ -156,7 +156,7 @@ test('run: panel appears only when picked, closes, expands to full main area, ke
   await expandBtn.waitFor();
 
   const splitWidths = await page.evaluate(() => ({
-    graph: document.querySelector('.rn-graph')!.getBoundingClientRect().width,
+    graph: document.querySelector('.rn-detail')!.getBoundingClientRect().width,
     panel: document.querySelector('.rn-panel')!.getBoundingClientRect().width,
   }));
   assert.ok(splitWidths.panel >= 300 && splitWidths.panel <= 420, `side panel width: ${splitWidths.panel}`);
