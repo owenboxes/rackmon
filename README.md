@@ -66,7 +66,7 @@ npm run build        # 화면 만들기
 npm start            # http://127.0.0.1:4310
 ```
 
-설치 파일은 직접 만들 수 있습니다. 관리자 권한 없이 설치되고, Node.js를 따로 설치하지 않아도 앱이 실행됩니다. 다만 Node.js가 없으면 AI의 5시간·주간 사용량은 표시되지 않습니다.
+설치 파일은 [Releases](https://github.com/owenboxes/rackmon/releases)에서 받거나 직접 만들 수 있습니다. 관리자 권한 없이 설치되고, Node.js를 따로 설치하지 않아도 앱이 실행됩니다. 다만 Node.js가 없으면 AI의 5시간·주간 사용량은 표시되지 않습니다.
 
 ```bash
 cd desktop
