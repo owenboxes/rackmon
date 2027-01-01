@@ -26,9 +26,9 @@ export function splitBlocks(text: string): Block[] {
   return blocks;
 }
 
-/** Model names stay as the catalog writes them; the id and the Korean notes are dropped. */
-export const modelLabel = (entry: {modelId: string; label: string}, cliDefault: string) =>
-  entry.modelId === 'cli' ? cliDefault : entry.label.split(' · ')[0]!.replace(' (별칭)', '');
+/** A readable name; callers add IDs only to resolve collisions. */
+export const modelLabel = (entry: {modelId: string; label: string}, cliDefault: string, lang: 'ko' | 'en' = 'ko') =>
+  entry.modelId === 'cli' ? cliDefault : entry.label.split(' · ')[0]!.replace(' (별칭)', lang === 'ko' ? ' (항상 최신)' : ' (always latest)');
 
 type Said = Extract<ChatItem, {text: string}>;
 const said = (items: ChatItem[]) => items.filter((i): i is Said => i.role === 'user' || i.role === 'assistant');

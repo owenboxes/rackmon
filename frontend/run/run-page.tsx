@@ -266,7 +266,7 @@ function TeamBox({team, goal, view, limits, label, catalog, picked, pick, rack}:
 
 function TaskBlock({task, goal, view, team, label, catalog, picked, pick, rack}:
   {rack: boolean; task: TaskView; goal: GoalView; view: Graph; team: GraphTeam; label: Label; catalog: Catalog; picked: Picked; pick(next: Picked, open?: boolean): void}) {
-  const t = useWords(words), tasks = useWords(taskWords), agents = useWords(agentWords), queued = useQueueText();
+  const {lang} = useApp(), t = useWords(words), tasks = useWords(taskWords), agents = useWords(agentWords), queued = useQueueText();
   // Tasks that have not started take one line per agent, so a long queue stays readable.
   const waiting = task.status === 'pending' || task.status === 'queued' || task.status === 'blocked';
   const dependencies = waitingFor(task, goal, new Map(view.teams.map(t => [t.id, t.name])));
@@ -291,7 +291,7 @@ function TaskBlock({task, goal, view, team, label, catalog, picked, pick, rack}:
       <span className="tm-head"><b className="tm-grow">{label(agent.role)}</b>
         {agent.role === team.coordinator && <span className="rn-tag">{t.coordinator}</span>}</span>
       {!waiting && <>
-        <span className="rn-slot-model mute sm">{modelName(catalog, agent)}</span>
+        <span className="rn-slot-model mute sm" title={agent.model}>{modelName(catalog, agent, lang)}</span>
         <span className="rn-slot-state"><Status kind={agentKind(agent.status, task.status)}>{agents[agent.status]}</Status></span>
         {agent.doing && <span className="rn-slot-activity sm rn-clamp">{agent.doing}</span>}
       </>}

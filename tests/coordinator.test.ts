@@ -760,7 +760,8 @@ test('a role names its own model and effort; other roles and other AIs keep the 
   assert.deepEqual(env.top.whos[0], {role: 'role:top', cli: 'claude', model: 'claude-fable-5-2', effort: 'high'});
   // Choices made for another AI are not used, and an effort the model does not take is dropped.
   assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-6-luna', effort: 'low'}, 'claude'), {model: GOAL_MODELS.claude});
-  assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-6-luna', effort: 'max'}, 'codex'), {model: 'gpt-6-luna'});
+  assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-6-luna', effort: 'max'}, 'codex'), {model: 'gpt-6-luna', effort: 'max'});
+  assert.deepEqual(roleModel({agent: 'codex', model: 'gpt-5.6-sol', effort: 'max'}, 'codex'), {model: 'gpt-5.6-sol'});
 });
 
 test('after an app restart several unfinished works resume, and each runs and lands once', async t => {

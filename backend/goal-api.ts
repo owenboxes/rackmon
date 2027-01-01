@@ -186,10 +186,10 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
         : t.wait || run?.status === 'waiting' ? 'waiting' : t.queued ? 'queued' : 'running') as TaskStatus;
       const agents = t.agents.map(a => {
         const live = run?.agents?.find(l => l.role === a.role) as
-          {model?: string; active?: boolean; pid?: number; doing?: string; pending?: {model: string}} | undefined;
+          {model?: string; effort?: string; active?: boolean; pid?: number; doing?: string; pending?: {model: string; effort?: string}} | undefined;
         // A host agent has a process only while it works. The number itself is never shown.
         const works = status === 'running' && !!(live?.active || live?.pid);
-        return {role: a.role, cli: a.cli, model: live?.pending?.model ?? live?.model ?? a.model,
+        return {role: a.role, cli: a.cli, model: live?.pending?.model ?? live?.model ?? a.model, effort: live?.pending?.effort ?? live?.effort ?? a.effort,
           status: works ? 'working' as const : idle[status], doing: works ? live.doing ?? '작업하고 있습니다.' : null};
       });
       // A running task keeps no saved reason; a team without a container says here what it is waiting for.
@@ -288,17 +288,18 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
     if (!action) return [200, current];
     if (action === 'changes') return [200, await changes(id, task)];
     const input = fields(await body(), action === 'answer' ? ['text'] : action === 'decision' ? ['decision', 'hash']
-      : action === 'orders' ? ['role', 'text'] : action === 'model' ? ['role', 'model', 'context', 'handoff'] : []);
+      : action === 'orders' ? ['role', 'text'] : action === 'model' ? ['role', 'model', 'effort', 'context', 'handoff'] : []);
     if (action === 'orders') {
       const {role, text} = input;
       if (typeof role !== 'string') throw new Reply(400, '역할을 확인하세요.');
       return [200, await coordinator.order(id, role, text as string)];
     }
     if (action === 'model') {
-      const {role, model, context, handoff} = input;
+      const {role, model, effort, context, handoff} = input;
       if (typeof role !== 'string' || typeof model !== 'string' || context !== undefined && !(Number.isSafeInteger(context) && (context as number) > 0) ||
           handoff !== undefined && handoff !== 'claude' && handoff !== 'codex') throw new Reply(400, '역할과 모델을 확인하세요.');
-      coordinator.model(id, task, role, model, {context: context as number | undefined, cli: handoff, handoff: !!handoff});
+      if (effort !== undefined && typeof effort !== 'string') throw new Reply(400, '노력 값을 확인하세요.');
+      coordinator.model(id, task, role, model, {context: context as number | undefined, cli: handoff, handoff: !!handoff, ...(effort !== undefined ? {effort: effort as string} : {})});
     } else if (action === 'stop') coordinator.stop(id);
     else if (action === 'resume') {
       if (!await started(launched => coordinator.resume(id, launched))) throw new Reply(409, '이어갈 수 없는 목표입니다.');

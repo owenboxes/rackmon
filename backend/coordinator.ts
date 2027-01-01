@@ -15,7 +15,7 @@ import {next, type Reason, type Ref, type Work} from './schedule.js';
 import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
 import type {OrderView, QueueInfo} from '../shared/app-api.js';
 import {appendRun, count, emptyUsage, positive, priceUsage, row as record, totalTokens, type RunRecord} from '../shared/run-usage.mjs';
-import {validateModelId, type ModelPolicy} from '../shared/model-settings.mjs';
+import {supportedEfforts, validateModelId, type Effort, type ModelPolicy} from '../shared/model-settings.mjs';
 import {resolvePatch, reachableTeams, coordinatorTeams, type Classify, type ResolvedPatch} from '../shared/patch.mjs';
 import {effectiveLimits, type Org, type Team} from '../shared/org.mjs';
 
@@ -28,7 +28,7 @@ export type RunState = {status: 'running' | 'waiting' | 'paused' | 'failed' | 's
   usage?: {tokens?: number | null; usd?: number | null; knownUsd?: number; partial?: boolean};
   agents?: {role: string; cli: string; model: string; active?: boolean; doing?: string}[];
   audits?: AuditRecord[]; sessionContinued?: boolean | null};
-type Change = {context?: number; cli?: 'claude' | 'codex'; handoff?: boolean};
+type Change = {context?: number; cli?: 'claude' | 'codex'; handoff?: boolean; effort?: string};
 /** What the coordinator needs of the container runner. */
 export type GoalRunner = {
   run: (task: GoalTask, resume?: boolean) => Promise<RunState>;
@@ -343,7 +343,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       orders: (state.orders ?? []).map(order => ({...order})),
       tasks: state.rows.map(r => ({id: r.id, team: r.team, title: r.title, status: r.status, reason: r.reason ?? null, after: [...r.after],
         risk: r.risk, was: r.was, startedAt: r.startedAt ?? null, endedAt: r.endedAt ?? null, owns: [...r.owns],
-        agents: r.agents.map(({role, cli, model}) => ({role, cli, model})), approval: r.approval ?? null, asking: !!r.question,
+        agents: r.agents.map(({role, cli, model, effort}) => ({role, cli, model, ...(effort ? {effort} : {})})), approval: r.approval ?? null, asking: !!r.question,
         tokens: r.tokens, usd: r.usd, container: r.container !== false, base: r.base ?? null, commit: r.commit ?? null,
         orders: (r.orders ?? []).map(order => ({...order})), wait: r.wait ? {...r.wait} : null, queued: job?.queued.get(r.id) ?? null})),
       relations: state.rows.flatMap(r => [[r.id, 'partOf', state.id], ...r.after.map(dep => [r.id, 'dependsOn', dep])]),
@@ -1441,6 +1441,8 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (!agent) throw Error('에이전트를 찾지 못했습니다.');
       if (['done', 'failed', 'replaced'].includes(r.status) || ['done', 'unchecked', 'failed'].includes(state.status)) throw Error('실행 중인 과제가 아닙니다.');
       const started = peek(r);
+      const provider = options.cli ?? agent.cli;
+      if (options.effort !== undefined && (typeof options.effort !== 'string' || options.effort !== '' && !supportedEfforts(provider, model)?.includes(options.effort as Effort))) throw Error('지원하지 않는 노력 값입니다.');
       if (started && r.container) {
         if (!runner.model) throw Error('이 과제의 모델은 바꿀 수 없습니다.');
         runner.model(r.id, role, model, options);
@@ -1462,9 +1464,9 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       // This goal only: the org file keeps the role's own setting.
       for (const target of [agent, r.task?.agents.find(a => a.role === role)]) if (target) {
         // An effort the new model does not take is dropped; another company starts from its own.
-        const {effort} = cli === target.cli ? roleModel({agent: cli, model, effort: target.effort}, cli) : {effort: undefined};
+        const {effort} = cli === target.cli ? options.effort !== undefined ? {effort: options.effort || undefined} : roleModel({agent: cli, model, effort: target.effort}, cli) : {effort: undefined};
         Object.assign(target, {cli, model});
-        if (effort) target.effort = effort; else delete target.effort;
+        if (effort) target.effort = effort as Effort; else delete target.effort;
       }
       save(state);
       return view(state);

@@ -6,11 +6,12 @@
 .chat-log{display:flex;flex-direction:column;gap:14px;min-width:0}
 .composer{display:grid;gap:10px;min-width:0}
 .talking .composer{position:sticky;bottom:0;margin-top:auto;padding:12px 0;margin-bottom:-12px;background:var(--bg);z-index:1}
-.comp{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 14px 11px 16px;display:grid;gap:8px}
+.comp{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 14px 11px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 .comp textarea:not(#none){background:none;border:0;resize:none;outline:none;padding:0 0 4px}
 .comp:has(textarea:focus){outline:2px solid var(--on);outline-offset:1px}
-.comp .two{display:grid;grid-template-columns:1fr 1.35fr;gap:6px;width:310px;max-width:100%}
-.comp select{border-radius:7px;padding:5px 8px;font-size:13px}
+.comp .two{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:570px;max-width:100%;min-width:0}
+.comp .two>select{width:auto;flex:0 1 130px}
+@media(max-width:700px){.comp .bar{flex-wrap:wrap}.comp .two{width:100%}.comp .two>.model-effort{flex-basis:100%}.comp .model-effort>select:first-child{flex:1 1 150px}.comp .model-effort>.select-prefix{flex:0 1 140px}}
 .msg{margin:0;line-height:1.6;min-width:0;overflow-wrap:anywhere}
 .turn{display:flex;flex-direction:column;gap:6px;min-width:0}
 .local-only{text-align:center}
@@ -38,7 +39,6 @@
   .comp{padding:10px}
   .comp textarea:not(#none){min-height:48px;padding:6px 4px}
   .comp .two{width:100%;flex:1 1 240px;max-width:380px;min-width:0;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
-  .comp select{font-size:16px;min-height:44px;padding:9px 10px;border-radius:8px}
   .comp .bar .sp{display:none}
   .comp .bar button{margin-left:auto}
   .msg{min-width:0;max-width:100%;overflow-wrap:anywhere}

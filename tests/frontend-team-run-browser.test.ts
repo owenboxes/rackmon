@@ -223,7 +223,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await panel.getByRole('button', {name: '보내기'}).click();
   await panel.getByText(/전달하지 못했습니다: 지금 일하고 있지 않아/).first().waitFor();
   assert.equal(await input.inputValue(), '나중에 해 주세요');
-  assert.ok(await panel.getByRole('button', {name: '모델 바꾸기'}).isDisabled());
+  assert.ok(await panel.getByRole('button', {name: '바꾸기', exact: true}).isDisabled());
   await builder.click();
   assert.equal(await input.inputValue(), '버튼 문구를 바꿔 주세요');
 
@@ -238,7 +238,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   assert.equal(await input.inputValue(), '');
 
   await panel.getByRole('combobox', {name: '모델'}).selectOption('gpt-6-astra');
-  await panel.getByRole('button', {name: '모델 바꾸기'}).click();
+  await panel.getByRole('button', {name: '바꾸기', exact: true}).click();
   await builder.getByText('gpt-6-astra').waitFor();
 
   await box(page, 'style 작업').getByRole('button', {name: /web-1/}).click();

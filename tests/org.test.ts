@@ -479,7 +479,8 @@ test('a role model and effort follow the model settings rules of its own AI', ()
   for (const model of ['cli', 'bad id', '', 'x'.repeat(65), null, 3]) assert.deepEqual(paths({model}), ['model'], String(model));
   const efforts: [string, string | undefined, unknown, boolean][] = [
     ['claude', undefined, 'max', true], ['claude', 'claude-opus-5-5', 'low', true], ['codex', undefined, 'high', true],
-    ['codex', undefined, 'xhigh', false], ['codex', 'gpt-6-luna', 'max', false],
+    ['codex', undefined, 'xhigh', true], ['codex', 'gpt-6-luna', 'max', true],
+    ['codex', 'gpt-5.6-sol', 'max', false], ['codex', undefined, 'ultra', false],
     // An unknown model has no confirmed effort support.
     ['claude', 'claude-next-9', 'low', false],
     ['claude', undefined, 'cli', false], ['claude', undefined, 'huge', false], ['claude', undefined, null, false], ['claude', undefined, 1, false],

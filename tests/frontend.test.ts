@@ -48,7 +48,7 @@ test('AI text is split into plain text and code, never markup', () => {
   assert.deepEqual(splitBlocks('```\nopen'), [{code: true, text: 'open'}]);
   assert.deepEqual(splitBlocks(''), []);
   assert.equal(modelLabel({modelId: 'claude-opus-5-5', label: 'Opus 5.5 · claude-opus-5-5'}, '기본'), 'Opus 5.5');
-  assert.equal(modelLabel({modelId: 'opus', label: 'Opus (별칭)'}, '기본'), 'Opus');
+  assert.equal(modelLabel({modelId: 'opus', label: 'Opus (별칭)'}, '기본'), 'Opus (항상 최신)');
   assert.equal(modelLabel({modelId: 'cli', label: 'CLI 기본 모델'}, 'CLI default'), 'CLI default');
 });
 

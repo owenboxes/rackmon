@@ -93,14 +93,14 @@ test('resolution selects each field and its source independently', () => {
 });
 
 test('catalog entries and argument fallbacks reflect known support', () => {
-  assert.equal(CATALOG.length, 49);
+  assert.equal(CATALOG.length, 50);
   assert.deepEqual(supportedEfforts('claude', 'fable'), EFFORTS);
   assert.deepEqual(supportedEfforts('antigravity', 'cli'), EFFORTS);
   assert.deepEqual(supportedEfforts('codex', 'cli'), ['low', 'medium', 'high']);
   assert.equal(supportedEfforts('codex', 'gpt-x'), null);
 
   const agent = 'codex' as const;
-  const unsupported = resolve({ agent, task: { effort: 'max' } });
+  const unsupported = resolve({ agent, task: { model: 'gpt-5.6-sol', effort: 'max' } });
   assert.equal(unsupported.effortArg, null);
   assert.equal(unsupported.fallbackReason, '이 모델은 max를 지원하지 않아요');
 
@@ -260,8 +260,8 @@ test('exact catalog IDs declare provider and effort support', async () => {
   const ids = [
     ['claude','claude-fable-5-2',EFFORTS], ['claude','claude-opus-5-5',EFFORTS],
     ['claude','claude-sonnet-5-5',EFFORTS], ['claude','claude-haiku-5-5',EFFORTS],
-    ...['gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna',
-      'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna'].map(id=>['codex',id,['low','medium','high']]),
+    ...['gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna',
+      'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna'].map(id=>['codex',id,['gpt-5.6-sol','gpt-5.6-terra'].includes(id)?['low','medium','high']:EFFORTS]),
     ...[
       'gemini-4-neon-high','gemini-4-neon-xhigh','gemini-4-neon-medium','gemini-4-neon-low',
       'gemini-4-carbon-medium','gemini-4-carbon-high','gemini-4-carbon-low',
@@ -279,7 +279,7 @@ test('exact catalog IDs declare provider and effort support', async () => {
     assert.ok(entry,String(modelId));
     assert.equal(entry.provider,provider);
     assert.deepEqual(entry.efforts,efforts);
-    assert.equal(entry.source,'설치본 확인 2026-11-26(agy models·codex models_cache)');
+    assert.equal(entry.source,provider === 'codex' && efforts === EFFORTS ? 'Codex models_cache 확인 2027-01-01' : '설치본 확인 2026-11-26(agy models·codex models_cache)');
   }
   // Added later, each confirmed by the installed CLI answering with it. The older ones stay selectable.
   for(const modelId of ['claude-opus-5-6','claude-sonnet-5-6']){

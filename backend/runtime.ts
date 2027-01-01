@@ -578,7 +578,7 @@ export class RuntimeManager {
     if(this.closed||info.state!=='running'||!info.launchSettings)return;
     const agent=info.provider==='claude-code'?'claude':info.provider;
     const next=resolveModelSettings({agent,policy});
-    if(next.modelArg===info.launchSettings.modelArg){entry.session?.cancelWait();this.pendingModels.delete(info.id);return;}
+    if(next.modelArg===info.launchSettings.modelArg&&next.effortArg===info.launchSettings.effortArg){entry.session?.cancelWait();this.pendingModels.delete(info.id);return;}
     if(entry.session){void this.switchSession(entry,entry.session);return;}
     const trusted=agent==='claude'&&entry.claudeSessionId&&info.approvalSupported;
     if(trusted&&info.activity==='idle'){this.resumeTerminal(entry);return;}
@@ -645,7 +645,8 @@ export class RuntimeManager {
     if(!id||this.creationBusy||desk?.terminalId!==info.id||this.pendingDesks.has(desk.id)){uncertain();return;}
     // The file may have changed again while walking the session records.
     const policy=this.currentPolicy();
-    if(!policy||resolveModelSettings({agent:info.provider==='codex'?'codex':'antigravity',policy}).modelArg===info.launchSettings?.modelArg){
+    const next=policy&&resolveModelSettings({agent:info.provider==='codex'?'codex':'antigravity',policy});
+    if(!next||next.modelArg===info.launchSettings?.modelArg&&next.effortArg===info.launchSettings?.effortArg){
       this.pendingModels.delete(info.id);return;
     }
     try{this.assertSessionAvailable(info.provider,id,undefined,false,entry);}

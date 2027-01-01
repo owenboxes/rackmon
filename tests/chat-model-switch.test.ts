@@ -34,6 +34,22 @@ function claude(personal=false,usageFile?:string){
   rotation:personal?undefined:{enabled:()=>true,reserve:async()=>assert.fail(),persist:async()=>assert.fail()}});
  return {...f,chat,totals};
 }
+for (const busy of [false,true]) test('effort-only change resumes personal Claude after response, busy='+busy,async t=>{
+ const f=fixture();
+ const chat=new HeaderChat({...f.options,args:[],sessionId:id,desk:{id:0,x:0,z:0,provider:'claude-code'},
+  personal:true,persistSession:true,modelSettings:{policy:policy('sonnet')}});
+ t.after(()=>chat.stop());
+ chat.send('one','a'.repeat(16));
+ if(!busy)f.emit({type:'result',is_error:false});
+ chat.updatePolicy({version:1,agents:{claude:{model:'sonnet',effort:'high'}}});
+ assert.equal(f.calls.length,1);
+ if(busy)f.emit({type:'result',is_error:false});
+ chat.send('two','b'.repeat(16));await tick();
+ assert.equal(f.calls.length,2);
+ assert.equal(f.calls[1]![f.calls[1]!.indexOf('--effort')+1],'high');
+ assert.ok(f.calls[1]!.includes('--resume'));
+ assert.ok(f.calls[1]!.includes(id));
+});
 for(const timing of ['stopped','preparing','persisting'])test('header applies the pending model on restart when '+timing,async t=>{
  const f=fixture(),sentModels:string[]=[];let stopped=false,persisted='';
  const spawn:ChatSpawn=(file,args,opts)=>{
@@ -76,6 +92,20 @@ for(const Turn of [CodexDeskTurn,AgyDeskTurn])test(Turn.name+' restores omitted 
  else{emit({event:'init',conversation_id:id});emit({event:'result',result:{status:'ERROR',conversation_id:id}});}
  close(1);assert.equal(calls.length,2);assert.ok(calls[1].includes(id));
  assert.ok(!calls[1].includes('--model')&&!calls[1].includes('-m'));chat.stop();
+});
+for(const busy of [false,true])test('Codex effort-only change waits for the current response, busy='+busy, t=>{
+ const {options,emit,close,calls}=fixture();
+ const chat=new CodexDeskTurn({...options,modelArgs:['-m','gpt-6.1-sol','-c','model_reasoning_effort=medium'],sessionId:id});
+ t.after(()=>chat.stop());
+ chat.send('one','a'.repeat(16));emit({type:'thread.started',thread_id:id});
+ if(!busy){emit({type:'turn.completed'});close();}
+ chat.updatePolicy({version:1,agents:{codex:{model:'gpt-6.1-sol',effort:'max'}}});
+ assert.equal(calls.length,1);
+ if(busy){emit({type:'turn.completed'});close();}
+ chat.send('two','b'.repeat(16));
+ assert.equal(calls.length,2);
+ assert.ok(calls[1]!.includes('model_reasoning_effort=max'));
+ assert.ok(calls[1]!.includes(id));
 });
 for(const personal of [false,true])test('Claude keeps session and retries is_error once, personal='+personal,async t=>{
  const {chat,emit,calls}=claude(personal);t.after(()=>chat.stop());

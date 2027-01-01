@@ -10,11 +10,12 @@ import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
 import {Button, Failed, Select, Status, Time} from '../ui/index.js';
 import {agentKind, canChangeModel, canDecide, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
 import {queueWords, words} from './words.js';
+import {ModelEffort, type Choice} from '../ui/model-effort.js';
 
 export type Catalog = ModelSettingsView['catalog'] | undefined;
-export const modelName = (catalog: Catalog, agent: AgentView) => {
+export const modelName = (catalog: Catalog, agent: AgentView, lang: 'ko' | 'en' = 'ko') => {
   const entry = catalog?.find(c => c.provider === agent.cli && c.modelId === agent.model);
-  return entry ? modelLabel(entry, agent.model) : agent.model;
+  return entry ? modelLabel(entry, agent.model, lang) : agent.model;
 };
 export function useQueueText() {
   const {lang} = useApp(), codes = useWords(queueWords);
@@ -147,23 +148,21 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
 
 function ModelBox({projectId, goal, reload, task, agent, catalog}: Shared & {task: TaskView; agent: AgentView; catalog: Catalog}) {
   const {api} = useApp(), t = useWords(words), {busy, error, run} = useAction();
-  const [picked, setPicked] = useState<string | null>(null), [sent, setSent] = useState(false);
-  const value = picked ?? agent.model, can = canChangeModel(task.status);
-  const options = (catalog ?? []).filter(c => c.provider === agent.cli && c.modelId !== 'cli').map(c => ({value: c.modelId, label: modelLabel(c, c.modelId)}));
-  if (!options.some(o => o.value === value)) options.push({value, label: value});
+  const [picked, setPicked] = useState<Choice | null>(null), [sent, setSent] = useState(false);
+  const value = picked ?? {agent:agent.cli, model:agent.model, effort:agent.effort ?? ''}, can = canChangeModel(task.status);
   const change = () => {
     setSent(false);
     void run(async () => {
       await api.call('POST /api/projects/:id/goals/:goal/tasks/:task/model',
-        {params: {id: projectId, goal: goal.id, task: task.id}, request: {role: agent.role, model: value}});
+        {params: {id: projectId, goal: goal.id, task: task.id}, request: {role: agent.role, model: value.model, effort: value.effort}});
       setSent(true);
       await reload();
     });
   };
   return <div className="stack">
     <div className="rn-model">
-      <Select label={t.model} value={value} options={options} disabled={!can || busy} onChange={next => {setPicked(next); setSent(false);}} />
-      <Button kind="sec" disabled={!can || busy || value === agent.model} onClick={change}>{t.changeModel}</Button>
+      <ModelEffort label={t.model} {...value} catalog={catalog ?? []} disabled={!can || busy} onChange={next => {setPicked(next); setSent(false);}} />
+      <Button kind="sec" disabled={!can || busy || value.model === agent.model && value.effort === (agent.effort ?? '')} onClick={change}>{t.changeModel}</Button>
     </div>
     {!can && <span className="mute sm">{t.modelLater}</span>}
     <div role="status" className="mute sm">{sent && t.modelSent}</div>

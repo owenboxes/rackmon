@@ -252,7 +252,7 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
       if (!state) throw absent;
       return [200, state];
     }
-    const input = fields(await body(), action === 'model' ? ['role', 'model', 'context', 'handoff'] : []);
+    const input = fields(await body(), action === 'model' ? ['role', 'model', 'effort', 'context', 'handoff'] : []);
     if (action === 'resume') {
       await launch(id, async () => {
         // The submitted task is kept, so current organisation limits apply again on every resume.
@@ -274,11 +274,12 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
       announce(id, active ? 'running' : peek(id)!.status);
       return [202, {id}];
     }
-    const {role, model, context, handoff} = input;
+    const {role, model, effort, context, handoff} = input;
     if (typeof role !== 'string' || typeof model !== 'string' || (context !== undefined && !(Number.isSafeInteger(context) && (context as number) > 0)) ||
         (handoff !== undefined && handoff !== 'claude' && handoff !== 'codex')) throw new Reply(400, '역할과 모델을 확인하세요.');
     if (!peek(id)) throw active ? new Reply(409, '팀을 준비하는 중입니다. 잠시 뒤 다시 시도하세요.') : absent;
-    try {runner().model(id, role, model, {context: context as number | undefined, cli: handoff, handoff: !!handoff});}
+    if (effort !== undefined && typeof effort !== 'string') throw new Reply(400, '노력 값을 확인하세요.');
+    try {runner().model(id, role, model, {context: context as number | undefined, cli: handoff, handoff: !!handoff, ...(effort !== undefined ? {effort: effort as string} : {})});}
     catch (error) {throw new Reply(400, plain((error as Error)?.message, '모델을 바꾸지 못했습니다.'));}
     const state = (await view(id))!;
     announce(id, state.status);

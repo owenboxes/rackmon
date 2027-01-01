@@ -21,15 +21,13 @@ export function ModelSelect({value, title, cloud = [], cloudDisabled, local, dis
   cloud?: {value: string; label: string}[]; cloudDisabled?: boolean; local: string[]; disabled?: boolean;
   onCloud?(value: string): void; onLocal(model: string): void}) {
   const t = useWords(words);
-  return <select aria-label={t.model} title={title} value={value} disabled={disabled || cloudDisabled && !local.length}
-    onChange={event => {
-      const next = event.target.value;
+  return <Select label={t.model} title={title} value={value} disabled={disabled || cloudDisabled && !local.length}
+    options={cloud.map(o => ({...o, disabled: cloudDisabled}))} onChange={next => {
       if (next.startsWith(HERE)) onLocal(next.slice(HERE.length)); else onCloud?.(next);
     }}>
-    {cloud.map(o => <option key={o.value} value={o.value} disabled={cloudDisabled}>{o.label}</option>)}
     {local.length > 0 && <optgroup label={t.localModels}>
       {local.map(name => <option key={name} value={HERE + name}>{name}</option>)}</optgroup>}
-  </select>;
+  </Select>;
 }
 
 const PROBLEMS = {off: 'off', deleted: 'deleted', memory: 'memory', prepare: 'prepare', 'too-long': 'tooLong', server: 'serverError',
