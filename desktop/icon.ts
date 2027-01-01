@@ -1,5 +1,5 @@
 // "npm run icon": draws the app icon at every size with the installed Edge and packs them into assets/icon.ico.
-// assets/icon.svg is docs/design/icon.svg; assets/icon-small.svg is its simpler form for the sizes where thin parts blur.
+// assets/icon.svg is docs/design/icon.svg; assets/icon-small.svg is its form for 16 to 24px, drawn on the 16px grid so the edges stay sharp.
 import {readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';

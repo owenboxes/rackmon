@@ -1,7 +1,7 @@
 // The line icons of the approved mock (docs/design/app-shell.html). Decoration only: the control next to it has the name.
 const PATHS = {
-  // The app's mark, the small form of docs/design/icon.svg: a knob with its level arc.
-  brand: <><path d="M3.8 12.7a6 6 0 1 1 8.4 0" strokeWidth="2" opacity=".35" /><path d="M3.8 12.7A6 6 0 0 1 11 3.3" strokeWidth="2" stroke="var(--on)" /><circle cx="8" cy="8.5" r="2.9" fill="currentColor" stroke="none" /></>,
+  // The app's mark, the small form of docs/design/icon.svg on this 16px grid: an R beside a rack with its middle cell lit.
+  brand: <><path d="M2 3h2v3H2zM2 11h2v2H2zM5 3h3.5a3.5 3.5 0 0 1 1.75 6.525L12.25 13H8.875l-1.75-3H5V7h3.5a.5 .5 0 0 0 0-1H5z" fill="currentColor" stroke="none" /><path d="M2 7h2v3H2z" fill="var(--on)" stroke="none" /></>,
   logo: <><circle cx="8" cy="3.6" r="2.1" fill="currentColor" /><path d="M8 5.7V8M3.8 10.2V8h8.4v2.2" /><circle cx="3.8" cy="12" r="1.8" /><circle cx="12.2" cy="12" r="1.8" /></>,
   panel: <><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6.5 3v10" /></>,
   back: <path d="M9.5 4 5.5 8l4 4" />,
