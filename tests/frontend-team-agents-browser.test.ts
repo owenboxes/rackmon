@@ -38,6 +38,13 @@ const BOTH_AGENTS: AgentInfo[] = [
     note: {ko: '직접 파일을 쓰므로 합치기 전 확인이 필요합니다. 비용은 알 수 없습니다.', en: 'Writes directly; changes require review before merging. Cost is unknown.'}},
 ];
 
+/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
+const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
+async function visit(page: Page, url: string) {
+  await page.goto(url);
+  if (url.includes('#build/')) await teamTab(page);
+}
+
 async function open(t: TestContext, scenario: Scenario,
   {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900, layout = 'rack' as 'rack' | 'graph', agents}: {
     lang?: 'ko' | 'en'; theme?: 'dark' | 'light'; width?: number; height?: number; layout?: 'rack' | 'graph'; agents?: AgentInfo[];
@@ -56,7 +63,7 @@ async function open(t: TestContext, scenario: Scenario,
   page.on('console', message => {if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());});
   t.after(() => assert.deepEqual(errors, []));
   const api = createClient({base: fake.url, headers: {origin: fake.url}});
-  return {fake, api, page, go: (hash: string) => page.goto(fake.url + '/' + hash)};
+  return {fake, api, page, go: (hash: string) => visit(page, fake.url + '/' + hash)};
 }
 
 async function shot(page: Page, name: string) {
@@ -272,6 +279,7 @@ test('OpenCode: missing saved model stays visible as 받지 않은 모델 and ca
     await route.fulfill({response: res, json: data});
   });
   await page.reload();
+  await teamTab(page);
   await card.waitFor();
   // With no installed tools:true model, link to 모델 screen is shown and navigates to #models.
   const modelsLink = card.getByRole('button', {name: /모델/});

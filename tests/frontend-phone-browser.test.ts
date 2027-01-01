@@ -28,6 +28,13 @@ after(async () => {
   if (dist) await rm(dist, {recursive: true, force: true});
 });
 
+/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
+const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
+async function visit(page: Page, url: string) {
+  await page.goto(url);
+  if (url.includes('#build/')) await teamTab(page);
+}
+
 async function open(
   t: TestContext,
   scenario: Scenario,
@@ -60,7 +67,7 @@ async function open(
     if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());
   });
   t.after(() => assert.deepEqual(errors, []));
-  return {fake, page, go: (next = hash) => page.goto(fake.url + '/' + next)};
+  return {fake, page, go: (next = hash) => visit(page, fake.url + '/' + next)};
 }
 
 async function shot(page: Page, name: string) {

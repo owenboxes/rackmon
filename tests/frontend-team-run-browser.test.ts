@@ -28,6 +28,13 @@ after(async () => {
   if (dist) await rm(dist, {recursive: true, force: true});
 });
 
+/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
+const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
+async function visit(page: Page, url: string) {
+  await page.goto(url);
+  if (url.includes('#build/')) await teamTab(page);
+}
+
 async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900} = {}) {
   const fake = await startFakeApi({scenario, staticRoot: dist});
   t.after(() => fake.close());
@@ -42,7 +49,7 @@ async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'd
   page.on('console', message => {if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());});
   t.after(() => assert.deepEqual(errors, []));
   const api = createClient({base: fake.url, headers: {origin: fake.url}});
-  return {fake, api, page, go: (hash: string) => page.goto(fake.url + '/' + hash)};
+  return {fake, api, page, go: (hash: string) => visit(page, fake.url + '/' + hash)};
 }
 async function shot(page: Page, name: string) {
   const folder = process.env.AW_SHOTS;
@@ -115,6 +122,7 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   assert.deepEqual(saved.tenants[0]!.teams.map(x => [x.id, x.owns, x.coordinator?.id, x.members.map(m => m.id)]),
     [['team:dev', ['src', 'tests'], 'role:builder', ['role:lead', 'role:reviewer']]]);
   await page.reload();
+  await teamTab(page);
   await box(page, '개발 팀').waitFor();
   assert.ok(await box(page, '구현').getByRole('switch').isChecked());
 
@@ -137,10 +145,8 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
   await go(build);
   await box(page, 'web').waitFor();
   await shot(page, '05-build-working-en-light');
-  await box(page, 'web-1').getByRole('button', {name: 'Details'}).click();
-  await box(page, 'web-1').getByRole('combobox', {name: 'web-1 effort'}).waitFor();
-  await shot(page, '24-build-details-en-light');
-  await box(page, 'web-1').getByRole('button', {name: 'Details'}).click();
+  // The effort stands beside the model without a step to open.
+  await box(page, 'web-1').getByRole('combobox', {name: 'web-1 Effort'}).waitFor();
   const name = box(page, 'web').getByRole('textbox', {name: 'Team name'});
   await name.fill('Storefront');
   const save = page.getByRole('button', {name: 'Save team'});
@@ -162,6 +168,7 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
   // The screen keeps the edit, also after looking elsewhere.
   await page.getByRole('button', {name: 'Settings'}).click();
   await page.goBack();
+  await teamTab(page);
   await box(page, 'Storefront').waitFor();
   await save.click();
   await sees(page, 'The team settings changed meanwhile.');
@@ -385,10 +392,8 @@ test('names and models chosen in the builder are saved and shown on the work scr
   const card = box(page, '버튼 담당'), model = card.getByRole('combobox', {name: '버튼 담당 모델'});
   assert.equal((await model.locator('option').allTextContents())[0], '기본값 (gpt-6.1-sol)');
   await model.selectOption('gpt-6-astra');
-  assert.equal(await card.getByRole('combobox', {name: '버튼 담당 effort'}).count(), 0, 'effort is behind the details step');
-  await card.getByRole('button', {name: '세부 설정'}).click();
-  const effort = card.getByRole('combobox', {name: '버튼 담당 effort'});
-  assert.deepEqual(await effort.locator('option').allTextContents(), ['기본 effort', 'effort low', 'effort medium', 'effort high']);
+  const effort = card.getByRole('combobox', {name: '버튼 담당 노력'});
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['노력: 기본', '노력: low', '노력: medium', '노력: high']);
   await effort.selectOption('high');
   // Another AI starts from its own defaults, and the name stays.
   await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('claude');
@@ -411,17 +416,19 @@ test('names and models chosen in the builder are saved and shown on the work scr
   assert.deepEqual(web.members, [{id: 'role:web-1', kind: 'worker', agent: 'codex', name: '버튼 담당', model: 'gpt-6-astra', effort: 'high'}]);
 
   await page.reload();
+  await teamTab(page);
   await card.waitFor();
   assert.equal(await model.inputValue(), 'gpt-6-astra');
-  await card.getByRole('button', {name: '세부 설정 · effort high'}).waitFor();
+  assert.equal(await effort.inputValue(), 'high');
 
   // The catalogue fails to load: what is stored stays on screen, and it can be read again.
   await page.route('**/model-settings', route => route.fulfill({status: 500, json: {error: '요청 처리 실패'}}));
   await page.reload();
+  await teamTab(page);
   await card.waitFor();
   await page.getByRole('button', {name: '다시 시도'}).waitFor();
   assert.equal(await model.inputValue(), 'gpt-6-astra');
-  await card.getByRole('button', {name: '세부 설정 · effort high'}).waitFor();
+  assert.equal(await effort.inputValue(), 'high');
   await page.unroute('**/model-settings');
   await page.getByRole('button', {name: '다시 시도'}).click();
   await card.getByRole('combobox', {name: '버튼 담당 모델'}).locator('option', {hasText: 'gpt-6-sol'}).waitFor({state: 'attached'});

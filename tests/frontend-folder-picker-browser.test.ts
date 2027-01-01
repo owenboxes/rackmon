@@ -29,6 +29,13 @@ after(async () => {
 
 // next: what the stand-in dialog answers. A string is picked, null is Cancel, false fails.
 type Stub = {next: string | null | false; asked: unknown[]};
+/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
+const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
+async function visit(page: Page, url: string) {
+  await page.goto(url);
+  if (url.includes('#build/')) await teamTab(page);
+}
+
 async function open(t: TestContext, scenario: Scenario, {lang = 'ko', bridge = true} = {}) {
   const fake = await startFakeApi({scenario, staticRoot: dist, replyMs: 100});
   t.after(() => fake.close());
@@ -46,7 +53,7 @@ async function open(t: TestContext, scenario: Scenario, {lang = 'ko', bridge = t
   const page = await context.newPage(), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  return {page, api: createClient({base: fake.url, headers: {origin: fake.url}}), go: (hash: string) => page.goto(fake.url + '/' + hash)};
+  return {page, api: createClient({base: fake.url, headers: {origin: fake.url}}), go: (hash: string) => visit(page, fake.url + '/' + hash)};
 }
 const answer = (page: Page, next: Stub['next']) => page.evaluate(value => {(window as unknown as {stub: Stub}).stub.next = value;}, next);
 const asked = (page: Page) => page.evaluate(() => (window as unknown as {stub: Stub}).stub.asked);

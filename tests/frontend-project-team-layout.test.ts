@@ -38,6 +38,8 @@ test('project and team layout: responsive rows, editing, warnings and expanding 
       await page.locator('.main').evaluate(e => e.scrollTop = 0);
       if (shots) await page.screenshot({path: join(shots, `project-${width}-${theme}.png`)});
       await page.goto(`${fake.url}/#build/${FAKE_PROJECT}`);
+      // With saved teams the builder opens on the Flow tab; the team rows are on the Team tab.
+      await page.getByRole('tab', {name: /^(팀|Team)$/}).click();
       await page.locator('.tm-box').first().waitFor();
       assert.ok(await page.locator('.tm-box:not(.on) .note').first().isVisible());
       assert.ok(await page.evaluate(() => document.querySelector('.main')!.scrollWidth <= document.querySelector('.main')!.clientWidth + 1));

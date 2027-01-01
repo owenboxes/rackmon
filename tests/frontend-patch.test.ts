@@ -1,12 +1,13 @@
-// The back of the team rack: editing the wiring, and saving it with the teams without losing any of it.
+// The flow of the work: editing it, and saving it with the teams without losing any of it.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {AppOrg} from '../shared/app-api.js';
 import {validateOrg, type Org} from '../shared/org.mjs';
 import {coordinatorTeams, resolvePatch, validatePatch} from '../shared/patch.mjs';
 import {addTeam, applyDraft, patchIssues, patchTenant, readDraft, rebase, type Draft} from '../frontend/team/logic.js';
-import {addBranch, addClassify, connect, disconnect, drawn, easyWiring, emptyWiring, isEmpty, removeBranch, removeModule,
-  targets, teamCables, toPatch, unreached, withoutTeams, type Jack, type Wiring} from '../frontend/patch/logic.js';
+import {addBranch, addClassify, connect, coordinatorTargets, drawn, easyWiring, emptyWiring, isEmpty, removeBranch, removeModule,
+  setCoordinatorTeam, setDestination, splitByDifficulty, teamCables, toPatch, withoutTeams, type Wiring} from '../frontend/patch/logic.js';
+import {BRANCHES} from '../scripts/classify-eval.mjs';
 import {explain} from '../frontend/patch/words.js';
 
 const saved = (patch?: Wiring): AppOrg => ({version: 1, tenants: [{id: 'tenant:main', name: '메인',
@@ -66,6 +67,53 @@ test('a newer save is merged: wiring I did not touch follows it, mine stays, a c
   assert.ok(patchIssues(lost).some(i => i.path === 'cables.0.to'));
 });
 
+test('the goal and each branch send to one place, and the coordinator default needs nothing saved', () => {
+  let wiring = setDestination(emptyWiring(), {node: 'goal'}, 'team:dev');
+  wiring = setDestination(wiring, {node: 'goal'}, 'team:docs');
+  assert.deepEqual(wiring.cables, [{from: 'goal', to: 'team:docs'}]);
+  assert.ok(isEmpty(setDestination(wiring, {node: 'goal'}, 'coordinator')));
+  const moved = setDestination(easy(), {node: 'classify:difficulty', out: 'unknown'}, 'team:dev');
+  assert.equal(moved.cables.find(c => c.out === 'unknown')!.to, 'team:dev');
+  assert.deepEqual(setDestination(moved, {node: 'classify:difficulty', out: 'unknown'}, 'coordinator'), easy());
+  // A branch has no default, so its way to the coordinator is saved.
+  assert.equal(setDestination(easy(), {node: 'classify:difficulty', out: 'easy'}, 'coordinator').cables.find(c => c.out === 'easy')!.to, 'coordinator');
+});
+
+test('the teams the coordinator splits work between: all of them when nothing is saved, never none', () => {
+  const teams = ['team:dev', 'team:docs'], tenant = saved().tenants[0]!;
+  assert.deepEqual(coordinatorTargets(emptyWiring(), teams), teams);
+  const one = setCoordinatorTeam(emptyWiring(), teams, 'team:dev', false);
+  assert.deepEqual(one.cables, [{from: 'coordinator', to: 'team:docs'}]);
+  assert.deepEqual(coordinatorTeams(resolvePatch(toPatch(one), tenant)), ['team:docs']);
+  assert.equal(setCoordinatorTeam(one, teams, 'team:docs', false), one);
+  assert.ok(isEmpty(setCoordinatorTeam(one, teams, 'team:dev', true)));
+});
+
+test('a new branch goes to the coordinator until another place is chosen', () => {
+  const wiring = addBranch(easy(), 'classify:difficulty', '새 갈래');
+  assert.equal(wiring.cables.find(c => c.out === 'b1')!.to, 'coordinator');
+  assert.deepEqual(validatePatch(toPatch(wiring), saved().tenants[0]!), []);
+});
+
+test('splitting by difficulty starts with the measured sentences and keeps the teams of the coordinator', () => {
+  const teams = ['team:dev', 'team:docs'], some = setCoordinatorTeam(emptyWiring(), teams, 'team:dev', false);
+  const wiring = splitByDifficulty(some, 'team:dev', 'ko'), module = wiring.modules[0]!;
+  assert.ok(module.kind === 'classify' && module.by.type === 'model');
+  assert.deepEqual(module.branches.map(b => b.hint), BRANCHES.map(b => b.hint));
+  assert.equal(module.by.type === 'model' && module.by.model, 'claude-haiku-5-5');
+  assert.deepEqual(coordinatorTargets(wiring, teams), ['team:docs']);
+  assert.deepEqual(validatePatch(toPatch(wiring), saved().tenants[0]!), []);
+  // A saved sorting that the goal no longer leads to comes back with its own words, not the defaults.
+  const own = {...module, branches: module.branches.map(b => ({...b, hint: '내가 쓴 설명'}))};
+  const cut = setDestination({...wiring, modules: [own]}, {node: 'goal'}, 'coordinator');
+  const back = splitByDifficulty(cut, 'team:docs', 'en');
+  assert.deepEqual(back.modules, [own]);
+  assert.deepEqual([...back.cables].sort((a, b) => (a.out ?? '').localeCompare(b.out ?? '')),
+    [...wiring.cables].sort((a, b) => (a.out ?? '').localeCompare(b.out ?? '')));
+  const added = addClassify(emptyWiring(), 'ko').modules[0]!;
+  assert.deepEqual(added.kind === 'classify' && added.branches.map(b => b.hint), BRANCHES.map(b => b.hint));
+});
+
 test('what is drawn matches what would run, and a broken wiring is still drawn', () => {
   const draft = readDraft(saved());
   for (const wiring of [emptyWiring(), easy(), connect(emptyWiring(), {node: 'coordinator'}, 'team:docs')]) {
@@ -73,35 +121,6 @@ test('what is drawn matches what would run, and a broken wiring is still drawn',
   }
   const broken = removeBranch(addBranch(addClassify(emptyWiring(), 'ko'), 'classify:1', '셋'), 'classify:1', 'b1');
   assert.ok(drawn(broken, teamKeys(draft)).length > 0);
-});
-
-test('one output holds one cable, the coordinator holds one per team', () => {
-  let wiring = connect(emptyWiring(), {node: 'goal'}, 'team:dev');
-  wiring = connect(wiring, {node: 'goal'}, 'team:docs');
-  assert.deepEqual(wiring.cables, [{from: 'goal', to: 'team:docs'}]);
-  wiring = connect(connect(emptyWiring(), {node: 'coordinator'}, 'team:dev'), {node: 'coordinator'}, 'team:docs');
-  assert.equal(wiring.cables.length, 2);
-  assert.equal(connect(wiring, {node: 'coordinator'}, 'team:docs').cables.length, 2);
-  assert.deepEqual(coordinatorTeams(resolvePatch(toPatch(wiring), saved().tenants[0]!)), ['team:dev', 'team:docs']);
-  assert.equal(disconnect(wiring, 0).cables.length, 1);
-  // A team that gets no work is not an error, so the screen says it.
-  assert.deepEqual(unreached(disconnect(wiring, 0), ['team:dev', 'team:docs']), ['team:dev']);
-});
-
-test('only jacks the rules allow light up, from either end', () => {
-  const draft = readDraft(saved()), tenant = patchTenant(draft);
-  const wiring = addClassify(addClassify(emptyWiring(), 'ko'), 'ko');
-  const names = (list: Jack[]) => list.map(j => j.node + (j.out ? '/' + j.out : '')).sort();
-  assert.deepEqual(names(targets(wiring, tenant, {node: 'goal', side: 'out'})),
-    ['classify:1', 'classify:2', 'team:dev', 'team:docs']);
-  assert.deepEqual(names(targets(wiring, tenant, {node: 'coordinator', side: 'out'})), ['team:dev', 'team:docs']);
-  // A result goes to merge only, and it is there already.
-  assert.deepEqual(names(targets(wiring, tenant, {node: 'team:dev', side: 'out'})), []);
-  const chained = connect(wiring, {node: 'classify:1', out: 'b1'}, 'classify:2');
-  assert.ok(!names(targets(chained, tenant, {node: 'classify:2', out: 'b1', side: 'out'})).includes('classify:1'), 'no way back');
-  assert.ok(!names(targets(chained, tenant, {node: 'classify:1', side: 'in'})).some(n => n.startsWith('classify:2')));
-  assert.deepEqual(names(targets(wiring, tenant, {node: 'team:dev', side: 'in'})),
-    ['classify:1/b1', 'classify:1/b2', 'classify:1/unknown', 'classify:2/b1', 'classify:2/b2', 'classify:2/unknown', 'coordinator', 'goal']);
 });
 
 test('the preset for easy work is valid at once, and its module can be removed', () => {
@@ -134,6 +153,9 @@ test('every rule the screen can break reads in both languages with names instead
       seen++;
       const ko = explain(issue, wiring, 'ko', names), en = explain(issue, wiring, 'en', id => id);
       assert.ok(!/classify:\d|review:\d|team:dev/.test(ko), ko);
+      // There are no cables or jacks on the screen to talk about.
+      assert.ok(!/케이블|잭|꽂/.test(ko), ko);
+      assert.ok(!/cable|jack|plug/i.test(en), en);
       assert.ok(!/\p{Script=Hangul}/u.test(en.replace(/난이도|분류|검토|쉬움|어려움/g, '')), en);
       assert.ok(!en.includes('breaks a rule'), `${issue.path}: ${issue.message}`);
     }

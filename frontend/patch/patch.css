@@ -1,68 +1,59 @@
-/* The back of the rack: square units, one accent for the cables the user plugged. No screws, metal or shadows. */
-.pt-board{min-width:0}
-.pt-legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px}
-.pt-legend span{display:inline-flex;align-items:center;gap:6px}
-.pt-key{width:10px;height:10px;border:2px solid var(--mute);border-radius:50%}
-.pt-key.result{border-radius:1px;transform:rotate(45deg)}
-.pt-line-key{width:18px;border-top:2px dashed var(--mute);opacity:.7}
-.pt-line-key.plugged{border-top:2px solid var(--on);opacity:1}
-.pt-rack{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 76px;background:var(--field);border:1px solid var(--line);border-radius:12px}
-.pt-unit{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:8px 12px;background:var(--card);border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere;min-width:0}
-.pt-unit.bad{border-color:var(--bad)}
-.pt-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;min-width:0}
-.pt-title .pt-settings{margin-left:auto;align-self:center}
-.pt-more{justify-self:start}
-.pt-pair{display:flex;justify-content:space-between;gap:12px;min-width:0}
-.pt-port{display:flex;align-items:center;gap:6px;min-width:0}
-.pt-port.right{justify-content:flex-end;text-align:right}
-.pt-pair>.pt-port{flex:0 1 auto}
-.pt-label{font-size:12.5px;min-width:0}
-/* The middle of a jack lies on the unit's edge: half of its width, the padding and the border. */
-.pt-jack{position:relative;z-index:2;flex:none;width:28px;height:28px;padding:0;display:grid;place-items:center;border-radius:50%;touch-action:none;cursor:grab}
-.pt-jack:hover{background:none}
-.pt-port.left>.pt-jack{margin-left:-27px}
-.pt-port.right>.pt-jack{margin-right:-27px}
-.pt-jack>span{width:14px;height:14px;border:2px solid var(--mute);border-radius:50%;background:var(--field)}
-.pt-jack.result>span{width:12px;height:12px;border-radius:1px;transform:rotate(45deg)}
-.pt-jack.plugged>span{border-color:var(--on);background:var(--on)}
-.pt-jack:hover>span{border-color:var(--ink)}
-.pt-rack.dragging{cursor:grabbing;user-select:none}
-.pt-jack.from>span{border-color:var(--ink)}
-.pt-jack.lit{background:var(--onbg)}
-.pt-jack.lit>span{border-color:var(--on)}
-.pt-jack.dim{opacity:.22}
-.pt-cables{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden}
-.pt-cable{outline:none}
-.pt-cable path,.pt-drag{fill:none}
-.pt-hit{stroke:transparent;stroke-width:9;pointer-events:stroke;cursor:pointer}
-.pt-wire{stroke:var(--on);stroke-width:2}
-/* A solid muted colour: see-through lines that run together would add up to a dark one. */
-.pt-cable.normal .pt-wire{stroke:color-mix(in srgb,var(--mute) 60%,var(--field));stroke-width:1.5;stroke-dasharray:4 4}
-.pt-cable:is(.chosen,:focus-visible) .pt-wire{stroke:var(--ink);stroke-width:3.5}
-.pt-cable.bad .pt-wire{stroke:var(--bad)}
-.pt-drag{stroke:var(--on);stroke-width:2;stroke-dasharray:2 4}
-.pt-rack.dragging .pt-hit{pointer-events:none}
-.pt-chosen{margin-top:10px;padding:8px 12px;border:1px solid var(--line);border-radius:8px}
-.pt-problem{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;min-width:0}
-.pt-loose{display:grid;gap:6px;margin-top:10px}
-.pt-form,.pt-pick{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
-.pt-form fieldset{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0;justify-items:start}
-.pt-form legend{padding:0;margin-bottom:6px;font-weight:600}
-.pt-branch{display:grid;gap:4px;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px}
-.pt-branch-head{display:flex;gap:6px}
-.pt-model{display:grid;gap:8px}
-.pt-model>.tm-more{justify-self:start}
-.pt-pick>button{text-align:left}
-@media(prefers-reduced-motion:no-preference){
-  .pt-board,.tm-turned{animation:pt-turn .28s ease-out}
+/* The flow map: boxes on straight lines, and the settings of the chosen box beside them. Teal is left to running work
+   and the keyboard focus. */
+.fl-wrap{container-type:inline-size;min-width:0;margin-top:14px}
+.fl-tab{display:grid;grid-template-columns:minmax(0,1fr) 240px;min-width:0;margin:0;padding:0;border:1px solid var(--line);border-radius:12px}
+.fl-main{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;min-width:0;padding:12px 8px}
+.fl-scroll{overflow-x:auto;min-width:0;padding:2px}
+.fl-map{position:relative;margin:0 auto}
+.fl-map svg{position:absolute;left:0;top:0;overflow:visible}
+.fl-line{stroke:var(--mute);stroke-width:1.5}
+.fl-line.passed{stroke:var(--ink);stroke-width:3}
+.fl-group{fill:none;stroke:var(--mute);stroke-dasharray:4 4}
+.fl-map .fl-box{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;margin:0;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--card);text-align:center;line-height:1.25}
+.fl-map button.fl-box:hover{background:var(--hover)}
+.fl-map .fl-box.chip{border-radius:5px}
+.fl-map .fl-box.pick{border:1px dashed var(--warn)}
+.fl-map .fl-box.bad{border-color:var(--bad)}
+.fl-map .fl-box.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--field)}
+.fl-title,.fl-note{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fl-title{font-size:13px;font-weight:600}
+.fl-box.chip .fl-title{font-size:12.5px;font-weight:500}
+.fl-note{font-size:10.5px;color:var(--mute)}
+.fl-split,.fl-loose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.fl-issues{display:grid;justify-items:start;gap:2px}
+.fl-issues button{padding:3px 0;overflow-wrap:anywhere}
+.fl-panel{min-width:0;padding:14px;border-left:1px solid var(--line)}
+.fl-fields{display:flex;flex-direction:column;gap:10px;min-width:0;overflow-wrap:anywhere}
+.fl-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.fl-head h3{min-width:0;margin:0;font-size:15px}
+.fl-head button{flex:none}
+.fl-fields label{display:grid;gap:3px;min-width:0;font-size:12px;color:var(--mute)}
+.fl-fields :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;font-size:13px;color:var(--ink)}
+.fl-fields textarea{resize:vertical;field-sizing:content;min-height:3.5em}
+.fl-fields fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;justify-items:stretch;min-width:0;margin:0;padding:0;border:0}
+.fl-fields legend{margin-bottom:6px;padding:0;font-weight:600}
+.fl-branch{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px;border:1px solid var(--line);border-radius:6px}
+.fl-model{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.fl-fields label.fl-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.fl-fields dl{margin:0}
+.fl-fields dt{font-size:12px;color:var(--mute)}
+.fl-fields dd{margin:0 0 8px}
+.fl-fields dd>span{display:block}
+.fl-fields>button,.fl-fields .fl-remove{align-self:flex-start}
+.fl-branch>button{justify-self:start}
+@container (max-width:945px){
+  .fl-tab{grid-template-columns:minmax(0,1fr)}
+  .fl-panel{border-left:0;border-top:1px solid var(--line)}
 }
-@keyframes pt-turn{from{transform:perspective(1400px) rotateY(-70deg);opacity:0}to{transform:none;opacity:1}}
 @media(max-width:779px),(max-height:500px){
-  .pt-rack{padding:10px 30px;gap:8px}
-  .pt-unit{padding:8px 10px}
-  .pt-jack{width:44px;height:44px}
-  .pt-port.left>.pt-jack{margin-left:-33px}
-  .pt-port.right>.pt-jack{margin-right:-33px}
-  .pt-port{gap:0}
-  .pt-pair{gap:4px}
+  /* A sheet from below. A container would hold a fixed sheet inside itself, so the wrap stops being one. */
+  :where(:root:not([data-desktop])) .fl-wrap{container-type:normal}
+  :where(:root:not([data-desktop])) .fl-tab{grid-template-columns:minmax(0,1fr)}
+  :where(:root:not([data-desktop])) .fl-tab.open .fl-main{padding-bottom:65dvh}
+  :where(:root:not([data-desktop])) .fl-panel{position:fixed;left:0;right:0;bottom:0;z-index:35;max-height:65dvh;overflow:auto;background:var(--card);border:0;border-top:1px solid var(--mute);border-radius:14px 14px 0 0;padding:0 calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
+  :where(:root:not([data-desktop])) .fl-fields :is(input:not([type=checkbox]),select,textarea){font-size:16px}
+  :where(:root:not([data-desktop])) .fl-fields label.fl-check{min-height:44px}
+  /* The name and the way out stay while the settings scroll. */
+  :where(:root:not([data-desktop])) .fl-head{position:sticky;top:0;z-index:1;padding:10px 0 6px;background:var(--card)}
+  :where(:root:not([data-desktop])) .fl-panel>span{display:block;padding-top:12px}
 }

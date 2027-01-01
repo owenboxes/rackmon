@@ -1,5 +1,5 @@
-// Team builder: presets, then the graph edited in place. Flipped, the same place shows the wiring (frontend/patch).
-// Teams and wiring are saved together, and nothing is saved until the rules of both hold.
+// Team builder in two tabs: Flow, the map of where work goes (frontend/patch), and Team, where the teams are set up.
+// Both edit one draft, saved together, and nothing is saved until the rules of both hold.
 import {useEffect, useRef, useState} from 'react';
 import type {AgentInfo, AppOrg, OrgView} from '../../shared/app-api.js';
 import type {Agent} from '../../shared/model-settings.mjs';
@@ -13,8 +13,8 @@ import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
 import {failedMostCoding} from '../models/logic.js';
 import {Button, Confirm, Failed, FolderButton, Select, Switch} from '../ui/index.js';
-import {addClassify, teamCables, withoutTeams} from '../patch/logic.js';
-import {PatchBoard} from '../patch/patch-board.js';
+import {FlowTab} from '../patch/flow-tab.js';
+import {teamCables, withoutTeams} from '../patch/logic.js';
 import {cableName, words as patchWords} from '../patch/words.js';
 import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, EXTRA_AGENTS,
   isAdvisor, isCodingTeam, isExtraAgent, localModelRow, memoryGB, parseFolders, patchIssues, pickableLocalModels, pickedFolder, presetDraft, PRESETS, readDraft, rebase,
@@ -24,6 +24,7 @@ import {Tree} from './tree.js';
 import {useTeamView, ViewSwitch} from './view-switch.js';
 import {words} from './words.js';
 
+type Tab = 'flow' | 'team';
 /** touched: keep it when the user looks elsewhere. custom: edited by hand, so a preset asks first. */
 type Editor = {org: AppOrg | null; revision: string | null; original: Draft; draft: Draft; preset: Preset | null;
   touched: boolean; custom: boolean};
@@ -45,8 +46,7 @@ export function TeamPage({projectId}: {projectId: string}) {
   const project = projects.data?.find(p => p.id === projectId), name = project?.name ?? '';
   const [layout, setLayout] = useTeamView();
   const patchText = useWords(patchWords);
-  // null until flipped once, so the front does not turn when the screen opens.
-  const [back, setBack] = useState<boolean | null>(null);
+  const [opened, setOpened] = useState<{project: string; tab: Tab} | null>(null);
   const [editor, setEditor] = useState<Editor | null>(() => kept.get(projectId) ?? null);
   useEffect(() => {
     const data = view.data;
@@ -54,28 +54,54 @@ export function TeamPage({projectId}: {projectId: string}) {
     if (data) setEditor(old => !old || !old.touched && old.revision !== data.revision ? start(data, lang) : old);
   }, [view.data]);
   useEffect(() => {if (editor?.touched) kept.set(projectId, editor); else kept.delete(projectId);}, [editor, projectId]);
+  // Chosen once, from what is saved: the first save must not turn the screen over.
+  const tab = opened?.project === projectId ? opened.tab : null;
+  const setTab = (next: Tab) => setOpened({project: projectId, tab: next});
+  if (editor && !tab) setTab(editor.original.teams.length ? 'flow' : 'team');
   const leave = () => {kept.delete(projectId); setEditor(null); navigate({view: 'project', project: projectId});};
 
-  return <section data-screen="team" data-project={projectId} data-layout={layout} data-side={back ? 'back' : 'front'}>
+  /** Arrows move between the two tabs, as in any tab list. */
+  function arrows(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!tab || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    const next = tab === 'flow' ? 'team' : 'flow';
+    setTab(next);
+    event.currentTarget.querySelector<HTMLElement>(`[data-tab-button=${next}]`)?.focus();
+  }
+
+  return <section data-screen="team" data-project={projectId} data-layout={layout} data-tab={tab ?? undefined}>
     <div className="tm-crumb"><Button onClick={leave} title={name}>{name || shared.projects}</Button>/<span>{t.title}</span></div>
     <div className="tm-page-head"><h1>{t.title}</h1><div className="tm-head-tools">
-      <Button kind="sec" className="tm-flip" aria-pressed={back === true} disabled={!editor} onClick={() => setBack(!back)}>{patchText.flip}</Button>
-      {!back && <ViewSwitch view={layout} setView={setLayout} />}</div></div>
-    <div className="mute">{t.intro}</div>
+      {tab === 'team' && <ViewSwitch view={layout} setView={setLayout} />}
+      <div className="tm-tabs" role="tablist" aria-label={patchText.tabs} onKeyDown={arrows}>
+        {(['flow', 'team'] as const).map(id => <button type="button" role="tab" key={id} id={'tm-tab-' + id} data-tab-button={id}
+          aria-selected={tab === id} tabIndex={tab === id ? 0 : -1} disabled={!editor} onClick={() => setTab(id)}>
+          {id === 'flow' ? patchText.flowTab : patchText.teamTab}</button>)}
+      </div></div></div>
+    {tab === 'team' && <div className="mute">{t.intro}</div>}
     {view.error !== undefined && <Failed error={view.error} retry={() => void view.reload()} />}
-    {editor ? <Builder back={back} flip={() => setBack(!back)} limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
+    {editor && tab ? <Builder tab={tab} setTab={setTab} limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
       : view.loading && <div className="mute sm" role="status">{shared.loading}</div>}
   </section>;
 }
 
-function Builder({projectId, root, editor, setEditor, leave, limits, back, flip}:
-  {back: boolean | null; flip(): void; limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
+function Builder({projectId, root, editor, setEditor, leave, limits, tab, setTab}:
+  {tab: Tab; setTab(tab: Tab): void; limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
   const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const {draft} = editor, issues = check(draft), wiringIssues = patchIssues(draft), toFix = issues.length + wiringIssues.length;
   const patchText = useWords(patchWords);
   const [asking, setAsking] = useState<{preset: Preset} | {off: string} | {remove: string} | null>(null);
   const [saving, setSaving] = useState(false), [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<'saved' | 'conflict' | null>(null);
+  // The team (or 'top') to show once the Team tab is open.
+  const [showing, setShowing] = useState<string | null>(null);
+  const teamPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tab !== 'team' || !showing) return;
+    const node = teamPanel.current?.querySelector<HTMLElement>(showing === 'top' ? '.tm-topnode' : `[data-team="${CSS.escape(showing)}"]`);
+    node?.scrollIntoView({block: 'nearest'});
+    node?.querySelector('input')?.focus();
+    setShowing(null);
+  }, [tab, showing]);
   // Teams whose difference was already explained on this visit.
   const explained = useRef(new Set<string>());
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
@@ -175,9 +201,11 @@ function Builder({projectId, root, editor, setEditor, leave, limits, back, flip}
   const offLines = <><span>{t.off1}</span><span>{t.off2}</span><span>{t.off3}</span></>;
 
   return <>
-    {back ? <PatchBoard draft={draft} disabled={saving} issues={wiringIssues} onChange={patch => edit({...draft, patch})}
-      models={{catalog: models, local: pickableLocal, agents: current => options(current, ['claude', 'antigravity', 'opencode'])}} />
-    : <div className={back === false ? 'tm-turned' : undefined}>
+    {tab === 'flow' ? <div role="tabpanel" aria-labelledby="tm-tab-flow" className="fl-wrap">
+      <FlowTab draft={draft} disabled={saving} issues={wiringIssues} onChange={patch => edit({...draft, patch})} onTop={top => edit({...draft, top})}
+        openTeam={key => {setShowing(key ?? 'top'); setTab('team');}}
+        models={{catalog: models, local: pickableLocal, agents: current => options(current, ['claude', 'antigravity', 'opencode'])}} />
+    </div> : <div role="tabpanel" aria-labelledby="tm-tab-team" ref={teamPanel}>
     <div className="tm-presets" role="group" aria-label={t.presets}>
       {PRESETS.map(preset => <button type="button" key={preset} aria-pressed={editor.preset === preset} disabled={saving} onClick={() => pick(preset)}>
         <b>{t[preset]}</b><span className="mute sm">{t[`${preset}Text`]}</span></button>)}
@@ -212,19 +240,17 @@ function Builder({projectId, root, editor, setEditor, leave, limits, back, flip}
     </div>}
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
-      {back ? <Button kind="sec" disabled={saving || draft.patch.modules.length >= 8}
-        onClick={() => edit({...draft, patch: addClassify(draft.patch, lang)})}>{patchText.addModule}</Button>
-        : <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>}
-      <span className="mute sm grow">{!back && together > 0 && t.memory(together, memoryGB(together))}</span>
+      {tab === 'team' && <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>}
+      <span className="mute sm grow">{tab === 'team' && together > 0 && t.memory(together, memoryGB(together))}</span>
       <Button onClick={leave}>{shared.cancel}</Button>
       <Button kind="pri" disabled={saving || toFix > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
     </div>
     {errors('teams')}
-    <div className="sm mute">{toFix ? t.toFix(toFix) : back ? patchText.nextWork : t.nextWork}</div>
-    {!back && wiringIssues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onBack}</span>
-      <Button kind="sec" className="sm" onClick={flip}>{patchText.openBack}</Button></div>}
-    {back && issues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onFront}</span>
-      <Button kind="sec" className="sm" onClick={flip}>{patchText.openFront}</Button></div>}
+    <div className="sm mute">{toFix ? t.toFix(toFix) : tab === 'flow' ? patchText.nextWork : t.nextWork}</div>
+    {tab === 'team' && wiringIssues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onFlow}</span>
+      <Button kind="sec" className="sm" onClick={() => setTab('flow')}>{patchText.openFlow}</Button></div>}
+    {tab === 'flow' && issues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onTeam}</span>
+      <Button kind="sec" className="sm" onClick={() => setTab('team')}>{patchText.openTeamTab}</Button></div>}
     {error !== null && <div><Failed error={error} /><div className="mute sm">{t.keep}</div></div>}
     <div role="status">
       {notice === 'saved' && <div className="bar"><span>{t.saved}</span>
@@ -261,7 +287,7 @@ function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, er
   }
   const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)) : [];
   const memberName = (m: Member) => m.name.trim() || roleLabel(m.id ?? 'role:' + m.slug, lang);
-  return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName}>
+  return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName} data-team={team.key}>
     <div className="tm-team-info"><div className="tm-head">
       <input className="tm-grow" aria-label={t.teamName} maxLength={80} value={team.name} onChange={event => onChange({...team, name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeTeam(team.name)} onClick={onRemove}>{shared.remove}</Button>

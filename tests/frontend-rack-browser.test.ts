@@ -22,6 +22,13 @@ before(async () => {
   browser = await chromium.launch({executablePath: edge});
 });
 after(async () => {await browser?.close(); if (dist) await rm(dist, {recursive: true, force: true});});
+/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
+const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
+async function visit(page: Page, url: string) {
+  await page.goto(url);
+  if (url.includes('#build/')) await teamTab(page);
+}
+
 async function open(t: TestContext, scenario: Scenario) {
   const fake = await startFakeApi({scenario, staticRoot: dist});
   t.after(() => fake.close());
@@ -32,7 +39,7 @@ async function open(t: TestContext, scenario: Scenario) {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  return {page, go: (hash: string) => page.goto(fake.url + '/' + hash)};
+  return {page, go: (hash: string) => visit(page, fake.url + '/' + hash)};
 }
 const build = `#build/${FAKE_PROJECT}`, run = (id: string) => `#run/${FAKE_PROJECT}/${encodeURIComponent('goal:g-' + id)}`;
 async function fits(page: Page) {
@@ -98,7 +105,7 @@ test('one to eight teams, six agents, long names, no tasks and all failure state
         name: '아주 긴 팀 이름 '.repeat(8), members: Array.from({length: 5}, (_, m) => ({...sample.members[0], id: `role:t${n}-${m}`}))}));
       await route.fulfill({response, json: data});
     });
-    await go(build); await page.reload();
+    await go(build); await page.reload(); await teamTab(page);
     await page.waitForFunction(n => document.querySelectorAll('[data-screen=team] .tm-box').length === n, count);
     assert.equal(await page.locator('.tm-box .tm-members>.tm-node').count(), count * 6);
     await fits(page);
