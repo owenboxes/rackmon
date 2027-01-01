@@ -1,6 +1,7 @@
 import {access,stat,readFile,mkdtemp,copyFile,writeFile,unlink,rmdir} from 'node:fs/promises';
 import {constants} from 'node:fs';
-import {join,delimiter,resolve} from 'node:path';
+import {join,resolve} from 'node:path';
+import {searchFolders} from './platform.js';
 import {tmpdir} from 'node:os';
 
 export async function existingClaudeStatusLine(files:string[]){
@@ -13,8 +14,7 @@ export async function existingClaudeStatusLine(files:string[]){
 
 async function hasNodeOnPath(){
  const node=process.platform==='win32'?'node.exe':'node';
- for(const folder of (process.env.PATH||'').split(delimiter)){
-  if(!folder)continue;
+ for(const folder of searchFolders()){
   const file=join(folder,node);
   try{await access(file,constants.X_OK);if((await stat(file)).isFile())return true;}catch{}
  }

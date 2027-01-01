@@ -1,11 +1,11 @@
 // Keeps the PC's agent CLIs current with their own update commands (docs/specs/agent-updates.md).
 // The app downloads no installer, never ends a program it did not start, and keeps no output, paths or command lines.
 import {execFile, spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync} from 'node:fs';
 import {mkdtemp, readdir, readFile, readlink, rm, statfs} from 'node:fs/promises';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {homedir, tmpdir} from 'node:os';
-import {basename, delimiter, dirname, join} from 'node:path';
+import {basename, dirname, join, posix, win32} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {Admission} from './admission.js';
@@ -13,6 +13,7 @@ import {Sandbox} from './sandbox.js';
 import {SandboxTools, type CliVersions} from './sandbox-tools.js';
 import type {RuntimeManager} from './runtime.js';
 import {tokenEquals} from './token-compare.js';
+import {parsePsRows, searchFolders} from './platform.js';
 import type {AgentProgramId, AgentProgramReason, AgentProgramStatus, AgentUpdatesView, ContainerClisView,
   ErrorCode} from '../shared/app-api.js';
 
@@ -85,9 +86,11 @@ const script = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.En
   '@(Get-CimInstance Win32_Process|ForEach-Object{[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;' +
   'name=$_.Name;path=$_.ExecutablePath;command=$_.CommandLine}})|ConvertTo-Json -Compress';
 
+type Run = (file: string, args: string[], options: {encoding: 'utf8'; timeout: number; maxBuffer: number; env: Record<string, string>})
+  => Promise<{stdout: string}>;
 /** Every process of the PC. Throws when the list cannot be read; the caller then counts the program as in use. */
-export async function listProcesses(): Promise<ProcessRow[]> {
-  if (process.platform === 'win32') {
+export async function listProcesses(platform: NodeJS.Platform = process.platform, run: Run = promisify(execFile)): Promise<ProcessRow[]> {
+  if (platform === 'win32') {
     const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const {stdout} = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', script],
       {encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 32 * 2 ** 20});
@@ -98,7 +101,14 @@ export async function listProcesses(): Promise<ProcessRow[]> {
       return {pid: row.pid, parent: row.parent, name: row.name, path: text(row.path), command: text(row.command)};
     });
   }
-  if (process.platform !== 'linux') throw Error('process list');
+  if (platform === 'darwin') {
+    // A UTF-8 locale: in the C locale ps writes a Korean folder name as escapes.
+    const ps = async (columns: string) => (await run('/bin/ps', ['-A', '-ww', '-o', columns],
+      {encoding: 'utf8', timeout: 30000, maxBuffer: 32 * 2 ** 20, env: {LC_ALL: 'en_US.UTF-8'}})).stdout;
+    const [base, first, all] = await Promise.all(['pid=,ppid=,ucomm=', 'pid=,comm=', 'pid=,args='].map(ps));
+    return parsePsRows(base!, first!, all!);
+  }
+  if (platform !== 'linux') throw Error('process list');
   const rows = await Promise.all((await readdir('/proc')).filter(pid => /^\d+$/.test(pid)).map(async pid => {
     try {
       const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
@@ -114,7 +124,8 @@ export async function listProcesses(): Promise<ProcessRow[]> {
 /** files: executables of the program. folders: everything below is the program. names: counted when a process hides
  * its path. script: a Node program, also found by its folder in a command line. */
 export type Match = {files: string[]; folders: string[]; names: string[]; script?: boolean};
-const normal = (path: string) => path.replace(/[\\/]+/g, '/').toLowerCase();
+// macOS may give a Korean name decomposed in one place and composed in another.
+const normal = (path: string) => path.normalize('NFC').replace(/[\\/]+/g, '/').toLowerCase();
 /** 'clear': its path or command line says so. 'unreadable': it hides what would tell, so it counts. */
 function uses({files, folders, names, script: node}: Match, row: ProcessRow): 'clear' | 'unreadable' | null {
   const path = row.path && normal(row.path), command = row.command && normal(row.command);
@@ -122,10 +133,12 @@ function uses({files, folders, names, script: node}: Match, row: ProcessRow): 'c
   if (path && (files.some(file => path === normal(file) || path.startsWith(normal(file) + '.')) ||
       folders.some(folder => path.startsWith(normal(folder) + '/')))) return 'clear';
   if (node && command && folders.some(folder => command.includes(normal(folder) + '/'))) return 'clear';
+  // An npm program of macOS is run through its link, which is what the command line shows.
+  if (node && command && files.some(file => command.endsWith(' ' + normal(file)) || command.includes(' ' + normal(file) + ' '))) return 'clear';
   if (!path && names.includes(row.name.toLowerCase().replace(/\.exe$/, ''))) return 'unreadable';
   return node && !command && /^node(\.exe)?$/i.test(row.name) ? 'unreadable' : null;
 }
-const shells = /^(node|cmd|powershell|pwsh|conhost|openconsole|bash|sh|codex|claude|agy|opencode|copilot)(\.exe)?$/i;
+const shells = /^(node|cmd|powershell|pwsh|conhost|openconsole|bash|sh|zsh|fish|login|codex|claude|agy|opencode|copilot)(\.exe)?$/i;
 /** Whose processes are looked for: those the app did not start, those it did, or both. */
 export type Scope = 'all' | 'outside' | 'own';
 /** Names of the processes that use the program, as "node.exe (Orca.exe)". A list that lacks this process is not
@@ -185,45 +198,78 @@ export type Program = {
 type AcpProgram = {file: string; args: string[]};
 const electron = (file: string): Record<string, string> => file === process.execPath && process.versions.electron ? {ELECTRON_RUN_AS_NODE: '1'} : {};
 
-function nodeProgram() {
-  const name = process.platform === 'win32' ? 'node.exe' : 'node';
-  for (const folder of (process.env.PATH ?? '').split(delimiter)) if (folder && existsSync(join(folder, name))) return join(folder, name);
+type Disk = {exists: (file: string) => boolean; real: (file: string) => string};
+const disk: Disk = {exists: existsSync, real: realpathSync};
+function nodeProgram(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string, files: Disk) {
+  const name = platform === 'win32' ? 'node.exe' : 'node', {join} = platform === 'win32' ? win32 : posix;
+  for (const folder of searchFolders(env, platform, home)) if (files.exists(join(folder, name))) return join(folder, name);
   return process.execPath;
 }
+/** The @openai folder of an npm Codex, from where its launcher really is. */
+export const npmScope = (file: string) => /^(.*\/node_modules\/@openai)\/codex\/bin\/codex\.js$/.exec(file)?.[1];
 /** The installed Claude, Codex and Antigravity CLIs. Programs that are not there are left out. */
-export async function installedPrograms(): Promise<Program[]> {
-  const providers = await (await import('./runtime.js')).discoverProviders();
+export async function installedPrograms(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env,
+  home = homedir(), files: Disk = disk, discover = async () => (await import('./runtime.js')).discoverProviders()): Promise<Program[]> {
+  const providers = await discover();
   const file = (id: string) => providers.find(provider => provider.id === id)?.file ?? null;
-  const home = homedir(), found: Program[] = [];
+  const {join, dirname, basename} = platform === 'win32' ? win32 : posix, mac = platform === 'darwin', found: Program[] = [];
+  const real = (path: string) => {try {return files.real(path);} catch {return null;}};
+  /** macOS: a process shows the path it was started by, a link or the file behind it. */
+  const alsoAs = (name: string, path: string) => {
+    const target = mac ? real(path) : null;
+    if (target === null) return [];
+    const links = searchFolders(env, platform, home).map(folder => join(folder, name)).filter(link => real(link) === target);
+    return [...new Set([target, ...links])].filter(other => other !== path);
+  };
   const claude = file('claude-code');
   if (claude) found.push({id: 'claude', name: PROGRAM_NAMES.claude, start: {file: claude, args: []}, version: ['--version'],
     update: ['update'], manual: 'claude update', inPlace: false, lookup: '@anthropic-ai/claude-code',
-    match: {files: [claude], folders: [join(home, '.local', 'share', 'claude', 'versions')], names: ['claude']}});
-  const packages = join(process.env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'npm', 'node_modules', '@openai');
-  const entry = join(packages, 'codex', 'bin', 'codex.js'), native = file('codex');
+    match: {files: [claude, ...alsoAs('claude', claude)], folders: [join(home, '.local', 'share', 'claude', 'versions')], names: ['claude']}});
+  const native = file('codex');
+  const packages = (mac && native ? npmScope(native) : undefined)
+    ?? join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'npm', 'node_modules', '@openai');
+  const entry = join(packages, 'codex', 'bin', 'codex.js');
+  // The standalone installer of macOS keeps each version in its own folder here.
+  const standalone = mac && native ? /^(.*\/packages\/standalone)\//.exec(native)?.[1] : undefined;
   // The npm launcher tells Codex how it was installed, so its update is asked through the launcher.
-  const npm = existsSync(entry);
+  const npm = files.exists(entry);
   if (npm || native) {
-    const node = nodeProgram();
+    const node = nodeProgram(platform, env, home, files);
     found.push({id: 'codex', name: PROGRAM_NAMES.codex, version: ['--version'], update: ['update'], manual: 'codex update',
       start: npm ? {file: node, args: [entry], env: electron(node)} : {file: native!, args: []}, inPlace: true, lookup: '@openai/codex',
       ...(npm ? {replaceOpen: true, repair: 'npm install -g @openai/codex'} : {}),
       // The desktop app and editor extensions carry their own codex and do not count.
-      match: npm ? {files: [], folders: [join(packages, 'codex'), join(packages, `codex-win32-${process.arch}`)], names: ['codex'], script: true}
-        : {files: [native!], folders: [], names: ['codex']}});
+      match: npm ? {files: alsoAs('codex', entry), folders: [join(packages, 'codex'), join(packages, `codex-${mac ? 'darwin' : 'win32'}-${process.arch}`)], names: ['codex'], script: true}
+        : {files: [native!, ...alsoAs('codex', native!)], folders: standalone ? [standalone] : [], names: ['codex']}});
   }
   const agy = file('antigravity');
   if (agy) found.push({id: 'antigravity', name: PROGRAM_NAMES.antigravity, start: {file: agy, args: []}, version: ['--version'],
     update: ['update'], manual: 'agy update', inPlace: true,
-    match: {files: [agy], folders: basename(dirname(dirname(agy))).toLowerCase() === 'agy' ? [dirname(dirname(agy))] : [], names: ['agy']}});
+    match: {files: [agy, ...alsoAs('agy', agy)], folders: basename(dirname(dirname(agy))).toLowerCase() === 'agy' ? [dirname(dirname(agy))] : [], names: ['agy']}});
   const {findAgent} = await import('./agents.js');
-  const opencode = findAgent('opencode'), copilot = findAgent('copilot');
-  if (opencode) found.push(opencodeProgram(opencode));
-  if (copilot) found.push(copilotProgram(copilot));
+  const opencode = findAgent('opencode', platform, env, home, files), copilot = findAgent('copilot', platform, env, home, files);
+  if (opencode) {
+    const program = opencodeProgram(opencode);
+    program.match.files.push(...alsoAs('opencode', opencode.file));
+    // An npm OpenCode runs from its package folder.
+    const folder = mac ? /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(real(opencode.file) ?? '')?.[1] : undefined;
+    if (folder) {program.match.folders.push(folder); program.match.script = true;}
+    found.push(program);
+  }
+  if (copilot) {
+    const program = copilotProgram(copilot);
+    program.match.files.push(...alsoAs('copilot', copilot.args[0]!.startsWith('-') ? copilot.file : copilot.args[0]!));
+    found.push(program);
+  }
   return found;
 }
 /** For the ACP finder of backend/agents.ts: {file: node, args: [npm-loader.js, ...ACP arguments]}. */
-export function copilotProgram({file, args: [entry, ...connect]}: AcpProgram): Program {
+export function copilotProgram({file, args}: AcpProgram): Program {
+  const [entry, ...connect] = args;
+  // The native program of macOS: its own file is what runs and what an update replaces.
+  if (entry?.startsWith('-')) return {id: 'copilot', name: PROGRAM_NAMES.copilot, start: {file, args: [], env: {COPILOT_AUTO_UPDATE: 'false'}},
+    version: ['--no-auto-update', '--version'], update: ['update'], manual: 'copilot update', inPlace: true,
+    lookup: '@github/copilot', connect: args, tested: '1.0.126', match: {files: [file], folders: [], names: ['copilot']}};
   return {id: 'copilot', name: PROGRAM_NAMES.copilot, start: {file, args: [entry!], env: {...electron(file), COPILOT_AUTO_UPDATE: 'false'}},
     // No channel argument: it would be saved as a setting.
     version: ['--no-auto-update', '--version'], update: ['update'], manual: 'copilot update', repair: 'npm install -g @github/copilot',

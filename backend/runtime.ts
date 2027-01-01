@@ -4,7 +4,8 @@ import type {ProjectPatch} from '../shared/app-api.js';
 import {watchFile,unwatchFile,openSync,readSync,closeSync,fstatSync,constants} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {access,realpath,stat,readFile,writeFile,mkdir,rename} from 'node:fs/promises';
-import {join,isAbsolute,dirname,delimiter,resolve,basename} from 'node:path';
+import {join,isAbsolute,dirname,resolve,basename,posix,win32} from 'node:path';
+import {searchFolders,withToolPath} from './platform.js';
 import {homedir,tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {defaultDesks,defaultDeskPosition,isPersonalDesk,validateDesks,recoverWorkplace,normalizeProjectRoot,planProjectMigration,type Project,type Desk,type ProviderId,type RuntimeSnapshot as WorkplaceSnapshot,type ManagedTerminal as WorkplaceTerminal,type LaunchSettings} from '../shared/workplace.js';
@@ -30,7 +31,7 @@ import {errorClass,type ErrorLog} from './crash-log.js';
 import {ClaudeTokenRecords,CodexTokenRecords,claudeTokenRoot,codexTokenRoot,isSessionRecordId} from './pty-token-records.js';
 import {CodexTitle,codexSession} from './codex-title.js';
 
-export interface PtyHandle {write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
+export interface PtyHandle {pid?:number;write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
 export interface Provider {id:ProviderId;name:string;file:string|null;args:string[]}
 // Pending requests retain their identity; only the oldest settled keys expire.
 class RecentRequests<T extends {result:Promise<unknown>}> extends Map<string,T>{
@@ -48,21 +49,39 @@ export interface RuntimeOptions {rotationFile?:string;defaultCwd?:string;layoutF
   errorLog?:ErrorLog;
 }
 const ownIdentityKeys=/^(?:CODEX_THREAD_ID|CODEX_SESSION_ID|CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_CODE_ENTRYPOINT|CLAUDE_PID|CLAUDE_CODE_PARENT_SESSION_ID|CLAUDE_CODE_CHILD_SESSION|GEMINI_SESSION_ID|GEMINI_CLI|REASON_NETWORK_AGENT|REASON_NETWORK_SESSION|REASON_AGENT|REASON_SESSION|COPILOT_AGENT_SESSION_ID|CURSOR_AGENT)$/i;
-export function childEnvironment(parent:NodeJS.ProcessEnv=process.env):Record<string,string>{return Object.fromEntries(Object.entries(parent).filter(([key,value])=>typeof value==='string'&&!ownIdentityKeys.test(key)&&!key.startsWith('AGENT_WORLD_HOOK_')&&!key.startsWith('AGENT_WORLD_EVENT_'))) as Record<string,string>;}
+export function childEnvironment(parent:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):Record<string,string>{
+  const env=Object.fromEntries(Object.entries(parent).filter(([key,value])=>typeof value==='string'&&!ownIdentityKeys.test(key)&&!key.startsWith('AGENT_WORLD_HOOK_')&&!key.startsWith('AGENT_WORLD_EVENT_'))) as Record<string,string>;
+  // A CLI that is a Node script finds node, and an agent finds git, in the install folders of macOS.
+  if(platform==='darwin'&&env.PATH!==undefined)env.PATH=withToolPath(env.PATH,platform,env.HOME??homedir());
+  return env;
+}
 async function exists(file:string){try{return(await stat(file)).isFile();}catch{return false;}}
 async function projectRootKey(cwd:string|undefined){
   if(!cwd)return null;
   try{return normalizeProjectRoot(await realpath(cwd));}catch{return normalizeProjectRoot(cwd);}
 }
-export async function discoverProviders():Promise<Provider[]>{
-  const home=homedir();const win=process.platform==='win32';const require=createRequire(import.meta.url);
+/** macOS takes a name in any case, composed or decomposed, for one folder, which only its number on the disk tells.
+ *  Elsewhere the comparison of the names stays as it was. */
+export async function sameFolder(first:string,second:string,platform:NodeJS.Platform=process.platform,
+  info:(path:string)=>Promise<{dev:bigint;ino:bigint}>=path=>stat(path,{bigint:true})){
+  if(platform!=='darwin')return false;
+  try{const [a,b]=await Promise.all([info(first),info(second)]);return a.dev===b.dev&&a.ino===b.ino;}catch{return false;}
+}
+/** Where each CLI may be, the first one first. */
+export function providerCandidates(platform:NodeJS.Platform,env:NodeJS.ProcessEnv,home:string,arch:string):Record<ProviderId,string[]>{
+  const win=platform==='win32',{join}=win?win32:posix;
   const codexCandidates:string[]=[];
   if(win){
     const root=join(home,'AppData','Roaming','npm','node_modules','@openai','codex');
-    codexCandidates.push(join(root,'node_modules','@openai',`codex-win32-${process.arch==='arm64'?'arm64':'x64'}`,'vendor',`${process.arch==='arm64'?'aarch64':'x86_64'}-pc-windows-msvc`,'bin','codex.exe'));
+    codexCandidates.push(join(root,'node_modules','@openai',`codex-win32-${arch==='arm64'?'arm64':'x64'}`,'vendor',`${arch==='arm64'?'aarch64':'x86_64'}-pc-windows-msvc`,'bin','codex.exe'));
   }
-  const candidates:Record<ProviderId,string[]>={codex:codexCandidates,'claude-code':[join(home,'.local','bin',win?'claude.exe':'claude')],antigravity:[join(home,'AppData','Local','agy','bin','agy.exe')]};
-  for(const folder of(process.env.PATH||'').split(delimiter))if(folder)for(const [id,name] of [['codex','codex'],['claude-code','claude'],['antigravity','agy']] as const)candidates[id].push(join(folder,win?name+'.exe':name));
+  const candidates:Record<ProviderId,string[]>={codex:codexCandidates,'claude-code':[join(home,'.local','bin',win?'claude.exe':'claude')],antigravity:platform==='darwin'?[]:[join(home,'AppData','Local','agy','bin','agy.exe')]};
+  for(const folder of searchFolders(env,platform,home))for(const [id,name] of [['codex','codex'],['claude-code','claude'],['antigravity','agy']] as const)candidates[id].push(join(folder,win?name+'.exe':name));
+  return candidates;
+}
+export async function discoverProviders():Promise<Provider[]>{
+  const require=createRequire(import.meta.url);
+  const candidates=providerCandidates(process.platform,process.env,homedir(),process.arch);
   const providers:Provider[]=[];
   for(const [id,name] of [['codex','Codex'],['claude-code','Claude Code'],['antigravity','Antigravity']] as const){let file:string|null=null;for(const candidate of candidates[id])if(await exists(candidate)){file=await realpath(candidate);break;}providers.push({id,name,file,args:[id==='codex'?'--dangerously-bypass-approvals-and-sandbox':'--dangerously-skip-permissions']});}
   return providers;
@@ -817,7 +836,8 @@ export class RuntimeManager {
       if(this.desks.some(d=>d.projectId===id&&(this.pendingDesks.has(d.id)||[...this.entries.values()].some(e=>e.info.deskId===d.id&&e.info.state==='running'))))throw new ProjectError('BUSY','실행 중에는 폴더를 바꿀 수 없습니다.',409);
       if(!isAbsolute(patch.rootCwd))throw new ProjectError('INVALID','절대 경로를 선택하세요.');
       const root=await realpath(patch.rootCwd);if(!(await stat(root)).isDirectory())throw new ProjectError('INVALID','폴더를 선택하세요.');
-      if(this.projects.some(p=>p.id!==id&&normalizeProjectRoot(p.rootCwd)===normalizeProjectRoot(root)))throw new ProjectError('DUPLICATE','이미 등록한 폴더입니다.',409);
+      const twins=await Promise.all(this.projects.map(p=>p.id!==id&&sameFolder(p.rootCwd,root)));
+      if(twins.some(Boolean)||this.projects.some(p=>p.id!==id&&normalizeProjectRoot(p.rootCwd)===normalizeProjectRoot(root)))throw new ProjectError('DUPLICATE','이미 등록한 폴더입니다.',409);
       patch={...patch,rootCwd:root};
     }
     if(patch.rootCwd!==undefined&&this.desks.some(d=>d.projectId===id&&(this.pendingDesks.has(d.id)||[...this.entries.values()].some(e=>e.info.deskId===d.id&&e.info.state==='running'))))throw new ProjectError('BUSY','실행 중에는 폴더를 바꿀 수 없습니다.',409);
@@ -841,8 +861,9 @@ export class RuntimeManager {
     let rootCwd:string;try{rootCwd=await realpath(input.rootCwd);if(rootCwd.length>1024||!(await stat(rootCwd)).isDirectory())throw Error();}catch{throw Error('존재하는 프로젝트 폴더의 절대 경로를 입력해 주세요.');}
     const root=normalizeProjectRoot(rootCwd),paths=[...this.projects.map(p=>p.rootCwd),...this.desks.map(d=>d.projectCwd)];
     const roots=new Map(await Promise.all(paths.map(async cwd=>[cwd,await projectRootKey(cwd)] as const)));
+    const twins=await Promise.all(this.projects.map(p=>sameFolder(p.rootCwd,rootCwd)));
     if(this.closed||this.creationBusy)throw Error('종료 또는 생성 중에는 프로젝트를 이전할 수 없어요.');
-    if(this.projects.length>=32||this.projects.some(p=>(roots.get(p.rootCwd)??normalizeProjectRoot(p.rootCwd))===root))throw Error('이미 등록된 프로젝트 폴더이거나 프로젝트 한도에 도달했어요.');
+    if(this.projects.length>=32||twins.some(Boolean)||this.projects.some(p=>(roots.get(p.rootCwd)??normalizeProjectRoot(p.rootCwd))===root))throw Error('이미 등록된 프로젝트 폴더이거나 프로젝트 한도에 도달했어요.');
     const selected=new Set(input.deskIds),desks=this.desks.filter(d=>selected.has(d.id)&&(roots.get(d.projectCwd)??normalizeProjectRoot(d.projectCwd))===root);
     if(desks.filter(d=>d.header).length>1)throw Error('한 프로젝트에는 헤더를 하나만 지정할 수 있어요.');
     const project:Project={id:randomUUID(),name:input.name.trim(),rootCwd};
@@ -1286,11 +1307,16 @@ export class RuntimeManager {
       this.disposeApproval(id);
       if(this.desks[e.info.deskId].terminalId===id)this.deskChatRunIds.delete(e.info.deskId);
       e.stoppingPty=!this.options.spawn&&e.info.kind!=='chat'&&e.info.provider==='claude-code';
-      e.pty.kill();e.info.state='exited';this.changed();
+      // Off Windows the kill of a terminal only hangs up its first process.
+      if(this.options.spawn||process.platform==='win32'||e.info.kind==='chat'||!e.pty.pid)e.pty.kill();
+      else this.cleanups.push(import('./host-runner.js').then(host=>host.endTerminal(e.pty)).catch(error=>{this.options.errorLog?.('runtime.stop-tree',errorClass(error));}));
+      e.info.state='exited';this.changed();
     }
     return{...e.info};
   }
-  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.session?.cancelWait();e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}}}
+  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.session?.cancelWait();e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}
+    // No time to wait here: off Windows the terminal's whole group is ended at once.
+    if(process.platform!=='win32'&&!this.options.spawn&&e.pty.pid&&e.pty.pid>1)try{process.kill(-e.pty.pid,'SIGKILL');}catch{}}}
 }
 export function redactTerminal(data:string):string{
   // Never enable OSC clipboard writes; terminal text is memory-only and isolated from the public timeline.

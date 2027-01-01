@@ -1,5 +1,5 @@
+import {dataFolder,withToolPath} from './platform.js';
 import { resolve,join,dirname } from 'node:path';
-import {homedir} from 'node:os';
 import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createLocalModels} from './local-models.js';
@@ -31,7 +31,9 @@ export async function startWorld(options:StartOptions){
   if(!Number.isInteger(options.port)||options.port<0||options.port>65535)throw Error('Invalid local port');
   const store=options.store||new WorldStore();
   const errorLog=options.errorLog?limitedErrorLog(options.errorLog):undefined;
-  const appData=options.appData??(options.layoutFile&&options.layoutStore!=='project'?dirname(options.layoutFile):join(process.platform==='win32'?(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local')):(process.env.XDG_DATA_HOME??join(homedir(),'.local','share')),'agent-world'));
+  // Opened from its icon on macOS, the app has a short PATH. Programs started without childEnvironment need this too.
+  if(process.platform==='darwin')process.env.PATH=withToolPath(process.env.PATH);
+  const appData=options.appData??(options.layoutFile&&options.layoutStore!=='project'?dirname(options.layoutFile):dataFolder());
   const empty=join(appData,'chat');await mkdir(empty,{recursive:true});
   if(options.layoutStore==='project'&&options.layoutFile){
     const target=join(appData,'workplace.json');
