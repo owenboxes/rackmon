@@ -2,16 +2,6 @@
 .tm-crumb{display:flex;align-items:center;gap:4px;margin:0 0 18px -10px;color:var(--mute);flex-wrap:wrap;min-width:0}
 .tm-crumb button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tm-crumb>span:last-child{padding-left:6px;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tm-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:14px 0 20px}
-.tm-presets button{border:1px solid var(--line);padding:11px 12px;border-radius:10px}
-.tm-presets [aria-pressed=true]{border-color:var(--mute);background:var(--hover)}
-.tm-presets b{display:block}
-.tm-set{border:0;margin:0;padding:0;min-width:0}
-.tm-page-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
-.tm-head-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none}
-.tm-tabs{display:flex;background:var(--hover);border-radius:9px;padding:3px;gap:2px}
-.tm-tabs button{padding:5px 20px;border-radius:7px;font-weight:600;color:var(--mute);text-align:center}
-.tm-tabs button[aria-selected=true]{background:var(--bg);color:var(--ink)}
 .tm-lines>.tm-lost{margin:0 0 4px;padding-left:10px;border-left:2px solid var(--mute);color:var(--ink)}
 .tm-view{display:inline-flex;flex:none;border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
 .tm-view button{padding:5px 10px;font-size:12px;border-radius:5px}
@@ -29,20 +19,15 @@
 .aw [data-layout=rack] .tm-col{padding:0;min-width:0;width:100%}
 .aw [data-layout=rack] .tm-box{width:100%;min-width:0;display:grid;grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px;border-radius:8px;background:var(--card);border-width:1px}
 .aw [data-layout=rack] .tm-topnode{width:100%;max-width:none;border-radius:8px}
-[data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:center}
 [data-layout=rack] .tm-members{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:start}
 [data-layout=rack] .tm-node{min-width:0;border:1px solid var(--line);border-radius:7px}
 .tm-ai{display:none}
-[data-screen=team][data-layout=rack] .tm-head>.tm-ai{flex:none}
 [data-layout=rack] .tm-ai{border-radius:50%;width:22px;height:22px;display:grid;place-items:center;background:var(--hover);color:var(--ink);font-size:10.5px;font-weight:600;letter-spacing:-.03em;line-height:1}
 .tm-details{display:grid;gap:4px}
-.tm-top-info,.tm-top-choice{display:grid;gap:7px;min-width:0}
-.aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px}
-[data-layout=rack] .tm-top-choice{grid-template-columns:22px minmax(0,1fr) minmax(0,1fr) minmax(0,.7fr);align-items:center}
-[data-screen=team][data-layout=rack] .tm-topnode>:is(.note,.err,.mute){grid-column:1/-1}
-[data-layout=rack] .tm-box>.err,[data-layout=rack] .tm-box>.mute,[data-layout=rack] .tm-box>.tm-add{grid-column:1/-1}
-@media(max-width:1200px){.aw [data-layout=rack] .tm-box,.aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-limits{display:flex;flex-wrap:wrap}}
-@media(max-width:779px){[data-layout=rack] .tm-scroll{padding:8px 12px}[data-layout=rack] .tm-scroll:before{left:4px}[data-layout=rack] .tm-scroll:after{right:4px}[data-layout=rack] .tm-members,[data-layout=rack] .tm-top-choice{grid-template-columns:minmax(0,1fr)}}
+
+[data-layout=rack] .tm-box>.err,[data-layout=rack] .tm-box>.mute{grid-column:1/-1}
+@media(max-width:1200px){.aw [data-layout=rack] .tm-box{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-limits{display:flex;flex-wrap:wrap}}
+@media(max-width:779px){[data-layout=rack] .tm-scroll{padding:8px 12px}[data-layout=rack] .tm-scroll:before{left:4px}[data-layout=rack] .tm-scroll:after{right:4px}[data-layout=rack] .tm-members{grid-template-columns:minmax(0,1fr)}}
 
 .tm-scroll{overflow-x:auto;padding:4px 2px 14px;min-width:0}
 .tm-tree{display:flex;flex-direction:column;align-items:center;width:max-content;min-width:100%}
@@ -56,40 +41,18 @@
 .tm-box.on{border:2px solid var(--line)}
 .tm-node{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
 .tm-topnode{width:262px}
-/* Wide enough for the longest default model name, which must not be cut. */
-[data-screen=team] :is(.tm-box,.tm-topnode){width:290px}
-[data-screen=team] .tm-node select{font-size:13px;padding-left:6px;padding-right:2px}
 .tm-head{display:flex;align-items:center;gap:6px;min-width:0}
 .tm-head .tm-grow{flex:1;min-width:0}
 .tm-head button{flex:none}
 .tm-add,.tm-more{justify-self:start}
 .tm-name{width:100%;min-width:0;font-weight:600}
 .tm-head .tm-name::placeholder{color:inherit;opacity:1}
-.tm-foot{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
 .tm-lines{display:block}
 .tm-lines>span{display:block;margin-bottom:8px}
 .tm-notes{display:grid;gap:4px;margin-top:10px}
-/* Team-only rules: the run graph shares tree classes but has its own layout. */
-[data-screen=team] h1{font-size:20px;margin-bottom:6px}
-[data-screen=team] .tm-crumb{margin-bottom:10px}
-[data-screen=team] .tm-presets button{background:var(--card);border-color:transparent;text-align:left}
-[data-screen=team] .tm-presets [aria-pressed=true]{background:var(--hover);border-color:var(--mute)}
-[data-screen=team] .tm-teams{width:100%}
-[data-screen=team] .tm-col{flex:1;min-width:326px;padding:20px 8px 0}
-[data-screen=team] .tm-box{width:100%;background:var(--field);border:1px dashed var(--warn)}
-[data-screen=team] .tm-box.on{border:1px solid var(--line);background:var(--card)}
-[data-screen=team] .tm-box>.note{display:block;padding:8px;border-radius:8px;background:var(--card)}
-[data-screen=team] .tm-node{background:var(--field);border:0}
-[data-screen=team] .tm-topnode{width:310px;background:var(--card);border:1px solid var(--line)}
-[data-screen=team] .tm-foot{border-top:0;margin-top:20px;padding-top:0}
-.aw[data-list=closed] [data-screen=team] .tm-col{min-width:346px}
 @media(max-width:779px),(max-height:500px){
-  [data-screen=team] .tm-col{min-width:0;padding:0}
-  [data-screen=team] .tm-col+.tm-col{padding-top:14px}
   .tm-crumb{margin:0 0 10px;gap:2px}
   .tm-crumb button{padding:8px 6px}
-  .tm-presets{grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:8px;margin:12px 0 16px}
-  .tm-presets button{min-height:56px;padding:10px 12px}
   .tm-scroll{overflow-x:visible;padding:4px 0 14px}
   .tm-tree{width:100%;min-width:0;align-items:stretch}
   .tm-stem{align-self:center;height:14px}
@@ -98,19 +61,64 @@
   .tm-col:before,.tm-col:after{display:none}
   .tm-col+.tm-col{padding-top:14px}
   .tm-col+.tm-col:after{display:block;top:0;left:50%;width:1px;height:14px}
-  .tm-box,.tm-topnode,[data-screen=team] :is(.tm-box,.tm-topnode){width:100%;max-width:100%;min-width:0}
-  [data-screen=team] .tm-node select{font-size:16px;padding:9px 10px}
-  .tm-foot button{flex:1 1 120px;text-align:center}
-  .tm-foot>.grow{flex:1 1 100%}
+  .tm-box,.tm-topnode{width:100%;max-width:100%;min-width:0}
   .tm-add{width:100%;text-align:center}
 }
 
-[data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:5px;padding:8px;align-content:start}
-[data-screen=team][data-layout=rack] .tm-members>.tm-node>.tm-head{gap:6px}
-[data-screen=team][data-layout=rack] .tm-node .tm-more{padding:4px 6px}
-[data-screen=team][data-layout=rack] .tm-box{gap:10px;padding:10px}
 .aw [data-layout=rack] .tm-col:before,.aw [data-layout=rack] .tm-col:after{display:none}
-@media(max-width:779px){
-  [data-screen=team][data-layout=rack] :is(button,input:not([role=switch]),select,.sw){min-height:44px}
-  [data-screen=team][data-layout=rack] .tm-members>.tm-node{gap:6px}
+
+/* The team screen (D-075): a title row, the settings of the box chosen on the map, and the flow under them. */
+[data-screen=team] h1{font-size:18px;margin:0;white-space:nowrap}
+.tb-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;margin-bottom:12px}
+.tb-back{flex:none;font-size:18px;line-height:1.2;padding:4px 11px}
+.tb-project{min-width:0;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb-tofix:empty{display:none}
+.tb-menu{position:relative;display:inline-flex;flex:none}
+.tb-list{position:absolute;right:0;top:calc(100% + 4px);z-index:20;display:grid;gap:2px;width:min(280px,calc(100vw - 32px));max-height:min(420px,70dvh);overflow:auto;padding:6px;background:var(--field);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px #0003}
+.tb-list button{display:grid;gap:1px;width:100%;padding:8px 10px}
+.tb-list button[aria-pressed=true]{background:var(--hover)}
+.tb-list small{color:var(--mute);font-size:12px;line-height:1.4}
+.tb-ask{padding:6px 10px;font-weight:600}
+/* One height, so that choosing another box leaves the map where it is. It stays on screen while the map is scrolled,
+   so that a box pressed far down shows its settings. */
+[data-screen=team]{--tb-top:clamp(250px,38vh,330px)}
+.tb-top{position:sticky;top:0;z-index:2;container-type:inline-size;height:var(--tb-top);overflow:auto;min-width:0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.tb-top fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-content:start;min-width:0;margin:0;padding:0;border:0}
+.tb-top h2{min-width:0;margin:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb-top p{margin:0}
+.tb-top textarea{field-sizing:content;min-height:3.4em}
+.tb-set{display:grid;grid-template-columns:minmax(190px,260px) minmax(0,1fr);gap:20px;align-items:start;min-width:0}
+.tb-col,.tb-agents{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-content:start;min-width:0}
+.tb-agent{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;justify-items:start;min-width:0}
+.tb-agent-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;width:100%;min-width:0}
+.tb-agent-row input.tm-name{flex:0 1 150px;width:auto;min-width:90px}
+/* As wide as what it says: the switch goes to the next line before a model's name is cut. */
+.tb-agent-row .ai-settings-trigger{flex:1 1 auto}
+.tb-agent-row .sw{white-space:nowrap}
+.tb-row{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;justify-items:start;gap:10px;min-width:0}
+.tb-row>:first-child{color:var(--mute);font-size:12.5px;font-weight:500}
+.tb-row>:is(input,textarea,select){justify-self:stretch;max-width:420px}
+.tb-checks{display:flex;flex-wrap:wrap;gap:6px 14px;min-width:0}
+.tb-check{display:flex;align-items:center;gap:6px}
+.tb-remove{justify-self:start}
+/* The keyboard's focus is not brought to a place under the settings. */
+.tb-flow button{scroll-margin-top:calc(var(--tb-top) + 16px)}
+.tb-issues{display:grid;justify-items:start;gap:2px;margin-top:10px}
+.tb-issues button{padding:3px 0;overflow-wrap:anywhere}
+@container (max-width:620px){
+  .tb-set{grid-template-columns:minmax(0,1fr)}
+  /* One above the other, the team's own fields go side by side, so that its agents are still in sight. */
+  .tb-col{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+  .tb-col>input.tm-name{flex:1 1 140px;width:auto}
+  .tb-col>:is(textarea,.tm-head,.note,.err,.mute,.tm-limits){flex:1 1 100%}
+  .tb-row{grid-template-columns:minmax(0,1fr);gap:3px}
+}
+@media(max-width:779px),(max-height:500px){
+  /* The page scrolls instead, and the list of a menu comes up from below so it cannot leave the screen. */
+  :where(:root:not([data-desktop])) .tb-top{position:static;height:auto;overflow:visible;padding:12px}
+  :where(:root:not([data-desktop])) .tb-flow button{scroll-margin-top:0}
+  :where(:root:not([data-desktop])) .tb-list{position:fixed;left:10px;right:10px;top:auto;bottom:calc(10px + env(safe-area-inset-bottom));width:auto;z-index:35}
+  :where(:root:not([data-desktop])) .tb-top :is(input:not([type=checkbox]),select,textarea){font-size:16px}
+  :where(:root:not([data-desktop])) :is(.tb-top .sw,.tb-check){min-height:44px}
+  :where(:root:not([data-desktop])) .tb-project{max-width:60%}
 }

@@ -1,9 +1,10 @@
 // The map of where work goes, drawn from the saved cables. It edits nothing, so a running work can show it too: give it
-// the ways that were taken as `passed` (the backend's state.route) and those lines are drawn over.
+// the ways that were taken as `passed` (the backend's state.route) and those lines are drawn over, and who is working now
+// as `working` to mark those teams and agents.
 import {useEffect, useMemo, useState} from 'react';
 import {useApp, useWords} from '../core/context.js';
 import {inDesktop} from '../core/desktop.js';
-import {layoutFlow, readWay, wayId, type Flow, type FlowBox} from './flow-layout.js';
+import {cardParts, layoutFlow, namedAgents, readWay, wayId, type Flow, type FlowBox} from './flow-layout.js';
 import type {Wiring} from './logic.js';
 import {nodeName, words} from './words.js';
 
@@ -23,24 +24,26 @@ export function useMedia(query: string): boolean {
 export const PHONE_MEDIA = '(max-width: 779px), (max-height: 500px)';
 
 export type Passed = readonly {module: string; branch: string}[];
-export type FlowTeam = {key: string; name: string};
+export type Working = {teams?: ReadonlySet<string>; agents?: ReadonlySet<string>};
+export type FlowTeam = {key: string; name: string; agents: readonly {key: string; name: string; coord: boolean}[]};
 
-export function FlowMap({wiring, teams, selected, onSelect, passed, bad, sorter}: {
-  wiring: Wiring; teams: FlowTeam[];
+export function FlowMap({wiring, teams, vertical, touch, selected, onSelect, onAddAgent, passed, working, bad, sorter}: {
+  wiring: Wiring; teams: FlowTeam[]; vertical: boolean; touch: boolean;
   /** The node whose boxes are marked; a team drawn twice is marked in both places. */
   selected?: string | undefined;
   /** Without it the map only shows. keyboard: the box was pressed with Enter or Space. */
   onSelect?(box: FlowBox, keyboard: boolean): void;
+  onAddAgent?(team: string): void;
   passed?: Passed | undefined;
+  working?: Working | undefined;
   /** Nodes that break a rule. */
   bad?: ReadonlySet<string>;
   /** What sorts, said under the module's name. */
   sorter?(module: string): string;
 }) {
   const t = useWords(words), {lang} = useApp();
-  const narrow = useMedia('(max-width: 779px)'), touch = useMedia(PHONE_MEDIA);
-  const keys = teams.map(team => team.key);
-  const flow: Flow = useMemo(() => layoutFlow(wiring, keys, {narrow, touch}), [wiring, keys.join(), narrow, touch]);
+  const sizes = teams.map(team => ({key: team.key, agents: team.agents.length}));
+  const flow: Flow = useMemo(() => layoutFlow(wiring, sizes, {vertical, touch}), [wiring, JSON.stringify(sizes), vertical, touch]);
   const name = (node: string) => nodeName(wiring, node, lang, id => teams.find(team => team.key === id)?.name);
   const wayName = (id: string) => {
     const {module, branch} = readWay(id)!;
@@ -54,26 +57,50 @@ export function FlowMap({wiring, teams, selected, onSelect, passed, bad, sorter}
   function text(box: FlowBox): {title: string; note?: string; label: string} {
     if (box.kind === 'way') return {title: wayName(box.node), label: t.waySettings(wayName(box.node))};
     if (box.kind === 'pick') return {title: t.choose, label: box.way ? `${wayName(box.way)}: ${t.choose}` : t.choose};
-    if (box.kind === 'team') {
+    if (box.kind === 'direct') {
       const title = name(box.node);
       return {title, note: t.direct, label: t.directSettings(box.way ? wayName(box.way) : t.goal, title)};
     }
-    if (box.kind === 'chip') return {title: name(box.node), label: t.chipSettings(name(box.node))};
-    const title = box.kind === 'result' ? t.result : name(box.node);
+    const title = name(box.node);
     const note = box.kind === 'classify' ? sorter?.(box.node) : box.kind === 'coordinator' ? t.splits : box.kind === 'merge' ? t.checked : undefined;
     return {title, ...(note ? {note} : {}), label: t.boxSettings(title)};
   }
 
+  const part = cardParts(touch);
+  function card(box: FlowBox) {
+    const team = teams.find(x => x.key === box.node)!, on = selected === box.node, named = namedAgents(team.agents.length);
+    const title = name(box.node), Name = onSelect ? 'button' : 'div';
+    return <div key={box.id} className={`fl-box card${on ? ' on' : ''}${bad?.has(box.node) ? ' bad' : ''}${working?.teams?.has(box.node) ? ' working' : ''}`}
+      data-box={box.id} data-node={box.node} role="group" aria-label={title}
+      style={{left: box.x, top: box.y, width: box.w, height: box.h, paddingTop: part.pad, paddingBottom: part.pad}}>
+      <Name className="fl-card-name" title={title} style={{height: part.head}}
+        {...(onSelect ? {type: 'button' as const, 'aria-label': t.boxSettings(title), 'aria-pressed': on,
+          onClick: (event: React.MouseEvent) => onSelect(box, event.detail === 0)} : {})}>
+        <span className="fl-title">{title}</span>
+      </Name>
+      {box.way && <span className="fl-note" style={{height: part.note}}>{t.direct}</span>}
+      {team.agents.slice(0, named).map(agent => <span key={agent.key} className={`fl-agent${working?.agents?.has(agent.key) ? ' working' : ''}`}
+        style={{height: part.line}} title={agent.coord ? `${agent.name} · ${t.coordinator}` : agent.name}>
+        {agent.coord && <span aria-hidden="true">◆ </span>}{agent.name}{agent.coord && <span className="hidden-text"> ({t.coordinator})</span>}</span>)}
+      {team.agents.length > named && <span className="fl-agent more" style={{height: part.line}}>{t.moreAgents(team.agents.length - named)}</span>}
+      {onAddAgent && <button type="button" className="fl-card-add" style={{height: part.plus}} aria-label={t.addAgentTo(title)}
+        onClick={() => onAddAgent(box.node)}>{t.plusAgent}</button>}
+    </div>;
+  }
+
   const Box = onSelect ? 'button' : 'div';
-  return <div className="fl-map" role="group" aria-label={t.map} style={{width: flow.width, height: flow.height}}>
+  return <div className="fl-map" role="group" aria-label={t.map} data-direction={vertical ? 'down' : 'across'} style={{width: flow.width, height: flow.height}}>
     <svg width={flow.width} height={flow.height} aria-hidden="true">
       {flow.group && <rect className="fl-group" x={flow.group.x} y={flow.group.y} width={flow.group.w} height={flow.group.h} rx={8} />}
       {flow.lines.map((line, i) => <line key={i} className={line.rows.some(r => lit[r]) ? 'fl-line passed' : 'fl-line'}
         x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} />)}
     </svg>
     {flow.boxes.map(box => {
+      if (box.kind === 'card') return card(box);
       const {title, note, label} = text(box), on = selected === box.node;
-      return <Box key={box.id} className={`fl-box ${box.kind}${on ? ' on' : ''}${bad?.has(box.node) ? ' bad' : ''}`}
+      // A team that works directly on a piece of work is marked on that way too.
+      const busy = box.kind === 'direct' && working?.teams?.has(box.node);
+      return <Box key={box.id} className={`fl-box ${box.kind}${on ? ' on' : ''}${bad?.has(box.node) ? ' bad' : ''}${busy ? ' working' : ''}`}
         data-box={box.id} data-node={box.node} title={title}
         {...(onSelect ? {type: 'button' as const, 'aria-label': label, 'aria-pressed': on,
           onClick: (event: React.MouseEvent) => onSelect(box, event.detail === 0)} : {})}

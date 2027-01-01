@@ -1,10 +1,13 @@
 // The flow map, checked by its coordinates: no line crosses or covers another, none runs over a box.
+// Every case is drawn both ways, left to right and top to bottom, with teams of different sizes.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {addClassify, connect, emptyWiring, type Wiring} from '../frontend/patch/logic.js';
-import {layoutFlow, wayId, type Flow, type FlowLine, type Rect} from '../frontend/patch/flow-layout.js';
+import {layoutFlow, wayId, type Flow, type FlowLine, type Rect, type TeamCard} from '../frontend/patch/flow-layout.js';
 
-const teamsOf = (n: number) => Array.from({length: n}, (_, i) => 'team:t' + i);
+/** Teams of 0 to 7 agents, so that cards of different heights stand side by side. */
+const teamsOf = (n: number): TeamCard[] => Array.from({length: n}, (_, i) => ({key: 'team:t' + i, agents: [2, 1, 6, 4, 7, 0, 3, 5][i % 8]!}));
+const keys = (teams: TeamCard[]) => teams.map(t => t.key);
 /** goal → one classifier with these destinations, the last one being "not sure". */
 function sorted(destinations: (string | null)[], unknown = 'coordinator'): Wiring {
   const branches = destinations.map((_, i) => ({id: 'b' + (i + 1), name: '갈래 ' + (i + 1), hint: ''}));
@@ -20,7 +23,7 @@ const PATTERNS: Record<string, (i: number, teams: string[]) => string | null> = 
   'mixed': (i, teams) => i % 2 ? 'coordinator' : teams[(i / 2) % teams.length]!,
   'mixed with an empty one': (i, teams) => [teams.at(-1)!, null, 'coordinator', teams[0]!][i % 4]!,
 };
-const SHAPES = [{narrow: false, touch: false}, {narrow: true, touch: true}, {narrow: true, touch: false}, {narrow: false, touch: true}];
+const SHAPES = [false, true].flatMap(vertical => [false, true].map(touch => ({vertical, touch})));
 
 const horizontal = (l: FlowLine) => l.y1 === l.y2;
 const span = (a: number, b: number) => [Math.min(a, b), Math.max(a, b)] as const;
@@ -31,8 +34,9 @@ const xs = (l: FlowLine) => span(l.x1, l.x2), ys = (l: FlowLine) => span(l.y1, l
 const covers = (l: FlowLine, x: number, y: number) => horizontal(l) ? y === l.y1 && x >= xs(l)[0] && x <= xs(l)[1]
   : x === l.x1 && y >= ys(l)[0] && y <= ys(l)[1];
 const over = (a: Rect, b: Rect) => shared([a.x, a.x + a.w], [b.x, b.x + b.w]) > 0 && shared([a.y, a.y + a.h], [b.y, b.y + b.h]) > 0;
+const within = (a: Rect, b: Rect) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
 
-function sound(flow: Flow, label: string) {
+function sound(flow: Flow, label: string, touch = false) {
   const {lines, boxes, group} = flow;
   const at = (l: FlowLine) => `${l.x1},${l.y1}-${l.x2},${l.y2}`;
   for (const l of lines) {
@@ -65,7 +69,10 @@ function sound(flow: Flow, label: string) {
   boxes.forEach((a, i) => {
     assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= flow.width && a.y + a.h <= flow.height, `${label}: ${a.id} outside the map`);
     boxes.slice(i + 1).forEach(b => assert.ok(!over(a, b), `${label}: ${a.id} covers ${b.id}`));
-    if (group && a.kind !== 'chip') assert.ok(!over(a, group), `${label}: ${a.id} covers the group`);
+    // Only the cards of the coordinator's teams stand in its group, and they stand wholly in it.
+    if (group && over(a, group)) assert.ok(a.kind === 'card' && within(a, group), `${label}: ${a.id} covers the group`);
+    // A finger finds every box.
+    if (touch) assert.ok(a.w >= 44 && a.h >= 44, `${label}: ${a.id} is ${a.w}x${a.h}`);
   });
   assert.equal(new Set(boxes.map(b => b.id)).size, boxes.length, `${label}: box ids repeat`);
 }
@@ -80,31 +87,50 @@ function neighbours(flow: Flow, wiring: Wiring, label: string) {
 }
 
 for (const count of [1, 4, 8]) for (const ways of [2, 4]) for (const [pattern, destination] of Object.entries(PATTERNS)) {
-  test(`${count} teams, ${ways} branches, ${pattern}: nothing overlaps`, () => {
+  test(`${count} teams, ${ways} branches, ${pattern}: nothing overlaps, either way round`, () => {
     const teams = teamsOf(count);
-    const wiring = sorted(Array.from({length: ways}, (_, i) => destination(i, teams)));
+    const wiring = sorted(Array.from({length: ways}, (_, i) => destination(i, keys(teams))));
     for (const shape of SHAPES) {
       const label = JSON.stringify(shape), flow = layoutFlow(wiring, teams, shape);
-      sound(flow, label);
+      sound(flow, label, shape.touch);
       neighbours(flow, wiring, label);
       assert.equal(flow.boxes.filter(b => b.kind === 'way').length, ways + 1, label);
       assert.deepEqual(flow.unused, [], label);
+      // A team work comes to shows its agents once: on a card, however else it is reached.
+      const cards = flow.boxes.filter(b => b.kind === 'card').map(b => b.node);
+      assert.equal(new Set(cards).size, cards.length, label);
+      for (const box of flow.boxes.filter(b => b.kind === 'direct')) assert.ok(cards.includes(box.node), `${label}: ${box.node} has no card`);
     }
   });
 }
 
 const without = (flow: Flow, kind: string) => flow.boxes.filter(b => b.kind === kind).map(b => b.node);
 
-test('with no classifier: goal, coordinator, one group of teams, merge, result, and no line per team', () => {
+test('with no classifier: goal, coordinator, one group of team cards, merge, and no line per team', () => {
   for (const count of [0, 1, 4, 8]) for (const shape of SHAPES) {
     const teams = teamsOf(count), flow = layoutFlow(emptyWiring(), teams, shape);
-    sound(flow, `${count} ${JSON.stringify(shape)}`);
-    assert.deepEqual(without(flow, 'chip'), teams);
+    sound(flow, `${count} ${JSON.stringify(shape)}`, shape.touch);
+    assert.deepEqual(without(flow, 'card'), keys(teams));
     assert.deepEqual(without(flow, 'coordinator'), ['coordinator']);
-    assert.deepEqual([without(flow, 'way'), without(flow, 'classify'), without(flow, 'team'), flow.unreached], [[], [], [], []]);
+    assert.deepEqual([without(flow, 'way'), without(flow, 'classify'), without(flow, 'direct'), flow.unreached], [[], [], [], []]);
     // The lines do not grow with the teams.
     assert.equal(flow.lines.length, layoutFlow(emptyWiring(), teamsOf(Math.min(count, 1)), shape).lines.length);
   }
+});
+
+test('a card grows with its agents up to four lines, and the map runs the way it is asked to', () => {
+  const card = (agents: number, touch = false) => layoutFlow(emptyWiring(), [{key: 'team:a', agents}], {touch}).boxes.find(b => b.kind === 'card')!;
+  assert.ok(card(1).h < card(2).h && card(2).h < card(4).h);
+  assert.equal(card(5).h, card(4).h);
+  assert.equal(card(20).h, card(4).h);
+  assert.ok(card(2, true).h > card(2).h);
+  const teams = teamsOf(3), across = layoutFlow(emptyWiring(), teams), down = layoutFlow(emptyWiring(), teams, {vertical: true});
+  const order = (flow: Flow, axis: 'x' | 'y') => ['goal', 'coordinator', 'merge'].map(kind => flow.boxes.find(b => b.kind === kind)![axis]);
+  assert.deepEqual(order(across, 'x'), [...order(across, 'x')].sort((a, b) => a - b));
+  assert.deepEqual(order(down, 'y'), [...order(down, 'y')].sort((a, b) => a - b));
+  // Side by side going down, under each other going across.
+  assert.equal(new Set(down.boxes.filter(b => b.kind === 'card').map(b => b.y)).size, 1);
+  assert.equal(new Set(across.boxes.filter(b => b.kind === 'card').map(b => b.x)).size, 1);
 });
 
 test('other saved wirings are drawn too: straight to a team, a coordinator with some teams, sorting twice', () => {
@@ -118,38 +144,45 @@ test('other saved wirings are drawn too: straight to a team, a coordinator with 
   for (const shape of SHAPES) {
     const label = JSON.stringify(shape);
     const a = layoutFlow(direct, teams, shape);
-    sound(a, label);
-    assert.deepEqual([without(a, 'team'), without(a, 'coordinator'), without(a, 'chip'), a.unreached],
+    sound(a, label, shape.touch);
+    // Reached only directly, a team still stands as a card with its agents.
+    assert.deepEqual([without(a, 'card'), without(a, 'coordinator'), without(a, 'direct'), a.unreached],
       [['team:t1'], [], [], ['team:t0', 'team:t2']]);
     const b = layoutFlow(some, teams, shape);
-    sound(b, label);
-    assert.deepEqual([without(b, 'chip'), b.unreached], [['team:t0', 'team:t2'], ['team:t1']]);
+    sound(b, label, shape.touch);
+    assert.deepEqual([without(b, 'card'), b.unreached], [['team:t0', 'team:t2'], ['team:t1']]);
     const c = layoutFlow(twice, teams, shape);
-    sound(c, label);
+    sound(c, label, shape.touch);
     assert.deepEqual(without(c, 'classify'), ['classify:1', 'classify:2']);
     assert.ok(c.rows.some(ways => ways.length === 2), label);
     const d = layoutFlow(orphan, teams, shape);
-    sound(d, label);
+    sound(d, label, shape.touch);
     assert.deepEqual(d.unused, ['classify:1']);
     // Two classifiers that send to each other are drawn once each.
     const round = {modules: twice.modules, cables: [...twice.cables.filter(x => x.from !== 'classify:2'),
       {from: 'classify:2', out: 'b1', to: 'classify:1'}]};
-    sound(layoutFlow(round, teams, shape), label);
+    sound(layoutFlow(round, teams, shape), label, shape.touch);
   }
 });
 
 test('a team that takes work directly and is also in the group appears twice, and rows say what runs over each line', () => {
   const teams = teamsOf(2), wiring = sorted(['team:t1', 'coordinator']);
-  const flow = layoutFlow(wiring, teams, {});
-  assert.deepEqual(flow.boxes.filter(b => b.node === 'team:t1').map(b => b.kind), ['team', 'chip']);
+  const flow = layoutFlow(wiring, teams);
+  assert.deepEqual(flow.boxes.filter(b => b.node === 'team:t1').map(b => b.kind), ['direct', 'card']);
   assert.deepEqual(flow.rows, [[wayId('classify:1', 'b1')], [wayId('classify:1', 'b2')], [wayId('classify:1', 'unknown')]]);
   // The first line out of the goal carries every row, the one into the direct team only its own.
   assert.deepEqual([...flow.lines.find(l => l.x1 === flow.boxes[0]!.x + flow.boxes[0]!.w)!.rows].sort(), [0, 1, 2]);
-  const team = flow.boxes.find(b => b.kind === 'team')!;
+  const team = flow.boxes.find(b => b.kind === 'direct')!;
   assert.deepEqual(flow.lines.filter(l => l.x2 === team.x && l.y2 === team.y + team.h / 2).map(l => l.rows), [[0]]);
 });
 
-test('the wide map is narrow enough to stand beside the panel in a 1280px window', () => {
-  assert.ok(layoutFlow(sorted(['team:t0', 'coordinator']), teamsOf(2), {}).width <= 690);
-  assert.ok(layoutFlow(sorted(['team:t0', 'coordinator']), teamsOf(2), {narrow: true}).width <= 340);
+test('a stage before merge can be given, for the review that comes later', () => {
+  const wiring = sorted(['team:t1', 'coordinator']);
+  for (const shape of SHAPES) {
+    const flow = layoutFlow(wiring, teamsOf(3), {...shape, stages: ['review:1']}), label = JSON.stringify(shape);
+    sound(flow, label, shape.touch);
+    const [stage, merge] = ['stage', 'merge'].map(kind => flow.boxes.find(b => b.kind === kind)!);
+    assert.equal(stage!.node, 'review:1');
+    assert.ok(shape.vertical ? stage!.y + stage!.h < merge!.y : stage!.x + stage!.w < merge!.x, label);
+  }
 });

@@ -17,7 +17,7 @@ import {createGoalApi} from '../backend/goal-api.js';
 import {saveOrg} from '../backend/org-store.js';
 import type {Ask} from '../backend/top-agent.js';
 import {checkOrg} from './fakes/app-api.js';
-import {addMember, addTeam, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, isAdvisor, isCodingTeam, isExtraAgent,
+import {addMember, addTeam, addTeamCoordinator, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, isAdvisor, isCodingTeam, isExtraAgent,
   localModelRow, memoryGB, parseFolders, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent,
   type Draft} from '../frontend/team/logic.js';
 import {aiLetter} from '../frontend/core/ai.js';
@@ -151,6 +151,28 @@ test('new teams and agents get unique ids and a free folder', () => {
   assert.deepEqual(teams.slice(2).map(t => t.owns), [['src'], ['frontend']]);
   const ids = org.tenants[0]!.teams.flatMap(t => [t.id, ...[t.coordinator, ...t.members].flatMap(r => r ? [r.id.toLowerCase()] : [])]);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test('a new team is one the coordinator gives work to, also where its teams are listed by name', () => {
+  const draft = readDraft(saved());
+  assert.deepEqual(addTeam(draft, 'ko').patch.cables, [], 'without cables the coordinator already gives to every team');
+  const listed = {...draft, patch: {modules: [], cables: [{from: 'coordinator', to: 'team:web'}]}};
+  const next = addTeam(listed, 'ko');
+  assert.deepEqual(next.patch.cables, [{from: 'coordinator', to: 'team:web'}, {from: 'coordinator', to: next.teams.at(-1)!.key}]);
+  assert.deepEqual(checkOrg(applyDraft(saved(), next)), []);
+});
+
+test('a new team coordinator takes over: it leads the list, and whoever led stays as a worker', () => {
+  const draft = readDraft(saved());
+  draft.teams[0] = addTeamCoordinator(draft.teams[0]!, draft.teams);
+  assert.deepEqual(draft.teams[0].members.map(m => [m.slug, m.coord]), [['lead', true], ['web-lead', false], ['web-1', false], ['web-2', false]]);
+  // A second one anywhere gets its own name and id.
+  draft.teams[1] = addTeamCoordinator(draft.teams[1]!, draft.teams);
+  assert.equal(draft.teams[1].members[0]!.slug, 'lead-2');
+  const org = applyDraft(saved(), draft), teams = org.tenants[0]!.teams;
+  assert.deepEqual(checkOrg(org), []);
+  assert.deepEqual([teams[0]!.coordinator!.id, teams[1]!.coordinator!.id], ['role:lead', 'role:lead-2']);
+  assert.deepEqual(teams[0]!.members.map(m => [m.id, m.kind]), [['role:web-lead', 'worker'], ['role:web-1', 'worker'], ['role:web-2', 'advisor']]);
 });
 
 test('rebasing on a newer save keeps my edits and takes what I did not touch', () => {

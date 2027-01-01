@@ -29,13 +29,6 @@ after(async () => {
 
 // next: what the stand-in dialog answers. A string is picked, null is Cancel, false fails.
 type Stub = {next: string | null | false; asked: unknown[]};
-/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
-const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
-async function visit(page: Page, url: string) {
-  await page.goto(url);
-  if (url.includes('#build/')) await teamTab(page);
-}
-
 async function open(t: TestContext, scenario: Scenario, {lang = 'ko', bridge = true} = {}) {
   const fake = await startFakeApi({scenario, staticRoot: dist, replyMs: 100});
   t.after(() => fake.close());
@@ -53,7 +46,7 @@ async function open(t: TestContext, scenario: Scenario, {lang = 'ko', bridge = t
   const page = await context.newPage(), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  return {page, api: createClient({base: fake.url, headers: {origin: fake.url}}), go: (hash: string) => visit(page, fake.url + '/' + hash)};
+  return {page, api: createClient({base: fake.url, headers: {origin: fake.url}}), go: (hash: string) => page.goto(fake.url + '/' + hash)};
 }
 const answer = (page: Page, next: Stub['next']) => page.evaluate(value => {(window as unknown as {stub: Stub}).stub.next = value;}, next);
 const asked = (page: Page) => page.evaluate(() => (window as unknown as {stub: Stub}).stub.asked);
@@ -122,13 +115,13 @@ test('project folder panel: the dialog starts at the current folder and saving s
 test('team folders: a folder inside the project is added once; others are refused in plain words', {skip}, async t => {
   const {page, go} = await open(t, 'working');
   await go('#build/' + FAKE_PROJECT);
-  const team = page.locator('.tm-box').first();
+  const team = page.locator('.tb-top');
   await team.getByRole('button', {name: '담당 폴더 편집'}).click();
   const text = team.getByRole('textbox', {name: '담당 폴더'}), choose = team.getByRole('button', {name: '폴더 선택'});
   await text.fill('src');
   await answer(page, 'C:\\FAKE\\Shop\\web\\parts');
   await choose.click();
-  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.tm-box textarea')!.value === 'src\nweb/parts');
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.tb-top textarea')!.value === 'src\nweb/parts');
   await focused(page, '폴더 선택');
   assert.deepEqual(await asked(page), [{start: 'C:/fake/shop'}]);
   const refuses = async (path: string, message: string) => {

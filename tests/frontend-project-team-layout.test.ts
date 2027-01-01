@@ -38,17 +38,17 @@ test('project and team layout: responsive rows, editing, warnings and expanding 
       await page.locator('.main').evaluate(e => e.scrollTop = 0);
       if (shots) await page.screenshot({path: join(shots, `project-${width}-${theme}.png`)});
       await page.goto(`${fake.url}/#build/${FAKE_PROJECT}`);
-      // With saved teams the builder opens on the Flow tab; the team rows are on the Team tab.
-      await page.getByRole('tab', {name: /^(팀|Team)$/}).click();
-      await page.locator('.tm-box').first().waitFor();
-      assert.ok(await page.locator('.tm-box:not(.on) .note').first().isVisible());
+      await page.locator('.fl-box.card').first().waitFor();
+      // The team that runs on this PC says so in its settings.
+      await page.locator('.fl-map').getByRole('button', {name: 'docs 설정', exact: true}).click();
+      assert.ok(await page.locator('.tb-top .note').first().isVisible());
       assert.ok(await page.evaluate(() => document.querySelector('.main')!.scrollWidth <= document.querySelector('.main')!.clientWidth + 1));
       if (shots) await page.screenshot({path: join(shots, `team-${width}-${theme}.png`)});
       if (width >= 780) {
-        const before = await page.locator('.tm-teams').evaluate(e => e.getBoundingClientRect().width);
+        const before = await page.locator('.tb-flow').evaluate(e => e.getBoundingClientRect().width);
         await page.locator('.aw').evaluate(e => {e.setAttribute('data-list', 'closed'); (e as HTMLElement).style.gridTemplateColumns = 'minmax(0,1fr)';});
         await page.locator('.side').evaluate(e => (e as HTMLElement).style.display = 'none');
-        assert.ok(await page.locator('.tm-teams').evaluate(e => e.getBoundingClientRect().width) > before);
+        assert.ok(await page.locator('.tb-flow').evaluate(e => e.getBoundingClientRect().width) > before);
         if (shots) await page.screenshot({path: join(shots, `team-closed-${width}-${theme}.png`)});
       }
       await page.close();

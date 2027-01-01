@@ -33,13 +33,11 @@ const organisation: AppOrg = {version: 1, tenants: [{id: 'tenant:main', name: '�
   // Easy work goes to one team past the coordinator, so that the flow map shows a branch.
   patch: toPatch(easyWiring('team:docs', 'ko'))}]};
 
-const SHOP = FAKE_PROJECT, BOOKING = '00000000-0000-4000-8000-000000000002', BUDGET = '00000000-0000-4000-8000-000000000003';
+const SHOP = FAKE_PROJECT, BOOKING = '00000000-0000-4000-8000-000000000002';
 const project = (id: string, name: string, folder: string, pinned: boolean): ProjectInfo => ({id, name, rootCwd: 'C:/example/' + folder, pinned,
   git: {state: 'ready', branch: 'main', dirty: false}, instructions: '작게 고치고 검사를 통과시켜 주세요.', setup: ['npm', 'ci'],
   check: ['npm', 'test'], suggestedCheck: ['npm', 'test'], team: teamSummary(organisation)});
 const projects = [project(SHOP, '쇼핑몰', 'shop', true), project(BOOKING, '예약 사이트', 'booking', false)];
-// Just added, with no team yet: the team builder starts on the ready-made team.
-const added: ProjectInfo = {...project(BUDGET, '가계부 앱', 'budget', false), team: teamSummary(null)};
 
 // ---- Works
 const DOING: Record<string, string> = {'role:screen-dev': '쿠폰 입력 칸과 안내 문구를 만들고 있습니다.', 'role:docs-writer': '쿠폰 사용 방법을 적고 있습니다.'};
@@ -82,18 +80,17 @@ const ai = (id: string, name: string, five: number, week: number, hours: number)
 const usage = [ai('claude-code', 'Claude', 64, 72, 2), ai('codex', 'Codex', 41, 55, 2.75), ai('antigravity', 'Antigravity', 88, 90, 4.25)];
 
 /** Answers the routes whose data is shown; everything else is the fake server's own. */
-async function answer(route: Route, list: ProjectInfo[]) {
+async function answer(route: Route) {
   const request = route.request(), path = decodeURIComponent(new URL(request.url()).pathname);
   if (request.method() !== 'GET') return route.fallback();
-  if (path === '/api/projects') return route.fulfill({json: {projects: list}});
+  if (path === '/api/projects') return route.fulfill({json: {projects}});
   const goals = /^\/api\/projects\/([^/]+)\/goals(?:\/([^/]+))?$/.exec(path);
   if (goals) {
     const works = WORKS[goals[1]!] ?? [];
     return route.fulfill({json: goals[2] ? works.find(g => g.id === goals[2]) : {goals: works}});
   }
   const org = /^\/api\/projects\/([^/]+)\/org$/.exec(path);
-  if (org) return route.fulfill({json: org[1] === BUDGET ? {org: null, revision: null, limits: {}, warnings: []}
-    : {org: organisation, revision: 'rev-1', limits: {}, warnings: []}});
+  if (org) return route.fulfill({json: {org: organisation, revision: 'rev-1', limits: {}, warnings: []}});
   if (/^\/api\/projects\/[^/]+\/roi$/.test(path)) {
     // The total on the project screen is the sum of its works.
     const real = await (await route.fetch()).json(), usd = WORKS[SHOP]!.reduce((sum, g) => sum + g.cost.usd, 0);
@@ -112,12 +109,11 @@ const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, proces
   .find(path => path && existsSync(path));
 if (!edge) throw Error('Microsoft Edge is not installed.');
 
-const pictures: [name: string, hash: string, ready: (page: Page) => Promise<unknown>, list?: ProjectInfo[]][] = [
+const pictures: [name: string, hash: string, ready: (page: Page) => Promise<unknown>, height?: number][] = [
   ['work-home', '#work', page => page.locator('.aw-home .aw-ask').first().waitFor()],
   ['project', '#project/' + SHOP, page => page.getByText(delivery.question!).first().waitFor()],
-  // With saved teams the team screen opens on the flow map; with none, as just added, on the teams.
-  ['team-flow', '#build/' + SHOP, page => page.locator('.fl-map').waitFor()],
-  ['team-builder', '#build/' + BUDGET, page => page.locator('[data-layout=rack] .tm-box').first().waitFor(), [...projects, added]],
+  // One screen: the settings of the chosen team above, the map of where work goes below.
+  ['team-builder', '#build/' + SHOP, page => page.locator('.tb-top .tb-agent').first().waitFor(), 1005],
   ['work-graph', `#run/${SHOP}/${encodeURIComponent(coupon.id)}`, page => page.locator('[data-layout=rack] .rn-node').first().waitFor()],
 ];
 
@@ -126,9 +122,9 @@ await buildUi(dist);
 const fake = await startFakeApi({scenario: 'working', staticRoot: dist});
 const browser = await chromium.launch({executablePath: edge});
 try {
-  for (const [name, hash, ready, list = projects] of pictures) {
-    // 2560 pixels wide, as 1280x850 at 2x; laid out 5% larger so that the team builder and the project screen fit whole.
-    const context = await browser.newContext({viewport: {width: 1344, height: 893}, deviceScaleFactor: 2560 / 1344,
+  for (const [name, hash, ready, height = 893] of pictures) {
+    // 2560 pixels wide, as 1280x850 at 2x; laid out 5% larger so that the project screen fits whole. The team screen is taller.
+    const context = await browser.newContext({viewport: {width: 1344, height}, deviceScaleFactor: 2560 / 1344,
       colorScheme: 'dark', locale: 'ko-KR', timezoneId: 'Asia/Seoul'});
     await context.addInitScript(() => {
       localStorage.setItem('agent-world.lang', 'ko');
@@ -139,7 +135,7 @@ try {
     const page = await context.newPage(), errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.clock.setFixedTime(NOW);
-    await page.route('**/api/**', route => answer(route, list));
+    await page.route('**/api/**', answer);
     await page.goto(`${fake.url}/${hash}`);
     await ready(page);
     await page.locator('.usage-letter').first().waitFor();
@@ -148,8 +144,8 @@ try {
     const file = join(out, name + '.png');
     await page.screenshot({path: file, caret: 'hide'});
     // What does not fit is reported, so that nothing is cut off without being noticed.
-    const height = await page.evaluate(`document.querySelector('main').scrollHeight - document.querySelector('main').clientHeight`);
-    console.log(name, Math.round((await stat(file)).size / 1024) + ' KB', 'below the fold: ' + height + 'px', errors.join(' | '));
+    const below = await page.evaluate(`document.querySelector('main').scrollHeight - document.querySelector('main').clientHeight`);
+    console.log(name, Math.round((await stat(file)).size / 1024) + ' KB', 'below the fold: ' + below + 'px', errors.join(' | '));
     await context.close();
   }
 } finally {

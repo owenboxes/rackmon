@@ -12,6 +12,7 @@ import type {ModelsView} from '../shared/models.js';
 import {buildUi} from '../frontend/build.js';
 import {createClient} from '../frontend/core/client.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
+import {agentRow, aiButton, offered, openTeam, save, saveButton, setAi, settings} from './fakes/team-screen.js';
 
 const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA]
   .map(root => root && join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'))
@@ -38,13 +39,6 @@ const BOTH_AGENTS: AgentInfo[] = [
     note: {ko: '직접 파일을 쓰므로 합치기 전 확인이 필요합니다. 비용은 알 수 없습니다.', en: 'Writes directly; changes require review before merging. Cost is unknown.'}},
 ];
 
-/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
-const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
-async function visit(page: Page, url: string) {
-  await page.goto(url);
-  if (url.includes('#build/')) await teamTab(page);
-}
-
 async function open(t: TestContext, scenario: Scenario,
   {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900, layout = 'rack' as 'rack' | 'graph', agents}: {
     lang?: 'ko' | 'en'; theme?: 'dark' | 'light'; width?: number; height?: number; layout?: 'rack' | 'graph'; agents?: AgentInfo[];
@@ -63,7 +57,7 @@ async function open(t: TestContext, scenario: Scenario,
   page.on('console', message => {if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());});
   t.after(() => assert.deepEqual(errors, []));
   const api = createClient({base: fake.url, headers: {origin: fake.url}});
-  return {fake, api, page, go: (hash: string) => visit(page, fake.url + '/' + hash)};
+  return {fake, api, page, go: (hash: string) => page.goto(fake.url + '/' + hash)};
 }
 
 async function shot(page: Page, name: string) {
@@ -80,21 +74,20 @@ async function shot(page: Page, name: string) {
 
 const fits = (page: Page) => page.evaluate(() =>
   [...document.querySelectorAll('.aw, .main, .side, [data-screen]')].every(e => e.scrollWidth <= e.clientWidth + 1));
-const box = (page: Page, name: string) => page.getByRole('group', {name, exact: true});
+const shown = (list: {text: string}[]) => list.map(o => o.text);
 const build = `#build/${FAKE_PROJECT}`;
 
 test('D-037: without installed extra agents, first view shows only the three usual agents and no extra notices', {skip}, async t => {
   const {page, go} = await open(t, 'working', {agents: []});
   await go(build);
-  await box(page, 'docs').waitFor();
-  assert.deepEqual(await box(page, 'docs-1').getByRole('combobox', {name: 'docs-1 AI'}).locator('option').allTextContents(),
-    ['Claude', 'Codex', 'Antigravity']);
+  await openTeam(page, 'docs');
+  assert.deepEqual(shown(await offered(page, 'docs-1 AI', 'agent')), ['Claude', 'Codex', 'Antigravity']);
   assert.equal(await page.locator('[data-screen=team]').getByText(/OpenCode|Copilot/).count(), 0);
 });
 
 test('choosing OpenCode and Copilot in containerless teams, excluded spots explain why, and container switch blocks silent save', {skip}, async t => {
   const {api, page, go} = await open(t, 'working', {agents: BOTH_AGENTS});
-  // Give docs a coordinator + worker + advisor so all four excluded spots are visible on one screen.
+  // Give docs a coordinator + worker + advisor so all four excluded spots are in one setup.
   const view = await api.call('GET /api/projects/:id/org', {params: {id: FAKE_PROJECT}});
   const org = view.org as AppOrg;
   org.tenants[0]!.teams[1] = {
@@ -110,53 +103,42 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   await api.call('PUT /api/projects/:id/org', {params: {id: FAKE_PROJECT}, request: {org, revision: view.revision}});
 
   await go(build);
-  await box(page, '개발(호스트)').waitFor();
+  await page.locator('.fl-map').waitFor();
 
-  // 1. Excluded spots list installed OpenCode/Copilot as disabled options with a short reason, and show no always-visible "can't" lines.
-  const topOpts = page.getByLabel('최상위 코디네이터 AI').locator('option');
-  // The extra agents appear in every list at once, when the agent list has arrived. An option is never "visible".
-  await topOpts.filter({hasText: 'Copilot'}).waitFor({state: 'attached'});
-  assert.deepEqual(await topOpts.allTextContents(), [
-    'Claude', 'Antigravity', 'OpenCode (컨테이너 없는 작업자만)', 'Copilot (컨테이너 없는 작업자만)',
-  ]);
-  assert.ok(await topOpts.nth(2).isDisabled());
-  assert.ok(await topOpts.nth(3).isDisabled());
-  assert.equal(await page.locator('.tm-topnode').getByText(/컨테이너 없는 팀의 작업자로만/).count(), 0);
-
-  const webOpts = box(page, 'web-1').getByRole('combobox', {name: 'web-1 AI'}).locator('option');
-  assert.deepEqual(await webOpts.allTextContents(), [
-    'Claude', 'Codex', 'Antigravity', 'OpenCode (컨테이너를 끄면 사용)', 'Copilot (컨테이너를 끄면 사용)',
-  ]);
-  assert.ok(await webOpts.nth(3).isDisabled());
-  assert.ok(await webOpts.nth(4).isDisabled());
-  assert.equal(await box(page, 'web').getByText(/컨테이너를 끈 팀에서만/).count(), 0);
-
-  const coordOpts = box(page, 'docs-lead').getByRole('combobox', {name: 'docs-lead AI'}).locator('option');
-  assert.deepEqual(await coordOpts.allTextContents(), [
-    'Claude', 'Codex', 'Antigravity', 'OpenCode (코디네이터 불가)', 'Copilot (코디네이터 불가)',
-  ]);
-  assert.ok(await coordOpts.nth(3).isDisabled());
-  assert.equal(await box(page, 'docs-lead').getByText(/코디네이터는.*쓸 수 없습니다/).count(), 0);
-
-  const advOpts = box(page, 'docs-adv').getByRole('combobox', {name: 'docs-adv AI'}).locator('option');
-  assert.deepEqual(await advOpts.allTextContents(), [
-    'Claude', 'Codex', 'Antigravity', 'OpenCode (조언자 불가)', 'Copilot (조언자 불가)',
-  ]);
-  assert.ok(await advOpts.nth(3).isDisabled());
-  assert.equal(await box(page, 'docs-adv').getByText(/조언자는.*쓸 수 없습니다/).count(), 0);
+  // 1. Excluded spots list installed OpenCode/Copilot as disabled choices with a short reason, and show no always-visible "can't" lines.
+  /** The extra agents come into every list at once, when the agent list has arrived. */
+  const agents = async (label: string) => {
+    let list = await offered(page, label, 'agent');
+    for (let i = 0; i < 50 && !list.some(o => o.text.startsWith('Copilot')); i++) list = await offered(page, label, 'agent');
+    return list;
+  };
+  const excluded = async (label: string, usual: string[], reason: string) => {
+    const list = await agents(label);
+    assert.deepEqual(shown(list), [...usual, `OpenCode (${reason})`, `Copilot (${reason})`], label);
+    assert.deepEqual(list.slice(usual.length).map(o => o.disabled), [true, true], label);
+  };
+  const usual = ['Claude', 'Codex', 'Antigravity'];
+  await page.locator('.fl-map').getByRole('button', {name: '코디네이터 설정', exact: true}).click();
+  await excluded('최상위 코디네이터 AI', ['Claude', 'Antigravity'], '컨테이너 없는 작업자만');
+  assert.equal(await settings(page).getByText(/컨테이너 없는 팀의 작업자로만/).count(), 0);
+  await openTeam(page, 'web');
+  await excluded('web-1 AI', usual, '컨테이너를 끄면 사용');
+  assert.equal(await settings(page).getByText(/컨테이너를 끈 팀에서만/).count(), 0);
+  await openTeam(page, '개발(호스트)');
+  await excluded('docs-lead AI', usual, '코디네이터 불가');
+  assert.equal(await settings(page).getByText(/코디네이터는.*쓸 수 없습니다/).count(), 0);
+  await excluded('docs-adv AI', usual, '조언자 불가');
+  assert.equal(await settings(page).getByText(/조언자는.*쓸 수 없습니다/).count(), 0);
 
   // 2. Eligible containerless worker offers the three usual agents first, then installed OpenCode and Copilot under them.
-  const worker1 = box(page, 'docs-1');
-  const ai1 = worker1.getByRole('combobox', {name: 'docs-1 AI'});
-  assert.deepEqual(await ai1.locator('option').allTextContents(), ['Claude', 'Codex', 'Antigravity', 'OpenCode', 'Copilot']);
+  assert.deepEqual(shown(await agents('docs-1 AI')), [...usual, 'OpenCode', 'Copilot']);
 
   // Pick OpenCode: lists only installed Ollama models with tools: true, showing fit next to each name.
-  await ai1.selectOption('opencode');
-  assert.equal(await worker1.locator('.tm-ai').textContent(), 'O');
-  const model1 = worker1.getByRole('combobox', {name: 'docs-1 모델'});
+  await setAi(page, 'docs-1 AI', {agent: 'opencode'});
+  const worker1 = agentRow(page, 'docs-1');
   // Names carry their fit only once the model list has arrived.
-  await model1.locator('option').filter({hasText: /granite4\.2:3b.*잘 맞음/}).waitFor({state: 'attached'});
-  const modelOpts = await model1.locator('option').allTextContents();
+  await worker1.locator('.ai-setting-summary').filter({hasText: /\((잘 맞음|조금 느림)\)/}).waitFor();
+  const modelOpts = shown(await offered(page, 'docs-1 AI', 'model'));
   assert.ok(modelOpts.some(o => o.includes('ornith-1.5:9b') && /조금 느림|잘 맞음/.test(o)), modelOpts.join(', '));
   assert.ok(modelOpts.some(o => o.includes('granite4.2:3b') && /잘 맞음/.test(o)), modelOpts.join(', '));
   assert.ok(!modelOpts.some(o => o.includes('lmstudio')), 'excludes LM Studio');
@@ -171,17 +153,15 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   assert.equal(await worker1.getByText(/v2\.7\.0/).count(), 0);
   assert.equal(await worker1.getByText(/0원/).count(), 0);
 
-  // Coding team warning (non-blocking) stays visible on the card when picking granite4.2:3b (failedMostCoding).
-  await model1.selectOption('granite4.2:3b');
+  // Coding team warning (non-blocking) stays visible in the row when picking granite4.2:3b (failedMostCoding).
+  await setAi(page, 'docs-1 AI', {model: 'granite4.2:3b'});
   await worker1.locator('[data-coding-warn]').getByText(/코딩 팀에는 권하지 않습니다/).waitFor();
-  const save = page.getByRole('button', {name: '이 팀으로 저장'});
-  assert.ok(await save.isEnabled(), 'coding warning must warn, not block');
+  assert.ok(await saveButton(page).isEnabled(), 'coding warning must warn, not block');
 
-  // Pick Copilot on worker2: shows Co mark, no model select, version/verdict/cost-unknown/limits inside 세부 설정.
-  const worker2 = box(page, 'docs-2');
-  await worker2.getByRole('combobox', {name: 'docs-2 AI'}).selectOption('copilot');
-  assert.equal(await worker2.locator('.tm-ai').textContent(), 'Co');
-  assert.equal(await worker2.getByRole('combobox', {name: 'docs-2 모델'}).count(), 0, 'Copilot has no model choice');
+  // Pick Copilot on worker2: no model to choose, version/verdict/cost-unknown/limits inside 세부 설정.
+  await setAi(page, 'docs-2 AI', {agent: 'copilot'});
+  const worker2 = agentRow(page, 'docs-2');
+  assert.deepEqual(shown(await offered(page, 'docs-2 AI', 'model')), ['Copilot 자체 설정'], 'Copilot has no model choice');
   await worker2.getByText(/Copilot 자체 설정/).waitFor();
   assert.equal(await worker2.getByText(/조건부 지원/).count(), 0);
   assert.equal(await worker2.getByText(/비용은 알 수 없습니다/).count(), 0);
@@ -191,19 +171,15 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   assert.match(await coordSw2.getAttribute('title') ?? '', /Copilot.*코디네이터/);
   assert.match(await coordSw2.getAttribute('aria-description') ?? '', /Copilot.*코디네이터/);
 
-  // Limit column: one line per limit plus one short line "일부 적용 안 됨".
-  const limitsCol = box(page, '개발(호스트)').locator('.tm-limits');
-  assert.deepEqual(await limitsCol.locator('span').allTextContents(), ['비용 $5', '토큰 50000', '일부 적용 안 됨']);
+  // Limits, under "자세히": one line per limit plus one short line "일부 적용 안 됨".
+  await settings(page).getByRole('button', {name: '자세히', exact: true}).click();
+  assert.deepEqual(await settings(page).locator('.tm-limits span').allTextContents(), ['비용 $5', '토큰 50000', '일부 적용 안 됨']);
 
   // Command execution note is shown ONCE in normal muted colour (not orange .note).
   const cmdNote = page.locator('[data-screen=team] [data-no-commands-note]');
   assert.equal(await cmdNote.count(), 1);
   assert.equal(await cmdNote.evaluate(el => el.classList.contains('note')), false, 'command note is muted, not orange');
   await cmdNote.getByText(/명령을.*실행할 수 없.*검사/).waitFor();
-
-  // Verify Co mark fits cleanly inside the 22px badge without clipping.
-  const coFit = await worker2.locator('.tm-ai').evaluate(el => el.scrollWidth <= el.clientWidth + 1);
-  assert.ok(coFit, 'Co fits inside .tm-ai');
   await shot(page, '01-team-opencode-copilot-ko-dark-1280');
 
   // Opening 세부 설정 on OpenCode and Copilot reveals version, partial support, unknown cost, and limit details.
@@ -218,25 +194,27 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   await shot(page, '01b-team-details-open-ko-dark-1280');
 
   // Save works cleanly and persists both OpenCode and Copilot.
-  await save.click();
-  await page.locator('[data-screen=team]').getByText('팀을 저장했습니다.').waitFor();
+  await save(page);
+  const stored = (await api.call('GET /api/projects/:id/org', {params: {id: FAKE_PROJECT}})).org!.tenants[0]!.teams[1]!;
+  assert.deepEqual(stored.members.slice(0, 2).map(m => [m.agent, m.model]), [['opencode', 'granite4.2:3b'], ['copilot', undefined]]);
 
   // Switching container ON must not save silently: says which members have to change.
-  await box(page, '개발(호스트)').getByRole('switch', {name: '컨테이너에서 실행'}).check();
-  assert.ok(await save.isDisabled(), 'Save disabled when container is turned on with OpenCode/Copilot');
-  await box(page, '개발(호스트)').getByRole('alert').filter({hasText: /docs-1.*docs-2/}).first().waitFor();
+  const container = settings(page).getByRole('switch', {name: '컨테이너에서 실행'});
+  await container.check();
+  assert.ok(await saveButton(page).isDisabled(), 'Save disabled when container is turned on with OpenCode/Copilot');
+  await settings(page).getByRole('alert').filter({hasText: /docs-1.*docs-2/}).first().waitFor();
   await shot(page, '02-team-container-blocked-ko-dark-1280');
 
   // Switching container back OFF asks confirmation, then clears the error.
-  await box(page, '개발(호스트)').getByRole('switch', {name: '컨테이너에서 실행'}).click();
+  await container.click();
   await page.getByRole('dialog').getByRole('button', {name: '컨테이너 끄기'}).click();
-  assert.ok(await save.isEnabled());
+  assert.ok(await saveButton(page).isEnabled());
 
   // Changing the team to docs-only (non-coding) removes the coding warning.
-  await box(page, '개발(호스트)').getByRole('textbox', {name: '팀 이름'}).fill('조사 팀');
-  await box(page, '조사 팀').getByRole('button', {name: '담당 폴더 편집'}).click();
-  await box(page, '조사 팀').getByRole('textbox', {name: '담당 폴더'}).fill('docs');
-  assert.equal(await box(page, 'docs-1').locator('[data-coding-warn]').count(), 0);
+  await settings(page).getByRole('textbox', {name: '팀 이름'}).fill('조사 팀');
+  await settings(page).getByRole('button', {name: '담당 폴더 편집'}).click();
+  await settings(page).getByRole('textbox', {name: '담당 폴더'}).fill('docs');
+  assert.equal(await agentRow(page, 'docs-1').locator('[data-coding-warn]').count(), 0);
 
   // Check Project screen sidebar limits shows OpenCode/Copilot limit notes too.
   await go(`#project/${FAKE_PROJECT}`);
@@ -256,18 +234,17 @@ test('OpenCode: missing saved model stays visible as 받지 않은 모델 and ca
   await api.call('PUT /api/projects/:id/org', {params: {id: FAKE_PROJECT}, request: {org, revision: view.revision}});
 
   await go(build);
-  const card = box(page, 'docs-1');
-  await card.waitFor();
-  const modelSelect = card.getByRole('combobox', {name: 'docs-1 모델'});
-  assert.equal(await modelSelect.inputValue(), 'removed-model:7b');
-  const removedOpt = modelSelect.locator('option[value="removed-model:7b"]');
-  await removedOpt.filter({hasText: /받지 않은 모델/}).waitFor({state: 'attached'});
-  assert.match(await removedOpt.textContent() ?? '', /받지 않은 모델/);
-  assert.ok(await removedOpt.isDisabled(), 'removed saved model cannot be picked anew');
+  await openTeam(page, 'docs');
+  const row = agentRow(page, 'docs-1');
+  // Said in the row itself once the model list has arrived.
+  await row.getByText('받지 않은 모델입니다.', {exact: false}).waitFor();
+  assert.match(await aiButton(page, 'docs-1 AI').innerText(), /removed-model:7b/);
+  const removed = (await offered(page, 'docs-1 AI', 'model')).find(o => o.text.startsWith('removed-model:7b'))!;
+  assert.deepEqual(removed, {text: 'removed-model:7b (받지 않은 모델)', disabled: true, pressed: true});
 
   // Switch to an installed model -> removed model disappears and cannot be picked again.
-  await modelSelect.selectOption('ornith-1.5:9b');
-  assert.equal(await modelSelect.locator('option[value="removed-model:7b"]').count(), 0);
+  await setAi(page, 'docs-1 AI', {model: 'ornith-1.5:9b'});
+  assert.ok(!(await offered(page, 'docs-1 AI', 'model')).some(o => o.text.startsWith('removed-model:7b')));
 
   // Now simulate NO installed local models (or only tools: false models): shows link to 모델 screen.
   await page.route('**/api/models', async route => {
@@ -279,11 +256,9 @@ test('OpenCode: missing saved model stays visible as 받지 않은 모델 and ca
     await route.fulfill({response: res, json: data});
   });
   await page.reload();
-  await teamTab(page);
-  await card.waitFor();
+  await openTeam(page, 'docs');
   // With no installed tools:true model, link to 모델 screen is shown and navigates to #models.
-  const modelsLink = card.getByRole('button', {name: /모델/});
-  await modelsLink.waitFor();
+  const modelsLink = row.getByRole('button', {name: '모델 화면으로'});
   await modelsLink.click();
   await page.waitForURL(/#models$/);
   await page.locator('[data-screen=models]').waitFor();
@@ -331,18 +306,13 @@ test('run screen rack shows Co for Copilot and O for OpenCode and two letters fi
 });
 
 test('both languages, both themes, widths 420px to 1400px fit without overflow', {skip}, async t => {
-  for (const [lang, theme, width, layout] of [
-    ['ko', 'light', 1400, 'rack'],
-    ['en', 'light', 1200, 'rack'],
-    ['en', 'dark', 780, 'graph'],
-    ['ko', 'dark', 420, 'rack'],
-    ['en', 'light', 420, 'rack'],
-  ] as const) {
-    const {api, page, go} = await open(t, 'working', {lang, theme, width, layout, agents: BOTH_AGENTS});
+  for (const [lang, theme, width] of [['ko', 'light', 1400], ['en', 'light', 1200], ['en', 'dark', 780], ['ko', 'dark', 420], ['en', 'light', 420]] as const) {
+    const {api, page, go} = await open(t, 'working', {lang, theme, width, agents: BOTH_AGENTS});
     const view = await api.call('GET /api/projects/:id/org', {params: {id: FAKE_PROJECT}});
     const org = view.org as AppOrg;
+    const name = lang === 'ko' ? '로컬 개발 팀' : 'Local dev team';
     org.tenants[0]!.teams[1] = {
-      id: 'team:dev2', name: lang === 'ko' ? '로컬 개발 팀' : 'Local dev team', owns: ['src'], container: false,
+      id: 'team:dev2', name, owns: ['src'], container: false,
       limits: {usdPerTask: 5, tokensPerTask: 50000},
       members: [
         {id: 'role:dev2-1', kind: 'worker', agent: 'opencode', model: 'granite4.2:3b'},
@@ -351,15 +321,16 @@ test('both languages, both themes, widths 420px to 1400px fit without overflow',
     };
     await api.call('PUT /api/projects/:id/org', {params: {id: FAKE_PROJECT}, request: {org, revision: view.revision}});
     await go(build);
-    await box(page, lang === 'ko' ? '로컬 개발 팀' : 'Local dev team').waitFor();
-    // Check the filled screen: the coding warning needs the model list, the Copilot option the agent list.
-    await box(page, 'dev2-1').locator('[data-coding-warn]').waitFor();
-    await box(page, 'dev2-1').locator('option[value="copilot"]').waitFor({state: 'attached'});
-    assert.ok(await fits(page), `${lang} ${theme} ${width} ${layout}`);
+    await openTeam(page, name, lang);
+    // Check the filled screen: the coding warning needs the model list.
+    await agentRow(page, 'dev2-1').locator('[data-coding-warn]').waitFor();
+    await settings(page).getByRole('button', {name: lang === 'ko' ? '자세히' : 'More', exact: true}).click();
+    assert.ok(await fits(page), `${lang} ${theme} ${width}`);
+    assert.ok(await settings(page).evaluate(e => e.scrollWidth <= e.clientWidth + 1), `${lang} ${theme} ${width} settings`);
     if (lang === 'en') {
       const text = (await page.locator('[data-screen=team]').innerText()).replaceAll('쇼핑몰', 'Shop');
       assert.equal(/[가-힣]/u.test(text), false, `Korean text leaked in English: ${text}`);
     }
-    await shot(page, `04-team-${lang}-${theme}-${width}-${layout}`);
+    await shot(page, `04-team-${lang}-${theme}-${width}`);
   }
 });

@@ -349,42 +349,79 @@ async function setCheck(run, project, check) {
   const answer = await api(run, 'PATCH', route(project), {check});
   if (!answer.ok) throw Error('검사 명령을 저장하지 못했습니다.');
 }
-/** The team screen has two tabs, and with saved teams it opens on the flow map. */
-const openTab = (page, name) => page.getByRole('tab', {name}).click();
-const TEAM_TAB = /^(팀|Team)$/, FLOW_TAB = /^(흐름|Flow)$/;
+// The team screen: above, the settings of the box chosen on the map; below, the map.
+const AI_ROWS = {ko: {agent: '에이전트', model: '모델', effort: '추론 수준', done: '완료'}, en: {agent: 'Agent', model: 'Model', effort: 'Reasoning', done: 'Done'}};
+const teamBox = (page, name) => page.locator('.fl-map').getByRole('button', {name: `${name} 설정`, exact: true});
+const aiBox = page => page.locator('dialog.ai-settings-box');
+/** Sets the AI, model and effort behind one AI button. A value that cannot be picked fails the test instead of being left out. */
+async function setAi(page, trigger, role) {
+  await trigger.click();
+  const box = aiBox(page);
+  for (const key of ['agent', 'model', 'effort']) {
+    if (!role[key]) continue;
+    await box.getByRole('button', {name: AI_ROWS.ko[key], exact: true}).click();
+    await box.locator(`.ai-setting-options button[title="${role[key]}"]`).click();
+  }
+  await box.getByRole('button', {name: AI_ROWS.ko.done, exact: true}).click();
+  await box.waitFor({state: 'detached'});
+}
+/** What one AI button holds: the picked AI and model, read in its box, which is closed again without a change. */
+async function readAi(page, trigger) {
+  await trigger.click();
+  const box = aiBox(page), values = [];
+  for (const key of ['agent', 'model']) {
+    await box.getByRole('button', {name: AI_ROWS.ko[key], exact: true}).click();
+    values.push(await box.locator('.ai-setting-options button[aria-pressed=true]').getAttribute('title'));
+    // Back from the list to the rows.
+    await box.locator('.ai-setting-head button:not(.ai-setting-done)').click();
+  }
+  await page.keyboard.press('Escape');
+  await box.waitFor({state: 'detached'});
+  return values.join(' ');
+}
+/** The names an AI box lists for models; it is closed again without a change. */
+async function offeredModels(page, trigger, lang) {
+  await trigger.click();
+  const box = aiBox(page);
+  await box.getByRole('button', {name: AI_ROWS[lang].model, exact: true}).click();
+  const list = box.locator('.ai-setting-options button');
+  await list.first().waitFor();
+  const seen = await inspect(page);
+  seen.models.push(...await list.evaluateAll(buttons => buttons.map(b => b.querySelector('span')?.firstChild?.textContent ?? '').filter(Boolean)));
+  await page.keyboard.press('Escape');
+  await box.waitFor({state: 'detached'});
+  return seen;
+}
 /** Builds teams on the team screen from the empty preset. */
 async function buildTeams(run, project, {top = HAIKU, teams}) {
-  const page = run.page;
+  const page = run.page, settings = page.locator('.tb-top');
   await go(run, 'build', project);
-  await openTab(page, TEAM_TAB);
-  await page.locator('.tm-presets button', {hasText: '직접 구성'}).click();
-  const choose = async (node, role) => {
-    const selects = node.locator('select');
-    await selects.nth(0).selectOption(role.agent);
-    await selects.nth(1).selectOption(role.model);
-    // Found by its name: an effort that cannot be set fails the test instead of being left out.
-    if (role.effort) await node.getByLabel(/ 노력$/).selectOption(role.effort);
-  };
-  await choose(page.locator('.tm-topnode'), top);
+  await page.getByRole('button', {name: '구성 고르기', exact: true}).click();
+  await page.locator('.tb-list').getByRole('button', {name: '직접 구성', exact: true}).click();
+  await page.locator('.fl-map [data-node=coordinator]').click();
+  await page.locator('.tb-top[data-selected=coordinator]').waitFor();
+  await setAi(page, settings.locator('.ai-settings-trigger'), top);
   for (const [i, team] of teams.entries()) {
-    if (i) await page.getByRole('button', {name: '팀 꽂기'}).click();
-    const box = page.locator('.tm-box').nth(i);
-    await box.getByLabel('팀 이름', {exact: true}).fill(team.name);
-    await box.getByRole('button', {name: '담당 폴더 편집'}).click();
-    await box.getByLabel('담당 폴더', {exact: true}).fill(team.folders.join('\n'));
-    const container = box.getByRole('switch', {name: '컨테이너에서 실행'});
+    if (i) {
+      await page.getByRole('button', {name: '+ 추가', exact: true}).click();
+      await page.locator('.tb-list').getByRole('button', {name: '팀', exact: true}).click();
+    } else await page.locator('.fl-map .fl-card-name').first().click();
+    await settings.getByLabel('팀 이름', {exact: true}).fill(team.name);
+    await settings.getByRole('button', {name: '담당 폴더 편집'}).click();
+    await settings.getByLabel('담당 폴더', {exact: true}).fill(team.folders.join('\n'));
+    const container = settings.getByRole('switch', {name: '컨테이너에서 실행'});
     if (await container.isChecked() !== team.container) {
       await container.click();
       if (!team.container) await page.getByRole('button', {name: '컨테이너 끄기'}).click();
     }
     for (const [j, member] of team.members.entries()) {
-      if (j) await box.getByRole('button', {name: '+ 에이전트'}).click();
-      const card = box.locator('.tm-node[role=group]').nth(j);
-      await choose(card, member);
-      await card.getByRole('switch', {name: '코디네이터로 지정'}).setChecked(!!member.coordinator);
+      if (j) await settings.getByRole('button', {name: '+ 에이전트', exact: true}).click();
+      const row = settings.locator('.tb-agent').nth(j);
+      await setAi(page, row.locator('.ai-settings-trigger'), member);
+      await row.getByRole('switch', {name: '코디네이터로 지정'}).setChecked(!!member.coordinator);
     }
   }
-  await page.getByRole('button', {name: '이 팀으로 저장'}).click();
+  await page.getByRole('button', {name: '저장', exact: true}).click();
   await page.getByText('팀을 저장했습니다.').waitFor();
 }
 /** Limits and the sandbox account have no place on the team screen. */
@@ -578,20 +615,25 @@ tests['U-2'] = async (run, t) => {
   t.check('고른 노력 단계가 저장됨', saved.org?.tenants[0].teams[0].members.some(m => m.effort === SOL.effort));
   page = await restart(run);
   await go(run, 'build', project);
-  await openTab(page, TEAM_TAB);
-  await page.locator('.tm-box').nth(1).waitFor();
-  const screen = await page.locator('.tm-box').evaluateAll(boxes => boxes.map(box => ({name: box.querySelector('.tm-head input').value,
-    container: box.querySelector('input[role=switch]').checked,
-    agents: [...box.querySelectorAll('.tm-node[role=group]')].map(card => [...card.querySelectorAll('select')].slice(0, 2).map(s => s.value).join(' '))})));
+  const cards = page.locator('.fl-map .fl-box.card'), settings = page.locator('.tb-top');
+  await cards.nth(1).waitFor();
+  const screen = [];
+  for (const name of await cards.evaluateAll(list => list.map(card => card.getAttribute('aria-label')))) {
+    await teamBox(page, name).click();
+    const agents = [];
+    for (let i = 0, n = await settings.locator('.tb-agent').count(); i < n; i++) agents.push(await readAi(page, settings.locator('.tb-agent .ai-settings-trigger').nth(i)));
+    screen.push({name: await settings.getByLabel('팀 이름', {exact: true}).inputValue(),
+      container: await settings.getByRole('switch', {name: '컨테이너에서 실행'}).isChecked(), agents});
+  }
   t.check('다시 실행해도 화면의 팀 구성이 그대로', JSON.stringify(screen) === JSON.stringify([
     {name: 'Core', container: true, agents: [`claude ${HAIKU.model}`, `codex ${SOL.model}`]},
     {name: 'Notes', container: false, agents: [`claude ${HAIKU.model}`]}]), JSON.stringify(screen));
   t.check('다시 실행해도 저장 내용이 같음', JSON.stringify(await read()) === JSON.stringify(saved));
-  const box = page.locator('.tm-box').first();
-  await box.getByRole('button', {name: '담당 폴더 편집'}).click();
-  await box.getByLabel('담당 폴더', {exact: true}).fill('notes');
+  await teamBox(page, 'Core').click();
+  await settings.getByRole('button', {name: '담당 폴더 편집'}).click();
+  await settings.getByLabel('담당 폴더', {exact: true}).fill('notes');
   t.check('겹치는 담당 폴더의 이유를 보여 줌', await page.getByText('다른 팀과 담당 폴더가 겹칩니다: notes').first().isVisible());
-  t.check('저장할 수 없음', await page.getByRole('button', {name: '이 팀으로 저장'}).isDisabled());
+  t.check('저장할 수 없음', await page.getByRole('button', {name: '저장', exact: true}).isDisabled());
   await shot(run, 'invalid');
   const bad = structuredClone(saved.org);
   bad.tenants[0].teams[0].owns = ['notes/'];
@@ -1168,8 +1210,12 @@ tests['U-10'] = async (run, t) => {
       await go(run, 'project', project);
       await run.page.locator('h1.prj-title').waitFor();
     }],
-    ['flow', async () => {await go(run, 'build', project); await openTab(run.page, FLOW_TAB); await run.page.locator('.fl-map').waitFor();}],
-    ['team', async () => {await go(run, 'build', project); await openTab(run.page, TEAM_TAB); await run.page.locator('.tm-box').first().waitFor();}],
+    ['team', async () => {await go(run, 'build', project); await run.page.locator('.tb-top .ai-settings-trigger').first().waitFor();}],
+    ['team-coordinator', async () => {
+      await go(run, 'build', project);
+      await run.page.locator('.fl-map [data-node=coordinator]').click();
+      await run.page.locator('.tb-top[data-selected=coordinator] .ai-settings-trigger').waitFor();
+    }],
     ['settings', async () => {await go(run, 'settings'); await run.page.locator('[data-screen=settings] .st-card').first().waitFor();}]];
   for (const lang of ['en', 'ko']) {
     await switchLang(run, lang);
@@ -1179,6 +1225,16 @@ tests['U-10'] = async (run, t) => {
         await open();
         await delay(1500);
         const seen = await inspect(run.page);
+        // The team screen lists models only inside the box behind each AI button.
+        if (name.startsWith('team')) {
+          const triggers = run.page.locator('.tb-top .ai-settings-trigger'), listed = [];
+          for (let i = 0, n = await triggers.count(); i < n; i++) {
+            const opened = await offeredModels(run.page, triggers.nth(i), lang);
+            listed.push(opened.models.length);
+            for (const key of Object.keys(seen)) seen[key] = [...new Set([...seen[key], ...opened[key]])];
+          }
+          t.check(`${name} ${lang} ${width}px: AI 설정마다 모델 목록이 보임`, listed.length > 0 && listed.every(Boolean), listed.join(' '));
+        }
         // The project's settings open one at a time.
         const rows = name === 'project' ? run.page.locator('.main aside button[aria-expanded]') : null;
         for (let i = 0; rows && i < await rows.count(); i++) {

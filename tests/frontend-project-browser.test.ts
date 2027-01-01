@@ -204,7 +204,7 @@ test('working scenario: layout, Ctrl+Enter start, unchecked is not green, right-
   await aside.locator('[data-setting=usage]').getByText(/성공률 100%/).waitFor();
 
   // Team button navigates to team page
-  await aside.getByRole('button', {name: '팀 구성하기'}).click();
+  await aside.getByRole('button', {name: '팀 구성'}).click();
   await page.waitForURL(/#build\//);
   await page.goBack();
   await page.locator('[data-screen=project]').waitFor();

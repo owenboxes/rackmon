@@ -166,11 +166,22 @@ export function addFolder(text: string, folder: string): string {
   return kept ? kept + '\n' + folder : folder;
 }
 
+/** The member who takes over as coordinator, first in the list; whoever led stays as a worker. */
+export function addTeamCoordinator(team: DraftTeam, others: DraftTeam[] = []): DraftTeam {
+  const taken = new Set([...others, team].flatMap(t => t.members.map(m => m.slug.toLowerCase())));
+  let slug = 'lead';
+  for (let n = 2; taken.has(slug); n++) slug = 'lead-' + n;
+  return {...team, members: [member(slug, 'claude', true), ...team.members.map(m => ({...m, coord: false}))]};
+}
+
 export function addTeam(draft: Draft, lang: Lang): Draft {
   const used = draft.teams.flatMap(t => parseFolders(t.folders)).flatMap(f => {const parts = folderParts(f); return parts ? [parts] : [];});
   const free = ['src', 'frontend', 'backend', 'docs', 'tests', 'scripts'].find(f => !used.some(parts => overlaps(parts, [f])));
   const team = presetDraft('own', lang)[0]!;
-  return {...draft, teams: [...draft.teams, {...team, folders: free ?? '', members: [{...freeAgent(draft.teams), coord: true}]}]};
+  // Cables from the coordinator name the teams it gives work to, so a new team gets one too.
+  const named = draft.patch.cables.some(c => c.from === 'coordinator');
+  return {...draft, teams: [...draft.teams, {...team, folders: free ?? '', members: [{...freeAgent(draft.teams), coord: true}]}],
+    patch: named ? {...draft.patch, cables: [...draft.patch.cables, {from: 'coordinator', to: team.key}]} : draft.patch};
 }
 
 // ---- Rules
