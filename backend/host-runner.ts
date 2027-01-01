@@ -26,11 +26,11 @@ export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host
   usage:{tokens:number|null;usd:number|null;knownUsd:number};};
 export type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
   prepareLocal?:(model:string)=>Promise<{name:string;context:number}>;acpProgram?:(id:'opencode'|'copilot')=>AcpProgram|null;acpEvent?:(event:AcpEvent)=>void;
-  providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;};
+  providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;processList?:typeof processList;};
 /** sent is called once a turn that carried the order has ended well. */
 type Queued={text:string;sent?:()=>void};
 type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
-  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ownership?:Promise<void>;askAbort?:AbortController;reason?:string;};
+  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ending?:ProcessIdentity[];ownership?:Promise<void>;askAbort?:AbortController;reason?:string;};
 const clean=(text:string)=>redactTerminal(text).replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/g,'***').slice(0,32768);
 const safeRef=(id:string)=>identifier(id.replace(/^(task|role):/,''));
 const ref=(kind:string,id:string)=>id.startsWith(kind+':')?id:kind+':'+id;
@@ -59,29 +59,38 @@ export function hostChanges(folder:string,base:string,commit?:string){
   return {hash:hash.digest('hex'),files,diff};
 }
 type ProcessIdentity={pid:number;parent:number;start:string};
+// A busy PC can take far more than 10 seconds to answer, or to end a process tree.
+const processLimit=30000;
+const unreadable='컴퓨터가 바빠 실행 중인 프로그램 목록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.';
 // One asynchronous query reads identities and parentage together, with no command lines.
-async function processes():Promise<Map<number,ProcessIdentity>>{
+export async function processList(limit:number):Promise<ProcessIdentity[]>{
   if(process.platform==='win32'){
-    const script='$starts=@{}; Get-Process | ForEach-Object {try {$starts[$_.Id]=$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {}}; @(Get-CimInstance Win32_Process | ForEach-Object {if($starts.ContainsKey([int]$_.ProcessId)){[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;start=$starts[[int]$_.ProcessId]}}}) | ConvertTo-Json -Compress';
-    const {stdout}=await execute(ps,['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:4*2**20});
+    const script='$ErrorActionPreference=\'Stop\'; $starts=@{}; Get-Process | ForEach-Object {try {$starts[$_.Id]=$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {}}; @(Get-CimInstance Win32_Process | ForEach-Object {if($starts.ContainsKey([int]$_.ProcessId)){[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;start=$starts[[int]$_.ProcessId]}}}) | ConvertTo-Json -Compress';
+    const {stdout}=await execute(ps,['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:limit,maxBuffer:4*2**20});
     const parsed:unknown=JSON.parse(stdout||'[]'),rows=(Array.isArray(parsed)?parsed:[parsed]) as ProcessIdentity[];
-    return new Map(rows.filter(p=>Number.isSafeInteger(p.pid)&&Number.isSafeInteger(p.parent)&&typeof p.start==='string'&&/^\d+$/.test(p.start)).map(p=>[p.pid,p]));
+    return rows.filter(p=>Number.isSafeInteger(p.pid)&&Number.isSafeInteger(p.parent)&&typeof p.start==='string'&&/^\d+$/.test(p.start));
   }
   const rows=await Promise.all((await readdir('/proc')).filter(pid=>/^\d+$/.test(pid)).map(async pid=>{try{const fields=(await readFile(`/proc/${pid}/stat`,'utf8')).split(') ').at(-1)!.split(' ');return {pid:Number(pid),parent:Number(fields[1]),start:fields[19]};}catch{return;}}));
-  return new Map(rows.filter((p):p is ProcessIdentity=>!!p).map(p=>[p.pid,p]));
+  return rows.filter((p):p is ProcessIdentity=>!!p);
 }
-async function endTrees(members:Member[],before?:Map<number,ProcessIdentity>){
-  const targets=members.filter(m=>m.pid&&m.start);if(!targets.length)return;
-  before??=await processes();const ended:ProcessIdentity[]=[];
+/** A list without this process is not complete, so it is never read as "nothing is running". */
+async function processes(list:typeof processList){
+  try{const found=new Map((await list(processLimit)).map(p=>[p.pid,p]));if(!found.has(process.pid))throw Error();return found;}
+  catch{throw Error(unreadable);}
+}
+/** ended keeps what an earlier try killed, so another try still confirms it after the members forgot their pid. */
+async function endTrees(list:typeof processList,members:Member[],before?:Map<number,ProcessIdentity>,ended:ProcessIdentity[]=[]){
+  const targets=members.filter(m=>m.pid&&m.start);if(!targets.length&&!ended.length)return;
+  if(targets.length)before??=await processes(list);
   for(const member of targets){
-    const root=before.get(member.pid!);if(!root||root.start!==member.start)continue;
-    const family=new Set([root.pid]);let found=true;while(found){found=false;for(const p of before.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
-    ended.push(...[...family].map(pid=>before.get(pid)!));
-    if(process.platform==='win32')await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:10000}).catch(async()=>{if((await processes()).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
+    const root=before!.get(member.pid!);if(!root||root.start!==member.start)continue;
+    const family=new Set([root.pid]);let found=true;while(found){found=false;for(const p of before!.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
+    ended.push(...[...family].map(pid=>before!.get(pid)!));
+    if(process.platform==='win32')await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:processLimit}).catch(async()=>{if((await processes(list)).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
     else{try{process.kill(-root.pid,'SIGKILL');}catch{try{process.kill(root.pid,'SIGKILL');}catch{}}}
   }
   if(!ended.length)return;
-  const after=await processes();if(ended.some(p=>after.get(p.pid)?.start===p.start))throw Error('하위 프로세스 종료를 확인하지 못했습니다.');
+  const after=await processes(list);if(ended.some(p=>after.get(p.pid)?.start===p.start))throw Error('하위 프로세스 종료를 확인하지 못했습니다.');
 }
 function unlessStopped<T>(j:Job,value:Promise<T>|T):Promise<T>{
   if(j.stopped)return Promise.reject(Error('사용자가 정지했습니다.'));
@@ -102,6 +111,9 @@ export function createHostRunner(deps:Deps){
   const file=(id:string)=>{if(!safeRef(id))throw Error('과제 번호를 확인하세요.');return join(dir,id.replace(':','_')+'.json');};
   const save=(id:string,state:HostState)=>{mkdirSync(dir,{recursive:true,mode:0o700});const dest=file(id),temp=dest+'.tmp';writeFileSync(temp,JSON.stringify(state),{mode:0o600,flush:true});renameSync(temp,dest);};
   const load=(id:string):HostState=>JSON.parse(readFileSync(file(id),'utf8'));
+  const list=deps.processList??processList;
+  // A stop that failed is tried again by the next one; one under way or done is shared.
+  const end=(j:Job)=>{const attempt=async()=>{await j.ownership;await endTrees(list,j.state.agents,undefined,j.ending??=[]);};return j.stop=j.stop?j.stop.catch(attempt):attempt();};
   async function waitLocal(id:string,agent:HostAgent,j:Job){
     if(!localBusy)return acquireLocalTurn(j.abort.signal);
     const member=j.state.agents.find(m=>m.role===agent.role)!;
@@ -112,7 +124,7 @@ export function createHostRunner(deps:Deps){
   const status=(id:string):HostState=>{const live=jobs.get(id);const s=live?.state??load(id);return structuredClone(!live&&s.status==='running'?{...s,status:'stopped',reason:'앱이 종료되어 멈췄습니다. 재개하세요.'}:s);};
   function own(child:ChildProcess,member:Member,j:Job,id:string){
     j.child=child;member.pid=child.pid;child.once('error',()=>{});
-    j.ownership=(async()=>{try{const snapshot=await processes();member.start=member.pid?snapshot.get(member.pid)?.start:undefined;if(!member.start)throw Error();save(id,j.state);if(j.stopped)await endTrees([member],snapshot);}catch{child.kill('SIGKILL');throw Error('프로세스 소유권을 확인하지 못해 시작을 중단했습니다.');}})();
+    j.ownership=(async()=>{try{const snapshot=await processes(list);member.start=member.pid?snapshot.get(member.pid)?.start:undefined;if(!member.start)throw Error();save(id,j.state);if(j.stopped)await endTrees(list,[member],snapshot);}catch(error){child.kill('SIGKILL');throw Error((error as Error).message===unreadable?unreadable:'프로세스 소유권을 확인하지 못해 시작을 중단했습니다.');}})();
     return j.ownership;
   }
   function git(folder:string,args:string[]){return execFileSync('git',['--no-replace-objects','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',...args],{cwd:folder,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],maxBuffer:16*2**20,env:{...childEnvironment(),GIT_OPTIONAL_LOCKS:'0'}});}
@@ -150,7 +162,7 @@ export function createHostRunner(deps:Deps){
         if(j.stopped)throw Error('사용자가 정지했습니다.');
         const result=await client.prompt('명령을 실행할 수 없습니다. 명령 실행을 요청하지 마세요. 파일을 수정하고 무엇을 검사해야 하는지 알려 주세요.\n'+text);answer=result.answer;usage=result.usage;usd=agent.cli==='opencode'?0:undefined;ok=true;
       }catch(error){const issue=row(error),modelError=typeof issue.code==='string'&&typeof issue.status==='number'&&typeof issue.message==='string';reason=modelError?clean(issue.message as string):error instanceof Error&&/^[가-힣 .]+$/.test(error.message)?error.message:'에이전트 작업을 완료하지 못했습니다.';}
-      finally{client?.dispose();await j.ownership;await endTrees([member]);j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
+      finally{client?.dispose();await j.ownership;await endTrees(list,[member]);j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
     }else if(agent.cli==='antigravity'){
       // top-agent owns strict text-only mode and validates that tools were unavailable.
       j.askAbort=new AbortController();
@@ -199,7 +211,7 @@ export function createHostRunner(deps:Deps){
           }
           if(e.type==='turn.failed'){completed=true;finalFailed=true;}
         }
-        function read(text:string){buffer+=text;if(buffer.length>2**20){failed=true;buffer='';cleanup??=ownership.then(()=>endTrees([member]));void cleanup.catch(()=>{reason='프로세스 종료를 확인하지 못했습니다.';});return;}let end:number;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())try{receive(JSON.parse(line));}catch{failed=true;}}}
+        function read(text:string){buffer+=text;if(buffer.length>2**20){failed=true;buffer='';cleanup??=ownership.then(()=>endTrees(list,[member]));void cleanup.catch(()=>{reason='프로세스 종료를 확인하지 못했습니다.';});return;}let end:number;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())try{receive(JSON.parse(line));}catch{failed=true;}}}
         child.stdout!.on('data',(b:Buffer)=>read(decoder.write(b)));
         child.stderr!.on('data',(b:Buffer)=>{stderr=(stderr+b.toString()).slice(-4096);stderrHint=classify(stderr)??stderrHint;});
         child.once('error',()=>resolve(false));
@@ -236,17 +248,24 @@ export function createHostRunner(deps:Deps){
     const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
     const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
     let started=Date.now(),release:(()=>void)|undefined;let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
-    const expire=(reason:string)=>{if(j.stopped)return;j.reason=reason;j.stopped=true;j.abort.abort();j.stop=(async()=>{try{await j.ownership;await endTrees(state.agents);}finally{j.askAbort?.abort();}})();void j.stop.catch(()=>{});};
+    // No one presses stop for a time limit, so an ending that failed is tried again while the task is still running.
+    const keepEnding=():Promise<void>=>end(j).catch(()=>{setTimeout(()=>{if(jobs.get(task.id)===j)void keepEnding();},5000);});
+    const expire=(reason:string)=>{if(j.stopped)return;j.reason=reason;j.stopped=true;j.abort.abort();void keepEnding().finally(()=>j.askAbort?.abort());};
     const budget=()=>{for(const [key,label] of [['tokens','토큰'],['usd','비용']] as const){const cap=task.limits?.[key],used=state.usage[key];if(cap!=null&&(used===null||used>=cap)){state.status='stopped';state.reason=used===null?`${label} 사용량을 알 수 없어 다음 차례를 시작하지 않습니다. 한도를 확인하세요.`:`${label} 한도에 도달했습니다. 한도를 높인 뒤 재개하세요.`;save(task.id,state);return false;}}return true;};
     j.done=(async()=>{let writable=true;
       try{
         await unlessStopped(j,recovery);
         if(!budget())return state;
         // Each explicit resume gets fresh task time; token and cost usage above stays cumulative.
-        const snapshot=await processes();
+        if(j.stopped)return state;
+        // Nothing has started yet, so a stop need not wait for a slow list.
+        const snapshot=await unlessStopped(j,processes(list)).catch(error=>{
+          // Unread, another runner may still own a task saved as running: leave its file as it is.
+          if(!j.stopped&&previous?.status==='running'&&previous.agents.some(m=>m.pid&&m.start))writable=false;
+          throw error;});
         if(j.stopped)return state;
         if(previous?.status==='running'&&previous.owner&&snapshot.get(previous.owner.pid)?.start===previous.owner.start&&previous.agents.some(m=>m.pid&&m.start&&snapshot.get(m.pid)?.start===m.start)){writable=false;throw Error('이 과제는 다른 실행기에서 아직 작업 중입니다.');}
-        await endTrees(state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;delete m.active;delete m.doing;}
+        await endTrees(list,state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;delete m.active;delete m.doing;}
         if(j.stopped)return state;
         // A new task waits as a whole while one of its CLIs is due for an update; its turns then run without waiting.
         const held=state.agents.filter(m=>cliGate.state(m.cli));
@@ -281,8 +300,8 @@ export function createHostRunner(deps:Deps){
       }finally{release?.();}}
     })();return j.done.then(()=>status(task.id));
   }
-  async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}
-    j.stopped=true;j.stop??=(async()=>{await j.ownership;await endTrees(j.state.agents);j.askAbort?.abort();})();j.abort.abort();await j.stop;await j.done;
+  async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(list,s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}
+    j.stopped=true;const ended=end(j).then(()=>j.askAbort?.abort());j.abort.abort();await ended;await j.done;
   }
   async function order(id:string,role:string,text:string,sent?:()=>void){
     const j=jobs.get(id);if(!j||j.stopped||!j.state.agents.some(a=>a.role===role)||!text.trim())return {delivered:false};
@@ -293,8 +312,8 @@ export function createHostRunner(deps:Deps){
   function recover(){recovery=recovery.then(async()=>{
     if(!existsSync(dir))return;const states:HostState[]=[];
     for(const entry of await readdir(dir)){if(!/^[a-zA-Z0-9_-]+\.json$/.test(entry))continue;try{const s:HostState=JSON.parse(await readFile(join(dir,entry),'utf8'));if(s.host&&s.status==='running'&&Array.isArray(s.agents)&&s.agents.some(m=>Number.isSafeInteger(m.pid)&&typeof m.start==='string'))states.push(s);}catch{}}
-    if(!states.length)return;const snapshot=await processes();
-    await endTrees(states.filter(s=>!s.owner||snapshot.get(s.owner.pid)?.start!==s.owner.start).flatMap(s=>s.agents),snapshot);
+    if(!states.length)return;const snapshot=await processes(list);
+    await endTrees(list,states.filter(s=>!s.owner||snapshot.get(s.owner.pid)?.start!==s.owner.start).flatMap(s=>s.agents),snapshot);
   }).catch(()=>{/* Recovery cannot make startup fail; run/stop recheck ownership before acting. */});}
   recover();
   return {run,status,stop,order,recover,async changes(id:string){const folder=folders.get(id)??(typeof deps.folder==='string'?deps.folder:undefined);if(!folder)throw Error('작업 폴더를 연결한 뒤 변경을 확인하세요.');return diff(folder);}};

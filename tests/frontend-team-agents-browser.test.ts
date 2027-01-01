@@ -107,6 +107,8 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
 
   // 1. Excluded spots list installed OpenCode/Copilot as disabled options with a short reason, and show no always-visible "can't" lines.
   const topOpts = page.getByLabel('최상위 코디네이터 AI').locator('option');
+  // The extra agents appear in every list at once, when the agent list has arrived. An option is never "visible".
+  await topOpts.filter({hasText: 'Copilot'}).waitFor({state: 'attached'});
   assert.deepEqual(await topOpts.allTextContents(), [
     'Claude', 'Antigravity', 'OpenCode (컨테이너 없는 작업자만)', 'Copilot (컨테이너 없는 작업자만)',
   ]);
@@ -145,6 +147,8 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   await ai1.selectOption('opencode');
   assert.equal(await worker1.locator('.tm-ai').textContent(), 'O');
   const model1 = worker1.getByRole('combobox', {name: 'docs-1 모델'});
+  // Names carry their fit only once the model list has arrived.
+  await model1.locator('option').filter({hasText: /granite4\.2:3b.*잘 맞음/}).waitFor({state: 'attached'});
   const modelOpts = await model1.locator('option').allTextContents();
   assert.ok(modelOpts.some(o => o.includes('ornith-1.5:9b') && /조금 느림|잘 맞음/.test(o)), modelOpts.join(', '));
   assert.ok(modelOpts.some(o => o.includes('granite4.2:3b') && /잘 맞음/.test(o)), modelOpts.join(', '));
@@ -250,6 +254,7 @@ test('OpenCode: missing saved model stays visible as 받지 않은 모델 and ca
   const modelSelect = card.getByRole('combobox', {name: 'docs-1 모델'});
   assert.equal(await modelSelect.inputValue(), 'removed-model:7b');
   const removedOpt = modelSelect.locator('option[value="removed-model:7b"]');
+  await removedOpt.filter({hasText: /받지 않은 모델/}).waitFor({state: 'attached'});
   assert.match(await removedOpt.textContent() ?? '', /받지 않은 모델/);
   assert.ok(await removedOpt.isDisabled(), 'removed saved model cannot be picked anew');
 
@@ -339,6 +344,9 @@ test('both languages, both themes, widths 420px to 1400px fit without overflow',
     await api.call('PUT /api/projects/:id/org', {params: {id: FAKE_PROJECT}, request: {org, revision: view.revision}});
     await go(build);
     await box(page, lang === 'ko' ? '로컬 개발 팀' : 'Local dev team').waitFor();
+    // Check the filled screen: the coding warning needs the model list, the Copilot option the agent list.
+    await box(page, 'dev2-1').locator('[data-coding-warn]').waitFor();
+    await box(page, 'dev2-1').locator('option[value="copilot"]').waitFor({state: 'attached'});
     assert.ok(await fits(page), `${lang} ${theme} ${width} ${layout}`);
     if (lang === 'en') {
       const text = (await page.locator('[data-screen=team]').innerText()).replaceAll('쇼핑몰', 'Shop');

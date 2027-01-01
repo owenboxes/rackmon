@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
-import {createHostRunner,hostChanges,type HostTask} from '../backend/host-runner.js';
+import {createHostRunner,hostChanges,processList,type HostTask} from '../backend/host-runner.js';
 import {RuntimeManager} from '../backend/runtime.js';
 
 function fixture(){
@@ -153,6 +153,69 @@ test('runtime starts more than 100 requests and retains recent retry keys',async
   try{await runtime.initialize();for(let i=0;i<105;i++){const key='host-cache-key-'+String(i).padStart(5,'0');const input={provider:'codex' as const,cwd:f.folder,deskId:0,key};const info=await runtime.launch(input);assert.equal((await runtime.launch(input)).id,info.id);runtime.stop(info.id);}
     const cache=runtime['launches'];assert.equal(cache.size,100);assert.equal(cache.has('host-cache-key-00000'),false);assert.equal(cache.has('host-cache-key-00104'),true);
   }finally{runtime.close();await runtime.cleanup();f.clean();}
+});
+const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
+const unreadable='컴퓨터가 바빠 실행 중인 프로그램 목록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.';
+const self=[{pid:process.pid,parent:process.ppid,start:'1'}];
+for(const how of ['failing','empty','failing at the first turn'] as const)test(`process list ${how}: the task fails with its own message`,{timeout:60000},async()=>{
+  const f=fixture();let spawned=0,pid:number|undefined,reads=0;const limits:number[]=[];
+  try{const r=createHostRunner({...f.deps,processList:async limit=>{limits.push(limit);reads++;if(how==='empty')return [];if(how==='failing'||reads>1)throw Error('timed out');return self;},
+      spawn:((...args:Parameters<typeof spawn>)=>{spawned++;const child=f.deps.spawn(...args);pid=child.pid;return child;}) as typeof spawn});
+    const result=await r.run(f.task);assert.equal(result.status,'failed');assert.equal(result.reason,unreadable);
+    assert.equal(limits[0],30000);assert.equal(spawned,how==='failing at the first turn'?1:0);assert.equal(existsSync(join(f.folder,'result.txt')),false);
+    if(pid){while(alive(pid))await new Promise(resolve=>setTimeout(resolve,20));}
+  }finally{f.clean();}
+});
+test('stop does not wait for a slow process list before the task starts',{timeout:20000},async()=>{
+  const f=fixture(),entered=deferred<void>(),gate=deferred<typeof self>();let spawned=0;
+  const r=createHostRunner({...f.deps,processList:()=>{entered.resolve();return gate.promise;},spawn:((...args:Parameters<typeof spawn>)=>{spawned++;return f.deps.spawn(...args);}) as typeof spawn});
+  try{const done=r.run(f.task);await Promise.race([entered.promise,done.then(()=>assert.fail('the list was not read'))]);
+    await r.stop(f.task.id);assert.equal((await done).status,'stopped');assert.equal(spawned,0);
+  }finally{gate.resolve(self);await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
+test('resuming a running task with an unreadable process list leaves its saved state alone',async()=>{
+  const f=fixture();try{const r=createHostRunner({...f.deps,processList:async()=>{throw Error('timed out');}});
+    const dir=join(f.deps.data,'host-runs'),path=join(dir,f.task.id+'.json');mkdirSync(dir,{recursive:true});
+    const saved=JSON.stringify({host:true,status:'running',owner:{pid:2,start:'1'},agents:[{role:'writer',cli:'codex',model:'gpt-6.1-sol',pid:3,start:'1'}],cursor:0,phase:'members',usage:{tokens:0,usd:0,knownUsd:0}});
+    writeFileSync(path,saved);
+    await assert.rejects(r.run(f.task,true),{message:unreadable});assert.equal(readFileSync(path,'utf8'),saved);
+    await assert.rejects(r.stop(f.task.id),{message:unreadable});assert.equal(readFileSync(path,'utf8'),saved);
+  }finally{f.clean();}
+});
+test('a stop that could not read the process list can be tried again and ends the processes',{timeout:90000},async()=>{
+  const f=fixture();let broken=false;f.task.agents[0].prompt='WAIT';
+  const r=createHostRunner({...f.deps,processList:async limit=>{if(broken)throw Error('timed out');return processList(limit);}});
+  try{const done=r.run(f.task),childFile=join(f.folder,'child.pid');while(!existsSync(childFile)||!readFileSync(childFile,'utf8'))await new Promise(resolve=>setTimeout(resolve,20));
+    const pid=Number(readFileSync(childFile,'utf8'));broken=true;
+    await assert.rejects(r.stop(f.task.id),{message:unreadable});assert.ok(alive(pid));assert.equal(r.status(f.task.id).status,'running');
+    broken=false;await r.stop(f.task.id);assert.equal((await done).status,'stopped');assert.equal(alive(pid),false);
+  }finally{broken=false;await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
+test('a time limit still ends the child while the process list is slow',{timeout:90000},async()=>{
+  const f=fixture();let pid:number|undefined;f.task.agents[0].prompt='WAIT';f.task.limits={callMs:500};
+  const r=createHostRunner({...f.deps,processList:async limit=>{await new Promise(resolve=>setTimeout(resolve,1500));return processList(limit);},
+    spawn:((...args:Parameters<typeof spawn>)=>{const child=f.deps.spawn(...args);pid=child.pid;return child;}) as typeof spawn});
+  try{const result=await r.run(f.task);assert.equal(result.status,'stopped',result.reason??'');assert.match(result.reason!,/시간/);assert.ok(pid);assert.equal(alive(pid!),false);
+  }finally{await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
+const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms).unref());
+const childId=async(folder:string)=>{const path=join(folder,'child.pid');while(!existsSync(path)||!readFileSync(path,'utf8'))await sleep(20);return Number(readFileSync(path,'utf8'));};
+test('a second stop cannot report stopped while the first ending is unconfirmed',{timeout:90000},async()=>{
+  const f=fixture();let reads=Infinity;f.task.agents[0].prompt='WAIT';
+  // After the stop only one list can be read: the one before the kill. The later failure is slow, so the CLI has closed by then.
+  const r=createHostRunner({...f.deps,processList:async limit=>{if(reads-->0)return processList(limit);await sleep(1000);throw Error('timed out');}});
+  try{const done=r.run(f.task);await childId(f.folder);reads=1;
+    const both=await Promise.allSettled([r.stop(f.task.id),r.stop(f.task.id)]);
+    assert.deepEqual(both.map(v=>v.status),['rejected','rejected']);assert.equal((await done).status,'failed');
+  }finally{reads=Infinity;await r.stop(f.task.id).catch(()=>{});f.clean();}
+});
+test('a time limit tries again after one unreadable process list',{timeout:90000},async()=>{
+  const f=fixture();let failures=0;f.task.agents[0].prompt='WAIT';f.task.limits={callMs:10000};
+  const r=createHostRunner({...f.deps,processList:async limit=>{if(failures){failures--;throw Error('timed out');}return processList(limit);}});
+  try{const done=r.run(f.task),pid=await childId(f.folder);failures=1;
+    const result=await Promise.race([done,sleep(40000)]);assert.ok(result,'the task ran on past its time limit');
+    assert.equal(result.status,'stopped',result.reason??'');assert.match(result.reason!,/시간/);assert.equal(failures,0);assert.equal(alive(pid),false);
+  }finally{failures=0;await r.stop(f.task.id).catch(()=>{});f.clean();}
 });
 for(const cli of ['claude','codex'] as const)test(`real ${cli}: edit, stop, resume`,{skip:process.env.HOST_RUNNER_PROBE!=='1',timeout:120000},async()=>{
   const f=fixture();let r:ReturnType<typeof createHostRunner>|undefined;
