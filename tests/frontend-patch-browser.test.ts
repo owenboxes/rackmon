@@ -251,7 +251,7 @@ test('by keyboard only: add a team, set its AI, split, open a branch, send it el
   assert.equal(await destination.inputValue(), 'coordinator');
   // The dropdown opens on a key, the arrows move inside it, and Enter takes the choice.
   const dropdownOpen = () => destination.evaluate(e => e.matches(':open'));
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
   assert.ok(await dropdownOpen());
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
@@ -260,7 +260,7 @@ test('by keyboard only: add a team, set its AI, split, open a branch, send it el
   assert.equal(await focused(page), '보낼 곳', 'the focus stays while the map is laid out again');
   assert.deepEqual(await overlaps(page), []);
   // Escape closes the open dropdown first, and only the next one goes back to the map.
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
   await page.keyboard.press('Escape');
   assert.ok(!await dropdownOpen());
   assert.equal(await focused(page), '보낼 곳');
