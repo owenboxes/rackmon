@@ -2,7 +2,7 @@ import type {AgentStatus, ErrorCode, GoalStatus, TaskStatus} from '../../shared/
 import {dict} from './dict.js';
 
 export const common = dict({
-  chat: 'Chat', work: 'Work', settings: '설정', newChat: '+ 새 대화', newProject: '+ 새 프로젝트', recent: '최근 대화',
+  chat: 'Chat', work: 'Work', models: '모델', settings: '설정', newChat: '+ 새 대화', newProject: '+ 새 프로젝트', recent: '최근 대화',
   pinned: '고정됨', projects: '프로젝트', save: '저장', cancel: '취소', close: '닫기', edit: '편집', view: '보기', remove: '삭제',
   rename: '이름 바꾸기', pin: '고정', unpin: '고정 해제', more: '더 보기', retry: '다시 시도', loading: '불러오는 중…',
   menu: (name: string) => `${name} 메뉴`, offline: '서버에 연결할 수 없습니다.', failed: '요청을 처리하지 못했습니다.',
@@ -12,7 +12,7 @@ export const common = dict({
   worktreeNote: '에이전트가 따로 일하는 작업 폴더(git worktree)는 앱이 만들므로 직접 준비하지 않아도 됩니다.', noProjects: '아직 프로젝트가 없습니다.', noChats: '아직 대화가 없습니다.',
   atLeast: (amount: string) => `${amount} 이상`, soon: '이 화면은 준비 중입니다.',
 }, {
-  chat: 'Chat', work: 'Work', settings: 'Settings', newChat: '+ New chat', newProject: '+ New project', recent: 'Recent chats',
+  chat: 'Chat', work: 'Work', models: 'Models', settings: 'Settings', newChat: '+ New chat', newProject: '+ New project', recent: 'Recent chats',
   pinned: 'Pinned', projects: 'Projects', save: 'Save', cancel: 'Cancel', close: 'Close', edit: 'Edit', view: 'View', remove: 'Delete',
   rename: 'Rename', pin: 'Pin', unpin: 'Unpin', more: 'Show more', retry: 'Try again', loading: 'Loading…',
   menu: name => `Menu for ${name}`, offline: 'Cannot reach the server.', failed: 'The request could not be completed.',
@@ -38,6 +38,7 @@ const ko: Record<ErrorCode, string> = {
   NOT_HELD: '보관 중인 결과가 없습니다.', UNSAVED_FILES: '저장하지 않은 파일이 남아 있습니다.', NOT_RUNNING: '실행 중이 아닙니다.',
   NOT_RESUMABLE: '이어갈 수 없습니다.', DECISION_PENDING: '승인 결정을 먼저 해 주세요.', NO_APPROVAL: '승인을 기다리는 과제가 아닙니다.',
   HASH_MISMATCH: '보여 준 결과와 다릅니다. 다시 확인하세요.',
+  IN_USE: '지금 팀이 쓰고 있는 모델입니다.', NO_SERVER: '모델 서버에 연결할 수 없습니다.', NO_SPACE: '남은 디스크 공간이 모자랍니다.',
 };
 export const errorWords = dict(ko, {
   FORBIDDEN: 'The request was refused. Reload the page.', INVALID: 'Check what you entered.', NOT_FOUND: 'Not found.',
@@ -54,6 +55,7 @@ export const errorWords = dict(ko, {
   NOT_HELD: 'There is no held result.', UNSAVED_FILES: 'Some files are still unsaved.', NOT_RUNNING: 'It is not running.',
   NOT_RESUMABLE: 'It cannot be resumed.', DECISION_PENDING: 'Decide the approval first.', NO_APPROVAL: 'This task is not waiting for approval.',
   HASH_MISMATCH: 'The result differs from the one shown. Check again.',
+  IN_USE: 'A team is using this model.', NO_SERVER: 'Cannot reach the model server.', NO_SPACE: 'Not enough free disk space.',
 });
 
 const goals: Record<GoalStatus, string> = {planning: '계획 중', queued: '대기', running: '진행 중', waiting: '기다리는 중',

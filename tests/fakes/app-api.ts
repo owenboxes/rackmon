@@ -18,6 +18,7 @@ import {defaultDesks, normalizeProjectRoot, type ChatItem, type Desk, type Manag
 import {conversationLinked, type ConversationItem} from '../../shared/conversations.js';
 import {tokenEquals} from '../../backend/token-compare.js';
 import type {AuthStatus, OnboardingState} from '../../shared/onboarding.js';
+import type {CatalogModel, Fit, ModelRow, ModelsView} from '../../shared/models.js';
 
 export const SCENARIOS = ['empty', 'working', 'needs-user', 'failed', 'limit-paused', 'large'] as const;
 export type Scenario = (typeof SCENARIOS)[number];
@@ -262,6 +263,141 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     return {codex: source(42), claude: scenario === 'limit-paused' ? source(100, 1) : source(18), ais: aiUsage(now), tokens: {...tokens,
       items: [{source: 'header-chat', model: DEFAULT_MODELS.claude, input: 1200, output: 340, cacheRead: 5000, cacheCreation: 800}]}};
   }
+
+  // ---- Local open models (docs/specs/more-agents.md 2.2, 2.3)
+  const gib = (value: number) => Math.round(value * 1024 ** 3);
+  const catalog: CatalogModel[] = [
+    {id: 'granite4.2:3b', use: 'summary', maker: 'IBM', vision: false,
+      summary: {ko: '작고 가벼우며 도구 호출과 여러 언어 대화를 다룹니다. 영어가 아닌 언어는 성능이 다를 수 있습니다.',
+        en: 'Small and light, supporting tool calling and multilingual chat. Non-English quality may vary.'},
+      released: {date: '2026-08-25', basis: 'announced'}, parameters: {ko: '37억', en: '3.7B'},
+      korean: {ko: '지원 언어에 있음', en: 'Listed as supported'}, tools: true, context: 131072, bytes: gib(2.2),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '67.8', by: 'IBM'},
+        {test: 'LiveCodeBench v6', label: {ko: '코딩 문제', en: 'Coding'}, value: '69.7', by: 'IBM'}],
+      downloads: {count: 480_200, readAt: '2027-01-01'}, likes: {count: 155, readAt: '2027-01-01'},
+      huggingFace: 'ibm-granite/granite-4.2-3b', sources: [], checkedAt: '2027-01-01', coding: {passed: 2, runs: 6}},
+    {id: 'qwen3.5:9b', use: 'chat', maker: 'Alibaba (Qwen)', vision: true,
+      summary: {ko: '여러 언어로 대화하고 이미지도 이해하는 범용 모델입니다.', en: 'General multilingual chat model that also understands images.'},
+      released: {date: '2026-02', basis: 'announced'}, parameters: {ko: '90억', en: '9B'},
+      korean: {ko: '201개 언어라고만 밝힘', en: '201 languages claimed'}, tools: true, context: 262144, bytes: gib(6.6),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '82.5', by: 'Qwen'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '81.7', by: 'Qwen'},
+        {test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '53.2 / 60.0', by: 'Ornith / Xiaomi'}],
+      downloads: {count: 32_900_000, readAt: '2027-01-01'}, likes: {count: 2647, readAt: '2027-01-01'},
+      huggingFace: 'Qwen/Qwen3.5-9B', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'ornith-1.5:9b', use: 'coding', maker: 'Ornith', vision: true,
+      summary: {ko: '코드 수정과 도구 사용에 맞춘 모델입니다. 답하기 전에 생각하는 단계를 거칩니다.',
+        en: 'Tuned for code editing and tool use, with a reasoning step before answering.'},
+      released: {date: '2026-08-19', basis: 'announced'}, parameters: {ko: '90억', en: '9B'},
+      korean: null, tools: true, context: 262144, bytes: gib(5.6), license: {name: 'MIT', note: null},
+      scores: [{test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '70.6', by: 'Ornith'},
+        {test: 'Terminal-Bench 2.1', label: {ko: '터미널 작업', en: 'Terminal tasks'}, value: '46.2', by: 'Ornith'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '86.4', by: 'Ornith'}],
+      downloads: {count: 664_500, readAt: '2027-01-01'}, likes: {count: 630, readAt: '2027-01-01'},
+      huggingFace: 'ornith-ai/Ornith-1.5-9B', sources: [], checkedAt: '2027-01-01', coding: {passed: 6, runs: 6}},
+    {id: 'lfm3:1.7b', use: 'summary', maker: 'Liquid AI', vision: false,
+      summary: {ko: '아주 작은 모델입니다. 만든 곳에서도 긴 코딩 작업과 복잡한 추론에는 권하지 않습니다.',
+        en: 'Very small model. Even the maker advises against long coding tasks or complex reasoning.'},
+      released: {date: '2026-10-23', basis: 'registered'}, parameters: {ko: '17억', en: '1.7B'},
+      korean: {ko: '지원 언어에 있음', en: 'Listed as supported'}, tools: true, context: 262144, bytes: gib(1.7),
+      license: {name: 'LFM Open License v1.0', note: {ko: '연 매출 1천만 달러를 넘는 회사는 상업 이용 제한', en: 'Commercial limit above $10M annual revenue'}},
+      scores: [{test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '63.4', by: 'Liquid AI'},
+        {test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '43.4', by: 'Liquid AI'}],
+      downloads: {count: 230_200, readAt: '2027-01-01'}, likes: {count: 1586, readAt: '2027-01-01'},
+      huggingFace: 'LiquidAI/LFM3-1.7B', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'gemma4:e4b', use: 'chat', maker: 'Google DeepMind', vision: true,
+      summary: {ko: '개인 기기에서 쓰도록 만든 모델로 이미지를 이해합니다.', en: 'Built for personal devices and understands images.'},
+      released: {date: '2026-03-31', basis: 'announced'}, parameters: {ko: '45억(실효)', en: '4.5B effective'},
+      korean: {ko: '140개 이상 언어라고만 밝힘', en: '140+ languages claimed'}, tools: true, context: 131072, bytes: gib(6.6),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '69.4', by: 'Google'},
+        {test: 'LiveCodeBench v6', label: {ko: '코딩 문제', en: 'Coding'}, value: '52.0', by: 'Google'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '58.6', by: 'Google'}],
+      downloads: {count: 33_000_000, readAt: '2027-01-01'}, likes: {count: 2220, readAt: '2027-01-01'},
+      huggingFace: 'google/gemma-4-E4B-it', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'mimo-v2.6:9b', use: 'coding', maker: 'Xiaomi', vision: true,
+      summary: {ko: 'Qwen3.5 9B를 바탕으로 코딩과 화면 보고 코드 만들기를 더 학습한 모델입니다.',
+        en: 'Built on Qwen3.5 9B with extra training for coding and UI-to-code.'},
+      released: {date: '2026-09-21', basis: 'registered'}, parameters: {ko: '90억', en: '9B'},
+      korean: null, tools: true, context: 262144, bytes: gib(6.6), license: {name: 'MIT', note: null},
+      scores: [{test: 'SWE-bench Verified', label: {ko: '코드 수정', en: 'Code editing'}, value: '61.1', by: 'Xiaomi'},
+        {test: 'Terminal-Bench 2.1', label: {ko: '터미널 작업', en: 'Terminal tasks'}, value: '37.1', by: 'Xiaomi'}],
+      downloads: {count: 330_000, readAt: '2027-01-01'}, likes: {count: 720, readAt: '2027-01-01'},
+      huggingFace: 'XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'gpt-oss:20b', use: 'coding', maker: 'OpenAI', vision: false,
+      summary: {ko: '추론과 도구 사용에 강하고 생각하는 정도를 세 단계로 고를 수 있습니다.',
+        en: 'Strong at reasoning and tool use with three configurable reasoning levels.'},
+      released: {date: '2025-08-05', basis: 'announced'}, parameters: {ko: '210억 중 36억씩 사용', en: '21B (3.6B active)'},
+      korean: {ko: '주로 영어로 학습', en: 'Mostly English'}, tools: true, context: 131072, bytes: gib(14),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '74.8', by: 'Qwen'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '71.5', by: 'Qwen'}],
+      downloads: {count: 17_300_000, readAt: '2027-01-01'}, likes: {count: 5409, readAt: '2027-01-01'},
+      huggingFace: 'openai/gpt-oss-20b', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'qwen3.8:27b', use: 'coding', maker: 'Alibaba (Qwen)', vision: true,
+      summary: {ko: '코딩과 오래 걸리는 작업을 강화한 모델입니다. 이미지와 영상도 이해합니다.',
+        en: 'Strengthened for coding and long tasks; understands images and video.'},
+      released: {date: '2026-08', basis: 'announced'}, parameters: {ko: '270억', en: '27B'},
+      korean: null, tools: true, context: 262144, bytes: gib(18), license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '89.2', by: 'Qwen'},
+        {test: 'SWE-bench Pro', label: {ko: '어려운 코드 수정', en: 'Hard code editing'}, value: '61.7', by: 'Qwen'}],
+      downloads: {count: 9_900_000, readAt: '2027-01-01'}, likes: {count: 21734, readAt: '2027-01-01'},
+      huggingFace: 'Qwen/Qwen3.8-27B', sources: [], checkedAt: '2027-01-01', coding: null},
+    {id: 'gpt-oss:120b', use: 'coding', maker: 'OpenAI', vision: false,
+      summary: {ko: '큰 추론 모델입니다. 일반 노트북에서는 돌리기 어렵습니다.',
+        en: 'Large reasoning model that is hard to run on a typical laptop.'},
+      released: {date: '2025-08-05', basis: 'announced'}, parameters: {ko: '1,170억 중 51억씩 사용', en: '117B (5.1B active)'},
+      korean: {ko: '주로 영어로 학습', en: 'Mostly English'}, tools: true, context: 131072, bytes: gib(65),
+      license: {name: 'Apache 2.0', note: null},
+      scores: [{test: 'MMLU-Pro', label: {ko: '지식', en: 'Knowledge'}, value: '80.8', by: 'Qwen'},
+        {test: 'GPQA Diamond', label: {ko: '과학 추론', en: 'Science reasoning'}, value: '80.1', by: 'Qwen'}],
+      downloads: {count: 17_300_000, readAt: '2027-01-01'}, likes: {count: 5562, readAt: '2027-01-01'},
+      huggingFace: 'openai/gpt-oss-120b', sources: [], checkedAt: '2027-01-01', coding: null},
+  ];
+  const fitOf = (need: number): Fit => need <= gib(6) ? 'good' : need <= gib(10) ? 'fair' : need <= gib(26) ? 'slow' : 'hard';
+  const ollamaReady = scenario !== 'empty';
+  const modelRows: ModelRow[] = catalog.map(info => {
+    const needBytes = info.bytes + gib(1.8);
+    const installed = ollamaReady && (info.id === 'granite4.2:3b' || info.id === 'ornith-1.5:9b')
+      ? {bytes: info.bytes, vision: info.vision, tools: info.tools ?? false, context: info.context} : null;
+    const measured = installed && info.id === 'granite4.2:3b'
+      ? {at: '2027-01-01T08:00:00.000Z', tokensPerSecond: 93, gpuPercent: 100, context: 32768, tools: {passed: 2, of: 2}}
+      : installed && info.id === 'ornith-1.5:9b'
+      ? {at: '2027-01-01T08:15:00.000Z', tokensPerSecond: 28, gpuPercent: 76, context: 32768, tools: {passed: 6, of: 6}} : null;
+    return {id: info.id, server: 'ollama', info, installed, fit: fitOf(needBytes), needBytes,
+      usedBy: installed && info.id === 'ornith-1.5:9b' ? [{project: '쇼핑몰', team: 'web'}] : [],
+      download: null, testing: false, testError: null, measured};
+  });
+  if (ollamaReady) modelRows.push({
+    id: 'lmstudio-community/qwen3-4b', server: 'lmstudio', info: null,
+    installed: {bytes: gib(2.8), vision: false, tools: true, context: 32768},
+    fit: 'good', needBytes: gib(4.6), usedBy: [], download: null, testing: false, testError: null, measured: null,
+  });
+  const modelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const modelsView = (): ModelsView => ({
+    pc: {gpu: {name: 'RTX 5060 Laptop', total: gib(8), free: gib(6)}, memory: gib(31), diskFree: gib(618)},
+    servers: [
+      {id: 'ollama', state: ollamaReady ? 'ready' : 'missing', version: ollamaReady ? '0.12.0' : null},
+      {id: 'lmstudio', state: ollamaReady ? 'ready' : 'missing', version: ollamaReady ? '0.3.20' : null},
+    ],
+    recommended: [
+      {use: 'chat', model: 'qwen3.5:9b', why: {ko: '이미지도 볼 수 있는 대화용입니다. 일부가 일반 메모리로 넘어갈 수 있습니다.',
+        en: 'General chat model with image understanding. Part of it may use normal memory.'}},
+      {use: 'summary', model: 'granite4.2:3b', why: {ko: '가장 빠르고 그래픽 메모리에 모두 들어갑니다. 코딩에는 맞지 않습니다.',
+        en: 'Fastest and fits entirely in graphics memory. Not suited for coding.'}},
+      {use: 'coding', model: 'ornith-1.5:9b', why: {ko: '이 PC에서 작은 코딩 과제 6번을 모두 해냈습니다. 일부는 일반 메모리를 씁니다.',
+        en: 'Passed all 6 small coding tasks on this PC. Uses some normal memory.'}},
+    ],
+    models: structuredClone(modelRows),
+  });
+  const modelName = (body: unknown, keys = ['model']) => {
+    const input = fields(body, keys);
+    if (!text(input.model, 200)) return fail(400, 'INVALID', '모델 이름을 입력하세요.');
+    return {input, name: input.model.trim()};
+  };
+  const requireOllama = () => {if (!ollamaReady) fail(409, 'NO_SERVER', 'Ollama가 설치되어 있지 않거나 실행 중이 아닙니다.');};
 
   function snapshot(): RuntimeSnapshot {
     const list = structuredClone(desks);
@@ -593,6 +729,77 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       policy = next as ModelPolicy;
       return modelSettings();
     },
+    'GET /api/models': modelsView,
+    'POST /api/models/download': ({body}) => {
+      const {name} = modelName(body);
+      requireOllama();
+      if (/(?::|-)cloud$/i.test(name)) fail(400, 'INVALID', '외부로 나가는 클라우드 모델은 받을 수 없습니다.');
+      let row = modelRows.find(m => m.server === 'ollama' && m.id === name);
+      if (!row) {
+        row = {id: name, server: 'ollama', info: null, installed: null, fit: 'unknown', needBytes: null,
+          usedBy: [], download: null, testing: false, testError: null, measured: null};
+        modelRows.push(row);
+      }
+      if (row.installed && !row.download) return {ok: true};
+      clearTimeout(modelTimers.get(name));
+      const total = row.info?.bytes ?? gib(3.2);
+      const start = row.download?.state === 'stopped' || row.download?.state === 'failed' ? row.download.done : 0;
+      row.download = {state: 'running', done: start, total, secondsLeft: 3, reason: null};
+      const step = () => {
+        if (!row?.download || row.download.state !== 'running') return;
+        const next = Math.min(total, row.download.done + Math.ceil(total / 3));
+        if (next >= total) {
+          row.download = null;
+          row.installed = {bytes: total, vision: row.info?.vision ?? false, tools: row.info?.tools ?? false, context: row.info?.context ?? 32768};
+          modelTimers.delete(name);
+        } else {
+          row.download = {state: 'running', done: next, total, secondsLeft: Math.max(1, Math.ceil((total - next) / (total / 3))), reason: null};
+          modelTimers.set(name, setTimeout(step, Math.max(50, replyMs)));
+        }
+      };
+      modelTimers.set(name, setTimeout(step, Math.max(50, replyMs)));
+      return {ok: true};
+    },
+    'POST /api/models/download/stop': ({body}) => {
+      const {name} = modelName(body);
+      requireOllama();
+      const row = modelRows.find(m => m.server === 'ollama' && m.id === name);
+      if (!row?.download || row.download.state !== 'running') return fail(409, 'NOT_RUNNING', '내려받는 중인 모델이 아닙니다.');
+      clearTimeout(modelTimers.get(name));
+      modelTimers.delete(name);
+      row.download = {...row.download, state: 'stopped', secondsLeft: null};
+      return {ok: true};
+    },
+    'POST /api/models/test': ({body}) => {
+      const {name} = modelName(body);
+      requireOllama();
+      const row = modelRows.find(m => m.server === 'ollama' && m.id === name && m.installed && !m.download);
+      if (!row) return fail(404, 'NOT_FOUND', '받은 모델을 찾을 수 없습니다.');
+      if (row.testing) return {ok: true};
+      row.testing = true;
+      row.testError = null;
+      clearTimeout(modelTimers.get('test:' + name));
+      modelTimers.set('test:' + name, setTimeout(() => {
+        row.testing = false;
+        row.measured = {at: new Date().toISOString(), tokensPerSecond: 42, gpuPercent: 85, context: 32768, tools: {passed: 2, of: 2}};
+        modelTimers.delete('test:' + name);
+      }, Math.max(50, replyMs)));
+      return {ok: true};
+    },
+    'POST /api/models/delete': ({body}) => {
+      const {input, name} = modelName(body, ['model', 'confirmed']);
+      if (input.confirmed !== undefined && typeof input.confirmed !== 'boolean') return fail(400, 'INVALID', '확인 값을 확인하세요.');
+      requireOllama();
+      const index = modelRows.findIndex(m => m.server === 'ollama' && m.id === name);
+      const row = index >= 0 ? modelRows[index] : undefined;
+      if (!row || !row.installed || row.download) return fail(404, 'NOT_FOUND', '받은 모델을 찾을 수 없습니다.');
+      if (row.usedBy.length > 0 && input.confirmed !== true) return fail(409, 'IN_USE', '지금 팀이 쓰고 있는 모델입니다.');
+      clearTimeout(modelTimers.get(name));
+      clearTimeout(modelTimers.get('test:' + name));
+      if (row.info === null) modelRows.splice(index, 1);
+      else Object.assign(row, {installed: null, measured: null, usedBy: [], testError: null, testing: false});
+      return {ok: true};
+    },
   };
 
   async function read(req: IncomingMessage, limit: number) {
@@ -695,6 +902,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     url: `http://127.0.0.1:${listening}`, port: listening, token,
     async close() {
       for (const chat of chats.values()) clearTimeout(chat.timer);
+      for (const timer of modelTimers.values()) clearTimeout(timer);
       clearTimeout(connecting);
       for (const client of [...sockets.clients, ...terminalSockets.clients]) client.terminate();
       sockets.close();
