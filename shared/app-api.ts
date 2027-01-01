@@ -164,8 +164,9 @@ export type WorkplaceError = {error: string; code?: ErrorCode};
 export type SetupProgramId = 'sandboxes' | 'ollama';
 /** unknown: found or answering, but its state could not be read. Nothing is installed then. */
 export type SetupState = 'missing' | 'off' | 'signin' | 'ready' | 'unsupported' | 'unknown';
-/** What stands in the way, or what went wrong the last time. */
-export type SetupProblem = 'page' | 'winget' | 'cancelled' | 'failed' | 'network' | 'timeout' | 'busy' | 'notfound'
+/** What stands in the way, or what went wrong the last time. underway: an installer the app started has not ended, so
+ * no other one was started. */
+export type SetupProblem = 'page' | 'winget' | 'cancelled' | 'failed' | 'network' | 'timeout' | 'underway' | 'busy' | 'notfound'
   | 'restart' | 'virtualization' | 'start' | 'signin' | 'policy';
 export type SetupStep = 'check' | 'install' | 'start' | 'policy' | 'signin';
 export type SetupProgram = {id: SetupProgramId; state: SetupState; version: string | null; problem: SetupProblem | null;

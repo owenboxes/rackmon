@@ -34,7 +34,7 @@ export function useSetup() {
   const [error, setError] = useState<unknown>();
   const working = !!list.data?.job;
   // Installed by hand from the official page: looked for now and then.
-  const byHand = !!list.data?.programs.some(p => p.state === 'missing' && (p.problem === 'page' || p.problem === 'winget' || p.problem === 'timeout'));
+  const byHand = !!list.data?.programs.some(p => p.state === 'missing' && (p.problem === 'page' || p.problem === 'winget' || p.problem === 'timeout' || p.problem === 'underway'));
   useEffect(() => {
     if (!working && !byHand) return;
     const timer = setInterval(() => void list.reload(), working ? 1500 : 10_000);

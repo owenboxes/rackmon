@@ -120,7 +120,7 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
     known.set(id, seen);
     const problem = problems.get(id);
     // A problem of an earlier try is over once the program got past it.
-    if (problem && (seen.state === 'ready' || seen.state !== 'missing' && ['page', 'winget', 'failed', 'network', 'timeout', 'busy', 'notfound'].includes(problem)
+    if (problem && (seen.state === 'ready' || seen.state !== 'missing' && ['page', 'winget', 'failed', 'network', 'timeout', 'underway', 'busy', 'notfound'].includes(problem)
       || problem === 'cancelled' && seen.state !== 'missing' && seen.state !== 'signin'
       || problem === 'start' && seen.state !== 'off' || problem === 'signin' && seen.state !== 'signin'
       || problem === 'policy' && seen.policy)) problems.delete(id);
@@ -165,7 +165,7 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
 
   async function install(id: SetupProgramId): Promise<SetupProblem | null> {
     // A second installer is never started beside one that has not ended.
-    if (installing) return 'timeout';
+    if (installing) return 'underway';
     const how = windows ? 'winget' : mac && brew() ? 'brew' : 'page';
     if (how === 'page') return 'page';
     if (how === 'winget' && !await winget()) return 'winget';
@@ -181,7 +181,7 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
     const result = await within(work, installMs);
     if (!result) return cancelled ? 'cancelled' : 'timeout';
     // The app was closed and opened while an installer ran: it is not started a second time.
-    if ('error' in result && result.error === 'busy') return 'timeout';
+    if ('error' in result && result.error === 'busy') return 'underway';
     refreshPath();
     // Whatever the installer said, only a program that is found counts.
     const after = keep(id, await see(id));
