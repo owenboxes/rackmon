@@ -1,4 +1,5 @@
 import {AGENTS, resolve, validateModelId} from './model-settings.mjs';
+import {validatePatch} from './patch.mjs';
 
 export const RELATIONS = Object.freeze(['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
   'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn']);
@@ -150,13 +151,14 @@ export function validateOrg(value) {
     }
   }
   function tenant(t, path) {
-    if (!object(t, path, ['id', 'name', 'preset', 'topCoordinator', 'limits', 'accountSwitch', 'teams'])) return;
+    if (!object(t, path, ['id', 'name', 'preset', 'topCoordinator', 'limits', 'accountSwitch', 'teams', 'patch'])) return;
     id(t.id, path, 'tenant');
     if (!nonempty(t.name)) error(path + '.name', '테넌트 이름이 필요합니다.');
     if (t.preset !== undefined && !Object.keys(presets).includes(t.preset)) error(path + '.preset', '알 수 없는 승인 설정입니다.');
     role(t.topCoordinator, path + '.topCoordinator', ['top']);
     limits(t.limits, path + '.limits', ['teamsRunning']);
     switches(t.accountSwitch, path + '.accountSwitch');
+    if (t.patch !== undefined) for (const issue of validatePatch(t.patch, t)) error(path + '.patch' + (issue.path ? '.' + issue.path : ''), issue.message);
     const owners = [];
     each(t.teams, path + '.teams', (team, p) => {
       if (!object(team, p, ['id', 'name', 'owns', 'container', 'coordinator', 'members', 'limits', 'approvals'])) return;

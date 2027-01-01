@@ -7,6 +7,17 @@ import {allowed, effectiveLimits, RELATIONS, relationsOf, requiredApprover, vali
   type Org, type Change} from '../shared/org.mjs';
 
 const example = (): Org => JSON.parse(readFileSync('config/org.example.json', 'utf8'));
+
+test('tenant patch is validated at the patch path and leaves relations unchanged', () => {
+  const org = example(), triples = relationsOf(org);
+  org.tenants[0].patch = {version: 1, modules: [], cables: []};
+  assert.deepEqual(validateOrg(org), {ok: true, errors: [], warnings: []});
+  assert.deepEqual(relationsOf(org), triples);
+  org.tenants[0].patch.cables.push({from: 'goal', to: 'team:missing'});
+  assert.ok(validateOrg(org).errors.some(e => e.path === 'tenants.0.patch.cables.0.to'));
+  (org.tenants[0] as any).patch = null;
+  assert.ok(validateOrg(org).errors.some(e => e.path === 'tenants.0.patch'));
+});
 function fixture() {
   const org = example();
   org.tenants[0].teams.push({
