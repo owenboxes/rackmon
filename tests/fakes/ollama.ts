@@ -13,6 +13,11 @@ export async function fakeOllama(models: Fake[] = []) {
     pulls: [] as {name: string; res: ServerResponse; closed: boolean; send: (line: object) => void; finish: (model?: Partial<Fake>) => void}[],
     lm: null as null | object[], likes: 7,
     failChat: false, answers: true,
+    /** An open streaming /api/chat. The test sends its lines and ends it. */
+    chats: [] as {body: any; res: ServerResponse; closed: boolean; send: (line: object) => void; say: (content: string) => void;
+      end: (reason?: string, counts?: [number, number]) => void}[],
+    /** A refusal of a streaming chat before it starts. */
+    refuseChat: null as null | ((body: any) => string | null),
   };
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -44,6 +49,21 @@ export async function fakeOllama(models: Fake[] = []) {
     }
     if (path === '/api/chat') {
       if (state.failChat) return json({error: 'boom'}, 500);
+      if (body.stream !== false) {
+        const refused = state.refuseChat?.(body);
+        if (refused) return json({error: refused}, 400);
+        res.writeHead(200, {'Content-Type': 'application/x-ndjson'});
+        res.flushHeaders();
+        const send = (line: object) => {res.write(JSON.stringify(line) + '\n');};
+        const chat = {body, res, closed: false, send, say: (content: string) => send({message: {role: 'assistant', content}, done: false}),
+          end: (reason = 'stop', [input, output]: [number, number] = [20, 5]) => {
+            send({message: {role: 'assistant', content: ''}, done: true, done_reason: reason, prompt_eval_count: input, eval_count: output});
+            res.end();
+          }};
+        res.on('close', () => {chat.closed = true;});
+        state.chats.push(chat);
+        return;
+      }
       const asked = body.messages[0].content as string;
       const calls = !body.tools ? undefined
         : asked.startsWith('src/app.ts') ? [{function: {name: 'read_file', arguments: {path: 'src/app.ts'}}}]

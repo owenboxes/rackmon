@@ -91,3 +91,24 @@ export function validateConversations(value:unknown):ConversationFile{
  });
  return{version:1,revision:file.revision as number,conversations};
 }
+
+// Chats with a model on this PC (backend/local-chat.ts). Each has its own file; conversations.json never holds them.
+export type LocalProblem='off'|'deleted'|'memory'|'prepare'|'too-long'|'server'|'empty'|'save';
+export interface LocalMessage {
+ role:'user'|'assistant';text:string;
+ /** Answers only. Anything but done is not a complete answer. */
+ state?:'answering'|'done'|'stopped'|'cut'|'failed';
+ problem?:LocalProblem;
+ /** A sentence of the server itself, passed on as it came. */
+ detail?:string;
+ /** The model server's own numbers; absent when it sent none. */
+ tokens?:{input:number;output:number};
+}
+export interface LocalChatItem {id:string;kind:'local';customName:string|null;title:string|null;lastUsedAt:string|null;unreadable:boolean;busy:boolean}
+export interface LocalChatView extends LocalChatItem {
+ model:string;messages:LocalMessage[];phase:'waiting'|'loading'|'answering'|null;
+ /** The message before which older ones were first left out of what the model gets; null: nothing was. */
+ noticeAt:number|null;
+}
+export interface LocalChatList {chats:LocalChatItem[]}
+export interface LocalModelChoices {server:'ready'|'stopped'|'missing';models:string[]}
