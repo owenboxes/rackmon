@@ -172,7 +172,7 @@ test('run: panel appears only when picked, closes, expands to full main area, ke
 
   // Expand -> session fills whole main area, graph hidden, clear way back visible, typed text kept.
   await expandBtn.click();
-  const backBtn = panel.getByRole('button', {name: '그래프로 돌아가기'});
+  const backBtn = panel.getByRole('button', {name: '흐름으로 돌아가기'});
   await backBtn.waitFor();
   assert.equal(await page.locator('.rn-graph').isVisible(), false, 'graph hidden while expanded');
   assert.equal(await input.inputValue(), '초안 메시지입니다', 'typed text kept on expand');

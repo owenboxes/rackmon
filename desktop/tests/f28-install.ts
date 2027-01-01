@@ -24,10 +24,10 @@ const exists=(path:string)=>stat(path).then(()=>true,()=>false);
 const before=await snapshot();assert.equal(before.folders,1,'locate production before installing');
 const dir=await realpath(await mkdtemp(join(tmpdir(),'f28-accept-'))),stamp=Number(process.env.F28_STAMP)||Date.now(),appId='org.agentworld.f28.'+stamp;
 const rel=relative(await realpath(tmpdir()),dir);assert.ok(!isAbsolute(rel)&&!rel.startsWith('..')&&basename(dir).startsWith('f28-accept-'),'only an owned temporary directory may be removed');
-type Version='0.4.0'|'0.4.1'|'0.4.2';
-const names:Record<Version,string>={'0.4.0':'Agent World f28 '+stamp,'0.4.1':'Rakmo f28 '+stamp,'0.4.2':PRODUCT+' f28 '+stamp};
+type Version='0.4.0'|'0.4.1'|'0.4.2'|'0.5.0';
+const names:Record<Version,string>={'0.4.0':'Agent World f28 '+stamp,'0.4.1':'Rakmo f28 '+stamp,'0.4.2':PRODUCT+' f28 '+stamp,'0.5.0':PRODUCT+' f28 '+stamp};
 assert.equal(new Set(Object.values(names)).size,3,'three different names');
-const sources={'0.4.0':'v0.4.0','0.4.1':'feat/app-shell','0.4.2':'copy of the worktree'};
+const sources={'0.4.0':'v0.4.0','0.4.1':'feat/app-shell','0.4.2':'v0.4.2','0.5.0':'copy of the worktree'};
 // Versions before 0.4.1 set no app id of their own, so their login entry has Electron's name; here a throwaway one.
 const legacy=appId+'-legacy';
 const dataName='agent-world-f28-'+stamp,profileName=dataName+'-desktop';
@@ -35,8 +35,8 @@ const local=process.env.LOCALAPPDATA!,data=join(local,dataName),profile=join(loc
 const parent=join(dir,'f28-programs'),folderOf=(v:Version)=>join(parent,names[v]),exeOf=(v:Version)=>join(folderOf(v),names[v]+'.exe');
 const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
 const results:Record<string,unknown>[]=[];let app:ElectronApplication|undefined,payload=Buffer.alloc(0),changedProduction=false,seeds=0;
-const artifact=names['0.4.2'].replaceAll(' ','-')+'-0.4.2-Setup.exe';
-const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml')){const sha=createHash('sha512').update(payload).digest('base64');res.end(`version: 0.4.2\nfiles:\n  - url: ${artifact}\n    sha512: ${sha}\n    size: ${payload.length}\npath: ${artifact}\nsha512: ${sha}\n`);}else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
+const artifact=names['0.5.0'].replaceAll(' ','-')+'-0.5.0-Setup.exe';
+const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml')){const sha=createHash('sha512').update(payload).digest('base64');res.end(`version: 0.5.0\nfiles:\n  - url: ${artifact}\n    sha512: ${sha}\n    size: ${payload.length}\npath: ${artifact}\nsha512: ${sha}\n`);}else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
 await new Promise<void>(done=>server.listen(Number(process.env.F28_FEED_PORT)||0,'127.0.0.1',done));const address=server.address();assert.ok(address&&typeof address==='object');const feed='http://127.0.0.1:'+address.port+'/';
 console.log(JSON.stringify({stamp,feedPort:address.port}));
 const helper=join(dir,'f28-desktop.exe');
@@ -52,7 +52,7 @@ async function copyWorktree(copy:string){
 async function build(version:Version){
  const name=names[version],saved=resolve('.cache/f28-reuse',stamp+'-'+version+'.exe');if(process.env.F28_STAMP&&await exists(saved))return saved;
  const copy=join(dir,'f28-source-'+version);await mkdir(copy);
- if(version==='0.4.2')await copyWorktree(copy);
+ if(version==='0.5.0')await copyWorktree(copy);
  else{const archive=join(dir,'f28-'+version+'.tar');await run('git',['archive','--format=tar','--output='+archive,sources[version]],root);await run('tar',['-xf',archive,'-C',copy]);}
  // Install exact lockfiles for the oldest source; reuse already installed current dependencies otherwise.
  if(version==='0.4.0'){await run('cmd.exe',['/c','npm ci'],copy);await run('cmd.exe',['/c','npm ci'],join(copy,'desktop'));}
@@ -160,9 +160,9 @@ async function seed(version:'0.4.0'|'0.4.1'){
 }
 /** The new app, started by the test: its name, version, screen title and the data of before. */
 async function newApp(id:string,kept:unknown){
- const page=await launch(folderOf('0.4.2'),names['0.4.2']);
- assert.equal(await app!.evaluate(({app})=>app.getName()),names['0.4.2'],'new name');
- assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.4.2');
+ const page=await launch(folderOf('0.5.0'),names['0.5.0']);
+ assert.equal(await app!.evaluate(({app})=>app.getName()),names['0.5.0'],'new name');
+ assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.5.0');
  assert.equal(await page.title(),PRODUCT,'window title');
  const after=await read(page,id);assert.deepEqual(after,kept,'project, record, language and theme kept');
  await close();return after;
@@ -171,42 +171,42 @@ async function newApp(id:string,kept:unknown){
 // ---- Scenarios
 async function inApp(){
  const old=await seed('0.4.1');const baseline=await counts('0.4.1',old.login);
- payload=await readFile(setups['0.4.2']);
+ payload=await readFile(setups['0.5.0']);
  const state=await old.page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();}) as {phase:string};
  assert.equal(state.phase,'downloaded','test feed download must complete');
  await old.page.evaluate(()=>void (window as unknown as {agentWorldDesktop:{installUpdate():Promise<unknown>}}).agentWorldDesktop.installUpdate());app=undefined;
  // The test starts nothing from here: the new app has to appear by itself.
- const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf('0.4.2'))),180000);
+ const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf('0.5.0'))),180000);
  assert.equal(await title(),PRODUCT,'the restarted app serves the new name');
  const all=await processes();assert.ok(!all.some(p=>p.path.toLowerCase().startsWith((folderOf('0.4.1')+'\\').toLowerCase())),'nothing of the old app runs');
- const after=await counts('0.4.2',old.login);
+ const after=await counts('0.5.0',old.login);
  const startedWithUpdatedFlag=[...running,...all].some(p=>p.updated);
  await stopTest();const kept=await newApp(old.id,old.kept);
- return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.4.2',old.login),kept};
+ return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.5.0',old.login),kept};
 }
 async function hand(version:'0.4.0'|'0.4.1',running:boolean){
  const old=await seed(version);if(!running)await close();
  const baseline=await counts(version,old.login);
  assert.equal((await processes()).some(p=>same(p.path,exeOf(version))),running,'old app '+(running?'runs':'is closed')+' before setup');
- const dialogs=await byHand(setups['0.4.2']);
+ const dialogs=await byHand(setups['0.5.0']);
  if(running){await app!.close().catch(()=>{});app=undefined;}
- assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names['0.4.2'])),'the setup names the new product: '+dialogs.join(' || '));
+ assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names['0.5.0'])),'the setup names the new product: '+dialogs.join(' || '));
  // The wizard has no "run the app" box (runAfterFinish: false), so nothing of the app runs when it ends.
  assert.deepEqual(await processes(),[],'nothing of either app runs after the setup');
  const kept=await newApp(old.id,old.kept);
  // A login entry under the old name moves to the app id when the new app has started once.
- return {dialogs,baseline,after:await counts('0.4.2',appId),kept};
+ return {dialogs,baseline,after:await counts('0.5.0',appId),kept};
 }
 async function fresh(){
- await reset();const folder=folderOf('0.4.2'),name=names['0.4.2'];
- await install(setups['0.4.2'],folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
- const installed=await counts('0.4.2',null);await uninstall(folder);
+ await reset();const folder=folderOf('0.5.0'),name=names['0.5.0'];
+ await install(setups['0.5.0'],folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
+ const installed=await counts('0.5.0',null);await uninstall(folder);
  const f=await found();assert.deepEqual(f,{uninstall:[],links:[],run:[]},'uninstall leaves no entry or shortcut');
  assert.deepEqual(await readdir(folder).catch(()=>[]),[],'uninstall leaves no file');
  return {installed,uninstalled:f,dataKept:await exists(data)};
 }
 const scenarios:[id:string,check:string,run:()=>Promise<object>][]=[
- ['inapp','in-app update 0.4.1 to 0.4.2 under the new name',inApp],
+ ['inapp','in-app update 0.4.1 to 0.5.0 under the new name',inApp],
  ['closed','by hand, 0.4.1, app closed',()=>hand('0.4.1',false)],
  ['running','by hand, 0.4.1, app running',()=>hand('0.4.1',true)],
  ['closed40','by hand, 0.4.0, app closed',()=>hand('0.4.0',false)],

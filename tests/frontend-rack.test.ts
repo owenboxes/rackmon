@@ -1,22 +1,21 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {startTeamView, writePref} from '../frontend/core/prefs.js';
+import {readPref, writePref} from '../frontend/core/prefs.js';
 import {level, waitingFor} from '../frontend/run/rack.js';
 import type {GoalView, TaskView} from '../shared/app-api.js';
 
-test('one device preference defaults to rack and survives unavailable storage', () => {
+test('a device preference is read back, and unavailable storage only forgets it', () => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const data = new Map<string, string>();
   try {
     Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
       getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value)}});
-    assert.equal(startTeamView(), 'rack');
-    writePref('team-view', 'graph');
-    assert.equal(startTeamView(), 'graph');
-    writePref('team-view', 'other');
-    assert.equal(startTeamView(), 'rack');
+    assert.equal(readPref('flow-direction'), null);
+    writePref('flow-direction', 'down');
+    assert.equal(readPref('flow-direction'), 'down');
     Object.defineProperty(globalThis, 'localStorage', {configurable: true, get() {throw new Error('denied');}});
-    assert.equal(startTeamView(), 'rack');
+    assert.equal(readPref('flow-direction'), null);
+    assert.doesNotThrow(() => writePref('flow-direction', 'across'));
   } finally {if (saved) Object.defineProperty(globalThis, 'localStorage', saved); else Reflect.deleteProperty(globalThis, 'localStorage');}
 });
 

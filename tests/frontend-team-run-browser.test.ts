@@ -198,9 +198,9 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   const {api, page, go} = await open(t, 'working', {height: 620});
   await go(run('run'));
   await box(page, 'web').waitFor();
-  await node(page, 'docs 설정').click();
+  await node(page, 'docs').click();
   await page.locator('.rn-detail').getByText('이 PC에서 실행').waitFor();
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await shot(page, '08-run-working-ko-dark');
   const panel = page.locator('.rn-panel');
   const builder = box(page, 'api 작업').getByRole('button', {name: /web-1/});
@@ -224,7 +224,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   assert.equal(await page.locator('.main').evaluate(e => e.scrollTop), scrolled);
 
   // Another session has its own text, and coming back shows the first one.
-  await node(page, 'docs 설정').click();
+  await node(page, 'docs').click();
   await box(page, 'guide 작업').getByRole('button').click();
   assert.equal(await input.inputValue(), '');
   await input.fill('나중에 해 주세요');
@@ -234,7 +234,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await panel.getByRole('button',{name:'AI 설정',exact:true}).click();
   assert.ok(await page.getByRole('dialog').getByRole('button',{name:'모델',exact:true}).isDisabled());
   await page.getByRole('dialog').press('Escape');
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await builder.click();
   assert.equal(await input.inputValue(), '버튼 문구를 바꿔 주세요');
 
@@ -268,14 +268,14 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await page.getByRole('button', {name: '이어가기'}).click();
   await page.getByRole('button', {name: '멈춤', exact: true}).waitFor();
 
-  await node(page, '코디네이터 설정').click();
+  await node(page, '코디네이터').click();
   await page.locator('.rn-detail').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
   await page.locator('.rn-detail').getByText('이 작업 전체에 적용됩니다').waitFor();
 
   // Unchecked is its own state, never green.
   await go(run('nocheck'));
   await sees(page, '성공으로 세지 않습니다');
-  await node(page, 'docs 설정').click();
+  await node(page, 'docs').click();
   // The server's reason only repeats the status (and is not translated), so the status alone says it.
   assert.equal(await page.locator('.main .note.prewrap').filter({hasText: '끝남, 검사 안 함'}).count(), 0);
   assert.equal(await page.locator('.main .st.done, .main .dot.done').count(), 0);
@@ -328,7 +328,7 @@ test('failure and limits say why and what to do next', {skip}, async t => {
   const failed = await open(t, 'failed', {lang: 'en'});
   await failed.go(run('broken'));
   await sees(failed.page, 'Check the reason, then give the work again from the project screen.');
-  await node(failed.page, 'docs settings').click();
+  await node(failed.page, 'docs').click();
   await box(failed.page, 'search-docs 작업').getByText('Blocked').waitFor();
   assert.equal(await failed.page.locator('.main .st.done').count(), 0);
   await shot(failed.page, '14-run-failed-en-dark');
@@ -384,9 +384,11 @@ test('many teams and tasks, long names and markup in text stay readable', {skip}
   await shot(page, '19-run-long-ko-dark-780');
 
   // Keyboard alone reaches a session and its order box.
-  await node(page, '코디네이터 설정').focus();
+  await node(page, '코디네이터').focus();
   await page.keyboard.press('Enter');
   await page.locator('.rn-detail').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
+  // The focus moves in on the next frame: a Tab before that would leave from the box on the map.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('rn-detail'));
   await page.keyboard.press('Tab');
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle), 'none');
 });
@@ -451,15 +453,15 @@ test('names and models chosen on the team screen are saved and shown on the work
   await panel.getByRole('heading', {name: '버튼 담당'}).waitFor();
   assert.equal(await panel.getAttribute('aria-label'), '버튼 담당');
   await box(page, 'api 작업').getByRole('button', {name: /화면 대장/}).waitFor();
-  await node(page, '코디네이터 설정').click();
+  await node(page, '코디네이터').click();
   await page.locator('.rn-detail').getByText('총괄 · Claude').waitFor();
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await box(page, 'audit 작업').getByRole('button', {name: /버튼 담당/}).click();
   await panel.getByRole('button', {name: '자세히'}).click();
   await panel.getByRole('listitem').filter({hasText: '같은 명령을 되풀이했습니다.'}).getByText('버튼 담당', {exact: false}).waitFor();
   await shot(page, '21-run-names-ko-dark');
   await go(run('done'));
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await page.locator('.rn-detail').getByRole('button', {name: /끝난 과제/}).click();
   await box(page, 'login 작업').getByRole('button', {name: /화면 대장/}).click();
   await panel.getByRole('button', {name: '자세히'}).click();

@@ -23,7 +23,8 @@ const PATTERNS: Record<string, (i: number, teams: string[]) => string | null> = 
   'mixed': (i, teams) => i % 2 ? 'coordinator' : teams[(i / 2) % teams.length]!,
   'mixed with an empty one': (i, teams) => [teams.at(-1)!, null, 'coordinator', teams[0]!][i % 4]!,
 };
-const SHAPES = [false, true].flatMap(vertical => [false, true].map(touch => ({vertical, touch})));
+// foot: what closes a card, the team screen's "+ agent" or, on a map that only shows, a line for the team's state.
+const SHAPES = [false, true].flatMap(vertical => [false, true].flatMap(touch => (['add', 'state'] as const).map(foot => ({vertical, touch, foot}))));
 
 const horizontal = (l: FlowLine) => l.y1 === l.y2;
 const span = (a: number, b: number) => [Math.min(a, b), Math.max(a, b)] as const;
@@ -136,6 +137,12 @@ test('a card grows with its agents up to four lines, and the map runs the way it
   assert.equal(card(5).h, card(4).h);
   assert.equal(card(20).h, card(4).h);
   assert.ok(card(2, true).h > card(2).h);
+  // Without "+ agent" a card keeps only the line for the state, on a phone a good deal less than a button.
+  const shown = (touch: boolean) => layoutFlow(emptyWiring(), [{key: 'team:a', agents: 2}], {touch, foot: 'state'}).boxes.find(b => b.kind === 'card')!;
+  assert.deepEqual([card(2).h - shown(false).h, card(2, true).h - shown(true).h], [4, 26]);
+  // A "one person, direct" box has no button to give up: it grows where it may say the state under its two lines.
+  const direct = (foot: 'add' | 'state') => layoutFlow(splitByDifficulty(emptyWiring(), 'team:t0', 'ko'), teamsOf(1), {foot}).boxes.find(b => b.kind === 'direct')!.h;
+  assert.deepEqual([direct('add'), direct('state')], [46, 54]);
   const teams = teamsOf(3), across = layoutFlow(emptyWiring(), teams), down = layoutFlow(emptyWiring(), teams, {vertical: true});
   const order = (flow: Flow, axis: 'x' | 'y') => ['goal', 'coordinator', 'merge'].map(kind => flow.boxes.find(b => b.kind === kind)![axis]);
   assert.deepEqual(order(across, 'x'), [...order(across, 'x')].sort((a, b) => a - b));

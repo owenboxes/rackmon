@@ -71,7 +71,7 @@ export class AcpClient{
    if(u.sessionUpdate==='usage_update'&&typeof u.used==='number'&&u.used>=0)this.usage={input:u.used,output:0,cached:0,cacheWrite:0,cacheWrite1h:0};
   }else if(!x.method){const item=this.pending.get(Number(x.id));if(!item)return;this.pending.delete(Number(x.id));clearTimeout(item.timer);if(x.error)item.reject(Error('에이전트 요청을 완료하지 못했습니다.'));else item.resolve(row(x.result));}
  }
- async initialize(){const r=await this.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-world',version:'0.4.2'},clientCapabilities:{fs:{readTextFile:true,writeTextFile:true},terminal:false}});if(r.protocolVersion!==1)throw Error('지원하지 않는 에이전트 연결 버전입니다.');}
+ async initialize(){const r=await this.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-world',version:'0.5.0'},clientCapabilities:{fs:{readTextFile:true,writeTextFile:true},terminal:false}});if(r.protocolVersion!==1)throw Error('지원하지 않는 에이전트 연결 버전입니다.');}
  async session(id?:string){const r=await this.request(id?'session/load':'session/new',{...id?{sessionId:id}:{},cwd:this.options.folder,mcpServers:[]});this.sid=id??String(r.sessionId??'');if(!/^[A-Za-z0-9_-]{1,160}$/.test(this.sid))throw Error('에이전트 세션을 확인하지 못했습니다.');this.config=r.configOptions;return this.sid;}
  async localModel(name:string){if(!/^[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9._-]+)?$/.test(name)||/cloud$/i.test(name)||name.includes('..'))throw Error('로컬 모델 이름을 확인하세요.');this.expected='ollama/'+name;
   const config=(Array.isArray(this.config)?this.config:[]).find(x=>row(x).category==='model'||row(x).id==='model');
