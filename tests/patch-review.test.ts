@@ -1,7 +1,8 @@
 // The review module (docs/specs/patch.md, 검토 모듈) on the real coordinator, with fake models and runners.
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {appendFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
@@ -349,6 +350,91 @@ function hostSetup(t: TestContext, options: Setup & {outside?: boolean} = {}) {
   const e = setup(t, {...options, container: false, deps: {host, command: async () => {checks++; return true;}, ...options.deps}});
   return {...e, hostRuns: runs, checks: () => checks};
 }
+
+// ---- The reviewer is never the model that made the result, whatever the settings have become since saving.
+const anyModel = {id: 'review:r', kind: 'review', name: '검토 r', agent: 'claude'} as ReturnType<typeof reviewer>;
+const usersModel = (model: string) => ({version: 1 as const, agents: {claude: {model}}});
+/** One line of the runners' record of what was billed. */
+const billed = (repo: string, task: string, performedBy: string, model: string) => {
+  mkdirSync(join(repo, 'data/teams'), {recursive: true});
+  appendFileSync(join(repo, 'data/teams/runs.jsonl'), JSON.stringify({id: 'run:' + Math.random().toString(36).slice(2), task, tenant: goal.tenant,
+    team: 'team:one', performedBy, agent: 'claude', model, effort: null, step: 'implementation', startedAt: new Date().toISOString(), seconds: 1,
+    toolCalls: 0, input: 1, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: 1, usd: null, usdSource: 'unknown', result: 'pass',
+    quality: 'partial', firstPass: null, rework: 0, tag: null, lessons: null}) + '\n');
+};
+/** Nothing was asked, nothing passed and nothing went on; the reason says which model and why. */
+function heldBack(e: ReturnType<typeof setup>, result: Awaited<ReturnType<ReturnType<typeof setup>['co']['start']>>, model: string) {
+  assert.equal(result.status, 'stopped', result.reason ?? '');
+  assert.match(result.reason!, /검토를 부르지 않았습니다/);
+  assert.ok(result.reason!.includes(model), result.reason!);
+  assert.equal(e.reviews.length, 0);
+  assert.equal(e.approvals.length, 0);
+  assert.equal(e.applied.length, 0);
+  assert.equal(result.tasks[0]!.reviews, undefined);
+  assert.equal(e.saved().rows[0].reviewTries, undefined);
+}
+
+test("the reviewer is not asked while the user's model policy gives it the model the work was made with", async t => {
+  let policy: {version: 1; agents?: {claude: {model: string}}} = usersModel('claude-sonnet-5-6');
+  const e = setup(t, {patch: wiring(2, anyModel), deps: {policy: async () => policy}});
+  heldBack(e, await e.co.start(goal), 'claude-sonnet-5-6');
+  heldBack(e, await e.co.resume(goal.id), 'claude-sonnet-5-6');
+  assert.equal(e.runs.length, 1);
+  policy = {version: 1};
+  const resumed = await e.co.resume(goal.id);
+  assert.equal(resumed.status, 'done', resumed.reason ?? '');
+  assert.deepEqual(e.reviews.map(r => r.who.model), ['claude-opus-5-6']);
+  assert.equal(e.runs.length, 1, 'the work itself is not redone');
+});
+
+test('a model the work was billed under counts, though the task was planned with another', async t => {
+  let repo = '';
+  const e = setup(t, {script: task => {billed(repo, task.id, 'role:one', 'claude-haiku-5-5-20260101'); return {};}});
+  repo = e.repo;
+  heldBack(e, await e.co.start(goal), 'claude-haiku-5-5');
+});
+
+for (const [name, state] of [
+  ['the session running now', {agents: [{role: 'role:one', cli: 'claude', model: 'claude-haiku-5-5'}]}],
+  ['a session another AI took over from', {agents: [{role: 'role:one', cli: 'codex', model: 'gpt-6.1-sol'}],
+    past: [{role: 'role:auditjudge', key: 'k', aliases: {}}, {role: 'role:one', cli: 'claude', model: 'haiku'}]}],
+] as const) test('the reviewer is not asked when its model is that of ' + name, async t => {
+  const e = setup(t, {script: () => state as never});
+  heldBack(e, await e.co.start(goal), 'claude-haiku-5-5');
+});
+
+test("only this task's own workers count: not the reviewer, not another task", async t => {
+  let repo = '';
+  const e = setup(t, {verdicts: ['고치세요'], script: task => {
+    billed(repo, task.id, 'role:review_0000000000000000', 'claude-haiku-5-5');
+    billed(repo, 'task:another', 'role:one', 'claude-haiku-5-5');
+    appendFileSync(join(repo, 'data/teams/runs.jsonl'), 'a broken line\n');
+    return {};
+  }});
+  repo = e.repo;
+  // Sent back once: the second round reads a record that already holds the reviewer's own call.
+  const result = await e.co.start(goal);
+  assert.equal(result.status, 'done', result.reason ?? '');
+  assert.equal(e.reviews.length, 2);
+});
+
+test('what was made before a model change restarted the task still counts', async t => {
+  const e = setup(t, {verdicts: [() => ({ok: false, reason: 'x'}), () => ({ok: false, reason: 'x'})]});
+  assert.equal((await e.co.start(goal)).status, 'stopped');
+  const saved = e.saved();
+  saved.rows[0].restarts = 1;
+  writeFileSync(join(e.repo, 'data/goals/review.json'), JSON.stringify(saved));
+  billed(e.repo, 'task:' + createHash('sha256').update(`${saved.rows[0].id} 1`).digest('hex').slice(0, 40), 'role:one', 'claude-haiku-5-5');
+  const resumed = await e.co.resume(goal.id);
+  assert.equal(resumed.status, 'stopped');
+  assert.match(resumed.reason!, /검토를 부르지 않았습니다/);
+  assert.equal(e.reviews.length, 2, 'no further call');
+});
+
+test('a team on this PC is held the same way', async t => {
+  const e = hostSetup(t, {patch: wiring(2, anyModel), deps: {policy: async () => usersModel('claude-sonnet-5-6')}});
+  heldBack(e, await e.co.start(goal), 'claude-sonnet-5-6');
+});
 
 test('a team on this PC really runs again after a send-back, and is checked again', async t => {
   const e = hostSetup(t, {verdicts: ['고치세요']});

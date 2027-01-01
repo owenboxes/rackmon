@@ -1,8 +1,10 @@
 // The settings of a review: its name, its AI, how often it may send work back, and whose results it reads.
 import type {Review} from '../../shared/patch.mjs';
-import {useWords} from '../core/context.js';
+import {DEFAULT_MODELS} from '../../shared/default-models.mjs';
+import {useApp, useWords} from '../core/context.js';
 import {AiChoice} from '../team/ai-choice.js';
-import {defaultLocalModel, type Draft} from '../team/logic.js';
+import {defaultLocalModel, patchIssues, type Draft, type Member} from '../team/logic.js';
+import {memberName} from '../team/team-panel.js';
 import {Button, Select} from '../ui/index.js';
 import type {Models} from './classify-settings.js';
 import {removeModule, reviewChains, reviewLimit, setModule, setReviewLimit, setReviewTeam, type Wiring} from './logic.js';
@@ -11,8 +13,14 @@ import {words} from './words.js';
 export function ReviewSettings({draft, module, models, onChange, onRemove}: {
   draft: Draft; module: Review; models: Models; onChange(next: Wiring): void; onRemove(next: Wiring): void;
 }) {
-  const t = useWords(words), wiring = draft.patch, keys = draft.teams.map(team => team.key);
+  const t = useWords(words), {lang} = useApp(), wiring = draft.patch, keys = draft.teams.map(team => team.key);
   const chains = reviewChains(wiring, keys), read = keys.filter(key => chains.get(key)!.includes(module.id));
+  const at = `modules.${wiring.modules.findIndex(m => m.id === module.id)}.agent`;
+  // Whose model the chosen one matches: the team, the member and the model that member would run.
+  const same = (patchIssues(draft).find(issue => issue.path === at)?.clashes ?? []).map(({team, role}) => {
+    const member = role as Member, name = draft.teams.find(x => x.key === team)!.name.trim() || t.team;
+    return `${name} · ${memberName(member, lang)} (${member.model || DEFAULT_MODELS[member.agent]})`;
+  });
 
   return <>
     <label className="tb-row"><b>{t.name}</b><input value={module.name} maxLength={80} onChange={event => onChange(setModule(wiring, {...module, name: event.target.value}))} /></label>
@@ -25,6 +33,7 @@ export function ReviewSettings({draft, module, models, onChange, onRemove}: {
           onChange(setModule(wiring, {...rest, agent, ...(model ? {model} : {}), ...(effort ? {effort: effort as NonNullable<Review['effort']>} : {})}));
         }} />
     </div>
+    {same.length > 0 && <div className="err sm" data-same-model="">{t.sameAs(same.join(', '))}</div>}
     <div className="tb-row"><b>{t.rounds}</b><Select label={t.rounds} value={String(reviewLimit(wiring, module.id))}
       options={[1, 2, 3, 4, 5].map(n => ({value: String(n), label: String(n)}))} onChange={value => onChange(setReviewLimit(wiring, module.id, Number(value)))} /></div>
     <div className="tb-row"><b id="tb-reads">{t.reviewOf}</b>

@@ -7,7 +7,12 @@ export type Classify = {id: string; kind: 'classify'; name: string; branches: {i
 export type Review = {id: string; kind: 'review'; name: string; agent: Agent; model?: string; effort?: Effort};
 /** out 'sub' of a team leads to a team below it. A review's 'back' leads to 'maker', the team that made the result. */
 export type Cable = {from: string; out?: string; to: string; limit?: number};
-export interface PatchIssue {path: string; message: string}
+export interface PatchIssue {
+  path: string;
+  message: string;
+  /** The team members a reviewer's model matches; each role is the tenant's own object. */
+  clashes?: {team: string; role: object}[];
+}
 export interface ResolvedPatch {
   version: 1;
   modules: (Classify | Review)[];
@@ -17,6 +22,7 @@ export interface ResolvedPatch {
   errors?: PatchIssue[];
 }
 export function validatePatch(patch: unknown, tenant: unknown): PatchIssue[];
+export function sameModel(agent: Agent, a: string | undefined, b: string | undefined): boolean;
 export function resolvePatch(patch: Patch | undefined, tenant: Tenant): ResolvedPatch;
 export function reachableTeams(resolved: ResolvedPatch): string[];
 export function coordinatorTeams(resolved: ResolvedPatch): string[];

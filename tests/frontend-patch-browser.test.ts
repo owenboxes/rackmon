@@ -975,3 +975,37 @@ test('review and a team below at phone width and in English with dark colours', 
   await page.getByRole('button', {name: '+ Add', exact: true}).click();
   await korean('.tb-list');
 });
+
+test('every preset takes a review; the standard team by another model, and the same model says whose it is', {skip}, async t => {
+  const {page, saved} = await open(t);
+  await page.locator('.fl-map').waitFor();
+  const dialog = page.getByRole('dialog');
+  const preset = async (name: string) => {
+    await choose(page, '구성 고르기', name);
+    await dialog.getByRole('button', {name: '바꾸기'}).click();
+    await dialog.waitFor({state: 'detached'});
+  };
+  for (const name of ['혼자', '화면 + 서버', '조사와 글쓰기', '직접 구성', '기본 팀']) {
+    await preset(name);
+    await page.getByRole('button', {name: '+ 추가', exact: true}).click();
+    assert.ok(await page.locator('.tb-list').getByRole('button', {name: '검토', exact: true}).isEnabled(), name);
+    await page.locator('.tb-flow h2').click();
+  }
+
+  // The standard team uses all three AIs: the reviewer is Claude with a model of its own.
+  await add(page, '검토');
+  assert.equal(await heading(page), '검토');
+  await aiButton(page, '검토 AI').filter({hasText: 'Sonnet 5.6'}).waitFor();
+  assert.equal(await page.locator('.fl-box.review.bad, [data-same-model]').count(), 0);
+  await shot(page, '17-base-review');
+  await setAi(page, '검토 AI', {model: 'claude-opus-5-6'});
+  const note = settings(page).locator('[data-same-model]');
+  assert.match(await note.innerText(), /^같은 모델로 보는 에이전트: 개발 팀 · [^,]+ \(claude-opus-5-6\)\. 다른 AI나 다른 모델을 고르세요\.$/);
+  assert.ok(await saveButton(page).isDisabled());
+  assert.deepEqual(await fits(page), []);
+  await shot(page, '17-base-same-model');
+  await setAi(page, '검토 AI', {model: 'claude-sonnet-5-6'});
+  await note.waitFor({state: 'detached'});
+  await save(page);
+  assert.deepEqual((await saved()).patch!.modules.map(m => m.kind === 'review' && [m.agent, m.model]), [['claude', 'claude-sonnet-5-6']]);
+});

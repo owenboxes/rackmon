@@ -3,11 +3,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {AppOrg} from '../shared/app-api.js';
 import {validateOrg, type Org} from '../shared/org.mjs';
-import {coordinatorTeams, resolvePatch, validatePatch} from '../shared/patch.mjs';
-import {addTeam, addTeamBelow, applyDraft, patchIssues, patchTenant, pickReviewer, presetDraft, readDraft, rebase, upperRefusal,
+import {coordinatorTeams, resolvePatch, sameModel, validatePatch} from '../shared/patch.mjs';
+import {CATALOG} from '../shared/model-settings.mjs';
+import {addTeam, addTeamBelow, applyDraft, patchIssues, patchTenant, pickReviewer, presetDraft, PRESETS, readDraft, rebase, upperRefusal,
   type Draft} from '../frontend/team/logic.js';
 import {addBranch, addClassify, addReview, connect, coordinatorTargets, drawn, easyWiring, emptyWiring, isEmpty, lowerOf, removeBranch, removeModule,
-  reviewChains, reviewLimit, setCoordinatorTeam, setDestination, setReviewLimit, setReviewTeam, setUpper, splitByDifficulty, teamCables, toPatch,
+  reviewChains, reviewerCandidates, reviewLimit, setCoordinatorTeam, setDestination, setReviewLimit, setReviewTeam, setUpper, splitByDifficulty, teamCables, toPatch,
   withoutTeams, type Wiring} from '../frontend/patch/logic.js';
 import {BRANCHES} from '../scripts/classify-eval.mjs';
 import {explain} from '../frontend/patch/words.js';
@@ -315,6 +316,42 @@ test('the reviewer first chosen is another AI than the teams use, one the rules 
   const base = {...draft, teams: presetDraft('base', 'ko'), patch: emptyWiring()};
   assert.deepEqual(pickReviewer(base, base.teams.map(t => t.key), candidates), candidates[2]);
   assert.equal(pickReviewer(base, base.teams.map(t => t.key), candidates.slice(0, 2)), null);
+});
+
+/** The reviewer the screen starts with for these teams, and whether the rules take it. */
+function firstReviewer(teams: Draft['teams'], more: Partial<Parameters<typeof reviewerCandidates>[0]> = {}) {
+  const draft = {...readDraft(led()), teams, patch: emptyWiring()}, keys = teamKeys(draft);
+  const found = pickReviewer(draft, keys, reviewerCandidates({used: teams.flatMap(t => t.members), catalog: CATALOG, local: ['qwen3.5:9b'], ...more}))!;
+  const {wiring} = addReview(draft.patch, keys, keys, {name: '검토', agent: found.agent, ...(found.model ? {model: found.model} : {})});
+  assert.deepEqual(patchIssues({...draft, patch: wiring}), []);
+  return `${found.agent} ${found.model}`.trim();
+}
+
+test('every preset gets a reviewer: an AI it does not use, or else another named model of one it does', () => {
+  assert.deepEqual(Object.fromEntries(PRESETS.map(preset => [preset, firstReviewer(presetDraft(preset, 'ko'))])),
+    {solo: 'antigravity', base: 'claude claude-sonnet-5-6', web: 'antigravity', write: 'claude claude-sonnet-5-6', own: 'antigravity'});
+});
+
+test('the reviewer first chosen avoids what the teams run, and a model of this PC comes last', () => {
+  const base = presetDraft('base', 'ko');
+  const offered = reviewerCandidates({used: base.flatMap(t => t.members), catalog: CATALOG, local: ['qwen3.5:9b']});
+  // A bare alias names no model, and Haiku is the last of Claude's.
+  assert.ok(!offered.some(c => c.agent === 'claude' && !c.model.startsWith('claude-')));
+  assert.deepEqual(offered.filter(c => c.agent === 'claude').map(c => c.model),
+    ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5']);
+  assert.deepEqual(offered.at(-1), {agent: 'opencode', model: 'qwen3.5:9b'});
+  assert.equal(offered.filter(c => c.agent === 'opencode').length, 1);
+  // A team on Sonnet is reviewed by the current Opus.
+  const onSonnet = presetDraft('base', 'ko');
+  onSonnet[0]!.members[0]!.model = 'claude-sonnet-5-6';
+  onSonnet[0]!.members[1] = {...onSonnet[0]!.members[1]!, agent: 'claude', model: 'claude-sonnet-5-6'};
+  assert.equal(firstReviewer(onSonnet), 'claude claude-opus-5-6');
+  // The user's default for Claude is what a member without a model really runs, so Sonnet would be refused at work.
+  assert.equal(firstReviewer(base, {running: {claude: {model: 'claude-sonnet-5-6'}}}), 'claude claude-opus-5-5');
+  // Without Claude, another model of Antigravity; its effort variants are the same model.
+  const noClaude = reviewerCandidates({used: base.flatMap(t => t.members), catalog: CATALOG, local: ['qwen3.5:9b']}).filter(c => c.agent !== 'claude');
+  assert.ok(!sameModel('antigravity', noClaude[0]!.model, undefined));
+  assert.deepEqual(noClaude[0], {agent: 'antigravity', model: 'gemini-4-carbon-medium'});
 });
 
 test('every rule of review and teams below reads in both languages with names', () => {
