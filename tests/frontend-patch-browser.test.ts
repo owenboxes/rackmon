@@ -171,11 +171,21 @@ test('by keyboard only: split, open a branch, send it somewhere else, and come b
   await tabTo('보낼 곳');
   const destination = panel(page).getByRole('combobox', {name: '보낼 곳'});
   assert.equal(await destination.inputValue(), 'coordinator');
+  // The dropdown opens on a key, the arrows move inside it, and Enter takes the choice.
+  const dropdownOpen = () => destination.evaluate(e => e.matches(':open'));
+  await page.keyboard.press('Enter');
+  assert.ok(await dropdownOpen());
   await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
   assert.equal(await destination.inputValue(), 'team:web');
   assert.deepEqual(await boxes(page, 'team'), ['web', 'web']);
   assert.equal(await focused(), '보낼 곳', 'the focus stays while the map is laid out again');
   assert.deepEqual(await overlaps(page), []);
+  // Escape closes the open dropdown first, and only the next one the panel.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.ok(!await dropdownOpen());
+  assert.equal(await focused(), '보낼 곳', 'the panel stays open');
   await page.keyboard.press('Escape');
   assert.equal(await focused(), '어려움 갈래 설정');
   await tabTo('이 팀으로 저장');

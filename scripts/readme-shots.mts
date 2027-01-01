@@ -8,6 +8,7 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium, type Page, type Route} from 'playwright-core';
 import {buildUi} from '../frontend/build.js';
+import {easyWiring, toPatch} from '../frontend/patch/logic.js';
 import {teamSummary, type AgentStatus, type AiUsage, type AppOrg, type AppTeam, type GoalStatus, type GoalView,
   type ProjectInfo, type TaskStatus, type TaskView} from '../shared/app-api.js';
 import {DEFAULT_MODELS, type Agent} from '../shared/model-settings.mjs';
@@ -28,7 +29,9 @@ const teams = [
   team('docs', '문서 팀', ['docs'], false, member('docs-lead', '문서 팀장', 'claude'), [member('docs-writer', '문서 작성', 'claude')]),
 ];
 const organisation: AppOrg = {version: 1, tenants: [{id: 'tenant:main', name: '메인',
-  topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, limits: {teamsRunning: 3}, teams}]};
+  topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'}, limits: {teamsRunning: 3}, teams,
+  // Easy work goes to one team past the coordinator, so that the flow map shows a branch.
+  patch: toPatch(easyWiring('team:docs', 'ko'))}]};
 
 const SHOP = FAKE_PROJECT, BOOKING = '00000000-0000-4000-8000-000000000002', BUDGET = '00000000-0000-4000-8000-000000000003';
 const project = (id: string, name: string, folder: string, pinned: boolean): ProjectInfo => ({id, name, rootCwd: 'C:/example/' + folder, pinned,
@@ -112,6 +115,8 @@ if (!edge) throw Error('Microsoft Edge is not installed.');
 const pictures: [name: string, hash: string, ready: (page: Page) => Promise<unknown>, list?: ProjectInfo[]][] = [
   ['work-home', '#work', page => page.locator('.aw-home .aw-ask').first().waitFor()],
   ['project', '#project/' + SHOP, page => page.getByText(delivery.question!).first().waitFor()],
+  // With saved teams the team screen opens on the flow map; with none, as just added, on the teams.
+  ['team-flow', '#build/' + SHOP, page => page.locator('.fl-map').waitFor()],
   ['team-builder', '#build/' + BUDGET, page => page.locator('[data-layout=rack] .tm-box').first().waitFor(), [...projects, added]],
   ['work-graph', `#run/${SHOP}/${encodeURIComponent(coupon.id)}`, page => page.locator('[data-layout=rack] .rn-node').first().waitFor()],
 ];
