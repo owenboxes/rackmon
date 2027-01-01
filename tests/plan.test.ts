@@ -734,3 +734,16 @@ test('coordinator-less team allows one or more worker members without a coordina
   ])));
   assert.deepEqual(mixed.waves, [['task:web-1', 'task:host-1']]);
 });
+
+test('a Korean folder written composed or decomposed is one folder in a plan', () => {
+  const composed = 'src/web/한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  assert.notEqual(composed, decomposed);
+  for (const [first, second] of [[composed, decomposed], [decomposed, composed]]) {
+    const org = makeOrg();
+    org.tenants[0].teams[0].owns = [first];
+    expectOk(checkPlan(org, 'tenant:main', makePlan([makeTask({owns: [second + '/a.ts']})])));
+    const errors = expectFail(checkPlan(org, 'tenant:main', makePlan([
+      makeTask({id: 'task:one', owns: [first]}), makeTask({id: 'task:two', owns: [second + '/a.ts']})])));
+    assert.ok(errors.some(e => e.path === 'tasks.1.owns' && e.message.includes('겹칩니다')));
+  }
+});
