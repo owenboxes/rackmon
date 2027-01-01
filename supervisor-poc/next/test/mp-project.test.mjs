@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const modules = ['dispatch.mjs', 'supervisor.mjs', 'queue.mjs', 'qa-report.mjs',
@@ -34,9 +35,8 @@ syncBuiltinESMExports();
     const root = path.join(base, name);
     const here = path.join(root, 'supervisor-poc', ...(staged ? ['next'] : []));
     fs.mkdirSync(here, {recursive: true});
-    fs.mkdirSync(path.join(root, 'shared'));
     for (const file of modules) fs.copyFileSync(path.join(next, file), path.join(here, file));
-    fs.copyFileSync(path.resolve(next, '../../shared/model-settings.mjs'), path.join(root, 'shared/model-settings.mjs'));
+    copyModelSettings(root);
     fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}\n');
     const specFile = path.join(root, 'spec.json');
     const writeSpec = value => fs.writeFileSync(specFile, JSON.stringify(value));

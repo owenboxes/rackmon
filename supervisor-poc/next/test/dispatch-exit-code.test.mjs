@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {copyModelSettings, MODEL_SETTINGS_FILES} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 
@@ -16,12 +17,11 @@ function sandbox(t) {
   const agent = path.join(here, 't6-fixtures', 'agent.mjs');
   const home = path.join(project, 'home');
   const appdata = path.join(home, 'appdata');
-  const modelSettings = path.join('shared', 'model-settings.mjs');
   const index = path.join(here, 'tasks.jsonl');
-  for (const dir of [runDir, path.dirname(agent), path.join(project, 'shared'), appdata]) {
+  for (const dir of [runDir, path.dirname(agent), appdata]) {
     fs.mkdirSync(dir, {recursive: true});
   }
-  fs.copyFileSync(path.join(next, '../..', modelSettings), path.join(project, modelSettings));
+  copyModelSettings(project);
   for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs',
     'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));
@@ -30,8 +30,11 @@ function sandbox(t) {
   fs.writeFileSync(path.join(here, 'fixture', 'task.json'), JSON.stringify({
     id, title: 'dispatch exit fixture', project: '../../..', agent: 'codex', owns: [], checks: [],
   }));
-  const {size, mtimeMs} = fs.statSync(path.join(project, modelSettings));
-  const state = {before: [[modelSettings, size + ':' + mtimeMs]], cfgBefore: [null, null, null, null],
+  const snapshot = MODEL_SETTINGS_FILES.map(file => {
+    const {size, mtimeMs} = fs.statSync(path.join(project, file));
+    return [path.normalize(file), size + ':' + mtimeMs];
+  });
+  const state = {before: snapshot, cfgBefore: [null, null, null, null],
     baseCount: 0, tid: null, rework: 0};
   fs.writeFileSync(path.join(runDir, 'state.json'), JSON.stringify(state));
   fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify({task: id, status: 'INTERRUPTED'}));

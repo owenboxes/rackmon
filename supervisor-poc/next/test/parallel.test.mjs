@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {appServer} from './approval-fixture.mjs';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const fixtures = path.join(next, 't6-fixtures');
@@ -40,8 +41,7 @@ function sandbox(t) {
   }
   fs.mkdirSync(path.join(project, 'config'));
   for (const file of ['shared/run-usage.mjs', 'config/prices.json']) fs.copyFileSync(path.join(next, '../..', file), path.join(project, file));
-  const modelSettings = path.join('shared', 'model-settings.mjs');
-  fs.copyFileSync(path.join(next, '../..', modelSettings), path.join(project, modelSettings));
+  copyModelSettings(project);
   for (const file of ['supervisor.mjs', 'dispatch.mjs', 'queue.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs',
     'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/parallel-agent.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));

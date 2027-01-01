@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {checkQaScript, findBuildCheck, qaTypecheckSkip} from '../qa-static-check.mjs';
+import {copyModelSettings} from './copy-shared.mjs';
 
 for (const [rule, source] of [
   ['wait-for-function-string', "page.waitForFunction('document.querySelector(...)')"],
@@ -106,7 +107,7 @@ function qaFixture(t, {initial, fixed, build = false}) {
   for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-static-check.mjs', 'qa-report.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs']) {
     write(path.join(copy, file), fs.readFileSync(path.join(next, file)));
   }
-  write(path.join(project, 'shared/model-settings.mjs'), fs.readFileSync(path.join(next, '../../shared/model-settings.mjs')));
+  copyModelSettings(project);
   write(taskFile, JSON.stringify({
     id: 991234, title: 'QA fixture', project: '../../..', agent: 'codex', owns: [],
     checks: build ? [{name: 'build', npm: ['run', 'build']}] : [],

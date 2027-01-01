@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const spec = {
@@ -35,7 +36,7 @@ function fixture(t, settings = {}) {
     write(path.join(here, file), fs.readFileSync(path.join(next, file)));
   }
   for (const file of ['shared/run-usage.mjs', 'config/prices.json']) write(path.join(root, file), fs.readFileSync(path.join(next, '../..', file)));
-  write(path.join(root, 'shared/model-settings.mjs'), fs.readFileSync(path.join(next, '../../shared/model-settings.mjs')));
+  copyModelSettings(root);
   write(path.join(here, 't6-fixtures/original.mjs'), fs.readFileSync(path.join(next, 't6-fixtures/agent.mjs')));
   write(agent, `
     import fs from 'node:fs';

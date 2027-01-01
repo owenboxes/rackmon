@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import vm from 'node:vm';
 import {validate} from '../dispatch.mjs';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const fixtures = path.join(next, 't6-fixtures');
@@ -32,8 +33,7 @@ for (const mode of ['idle', 'total', 'pass', 'fail']) test(`check progress and s
   t.after(() => fs.rmSync(project, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}));
   const here = path.join(project, 'supervisor-poc', 'next');
   fs.mkdirSync(path.join(here, 't6-fixtures'), {recursive: true});
-  fs.mkdirSync(path.join(project, 'shared'));
-  fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(project, 'shared/model-settings.mjs'));
+  copyModelSettings(project);
   fs.copyFileSync(path.join(next, 'supervisor.mjs'), path.join(here, 'supervisor.mjs'));
   fs.copyFileSync(path.join(next, 'queue.mjs'), path.join(here, 'queue.mjs'));
   fs.copyFileSync(path.join(next, 'qa-report.mjs'), path.join(here, 'qa-report.mjs'));
