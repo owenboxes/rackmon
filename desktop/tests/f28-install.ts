@@ -1,115 +1,238 @@
 // Explicit real-install acceptance test. Never included in npm test or a product package.
+// In desktop/, from PowerShell (Git Bash's tar cannot read C: paths): node ../node_modules/tsx/dist/cli.mjs tests/f28-install.ts
+// Every install has a throwaway app id, names and folders. Old versions are built from their own sources, the new one from
+// a copy of this worktree (uncommitted changes included). F28_ONLY=id,id runs some scenarios; F28_KEEP=1 keeps the setups,
+// and F28_STAMP with F28_FEED_PORT (printed at the start) uses them again.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdtemp,mkdir,readFile,writeFile,cp,rm,readdir,stat} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,cp,rm,readdir,stat,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve,basename,relative,isAbsolute} from 'node:path';
+import {join,resolve,basename,dirname,relative,isAbsolute} from 'node:path';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
-import {_electron,type ElectronApplication} from 'playwright-core';
-import {snapshot} from './f28-safety.js';
+import {_electron,type ElectronApplication,type Page} from 'playwright-core';
+import {snapshot,installerGuid} from './f28-safety.js';
 import {extractFile} from '@electron/asar';
+import {PRODUCT} from '../product.js';
 const execute=promisify(execFile),root=resolve('..');
-const delay=()=>new Promise(done=>setTimeout(done,200));
+const delay=(ms=200)=>new Promise(done=>setTimeout(done,ms));
 async function wait<T>(get:()=>Promise<T>,ok:(v:T)=>boolean,ms=60000){const end=Date.now()+ms;while(Date.now()<end){try{const v=await get();if(ok(v))return v;}catch{}await delay();}throw Error('f28 bounded wait expired');}
-const run=async(file:string,args:string[],cwd?:string,env?:NodeJS.ProcessEnv)=>execute(file,args,{cwd,env,windowsHide:true,timeout:600000,maxBuffer:8*1024*1024});
+const run=async(file:string,args:string[],cwd?:string,env?:NodeJS.ProcessEnv)=>execute(file,args,{cwd,env,windowsHide:true,timeout:600000,maxBuffer:16*1024*1024});
 const ps=async(code:string)=>(await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',code])).stdout.trim();
+const exists=(path:string)=>stat(path).then(()=>true,()=>false);
 const before=await snapshot();assert.equal(before.folders,1,'locate production before installing');
-const dir=process.env.F28_REUSE??await mkdtemp(join(tmpdir(),'f28-accept-')),stamp=Number(process.env.F28_STAMP)||Date.now(),appId='org.agentworld.f28.'+stamp;
-const rel=relative(tmpdir(),dir);assert.ok(!isAbsolute(rel)&&!rel.startsWith('..')&&basename(dir).startsWith('f28-accept-'),'only an owned temporary directory may be removed');
-const oldName='Agent World f28 '+stamp,newName='Rakmo f28 '+stamp,dataName='agent-world-f28-'+stamp,profileName=dataName+'-desktop';
-const local=process.env.LOCALAPPDATA!,data=join(local,dataName),profile=join(local,profileName),parent=join(dir,'f28-programs'),oldInstall=join(parent,oldName),newInstall=join(parent,newName);
-const results:unknown[]=[],difference:unknown[]=[];let app:ElectronApplication|undefined,payload=Buffer.alloc(0);
-const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml'))res.end(`version: 0.4.2\nfiles:\n  - url: f28-update.exe\n    sha512: ${createHash('sha512').update(payload).digest('base64')}\n    size: ${payload.length}\npath: f28-update.exe\nsha512: ${createHash('sha512').update(payload).digest('base64')}\n`);else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
+const dir=await realpath(await mkdtemp(join(tmpdir(),'f28-accept-'))),stamp=Number(process.env.F28_STAMP)||Date.now(),appId='org.agentworld.f28.'+stamp;
+const rel=relative(await realpath(tmpdir()),dir);assert.ok(!isAbsolute(rel)&&!rel.startsWith('..')&&basename(dir).startsWith('f28-accept-'),'only an owned temporary directory may be removed');
+type Version='0.4.0'|'0.4.1'|'0.4.2';
+const names:Record<Version,string>={'0.4.0':'Agent World f28 '+stamp,'0.4.1':'Rakmo f28 '+stamp,'0.4.2':PRODUCT+' f28 '+stamp};
+assert.equal(new Set(Object.values(names)).size,3,'three different names');
+const sources={'0.4.0':'v0.4.0','0.4.1':'feat/app-shell','0.4.2':'copy of the worktree'};
+// Versions before 0.4.1 set no app id of their own, so their login entry has Electron's name; here a throwaway one.
+const legacy=appId+'-legacy';
+const dataName='agent-world-f28-'+stamp,profileName=dataName+'-desktop';
+const local=process.env.LOCALAPPDATA!,data=join(local,dataName),profile=join(local,profileName),updaterData=join(local,dataName+'-updater');
+const parent=join(dir,'f28-programs'),folderOf=(v:Version)=>join(parent,names[v]),exeOf=(v:Version)=>join(folderOf(v),names[v]+'.exe');
+const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
+const results:Record<string,unknown>[]=[];let app:ElectronApplication|undefined,payload=Buffer.alloc(0),changedProduction=false,seeds=0;
+const artifact=names['0.4.2'].replaceAll(' ','-')+'-0.4.2-Setup.exe';
+const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml')){const sha=createHash('sha512').update(payload).digest('base64');res.end(`version: 0.4.2\nfiles:\n  - url: ${artifact}\n    sha512: ${sha}\n    size: ${payload.length}\npath: ${artifact}\nsha512: ${sha}\n`);}else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
 await new Promise<void>(done=>server.listen(Number(process.env.F28_FEED_PORT)||0,'127.0.0.1',done));const address=server.address();assert.ok(address&&typeof address==='object');const feed='http://127.0.0.1:'+address.port+'/';
+console.log(JSON.stringify({stamp,feedPort:address.port}));
 const helper=join(dir,'f28-desktop.exe');
 const env={...process.env,PATH:[join(process.env.SystemRoot!,'System32'),process.env.SystemRoot!].join(';')};
-const guard=async()=>assert.deepEqual(await snapshot(),before,'STOP: production changed');
-async function build(version:string,tag:string,name:string){
- difference.push({version,source:tag,name,appId,dataFolder:dataName,profileFolder:profileName,packageName:'agent-world-f28-'+stamp,legacyLogin:version==='0.4.0'?'own app id':appId+'-legacy',feed:version==='0.4.0'?'none':'loopback-only test transport'});
- const saved=resolve('.cache/f28-reuse',stamp+'-'+version+'.exe');if(await stat(saved).then(()=>true,()=>false))return saved;
- const cached=join(dir,'f28-source-'+version,'desktop/release');const setup=(await readdir(cached).catch(()=>[])).find(n=>n.endsWith('-Setup.exe'));if(setup)return join(cached,setup);
- const copy=join(dir,'f28-source-'+version);await mkdir(copy);const archive=join(dir,'f28-'+version+'.tar');await run('git',['archive','--format=tar','--output='+archive,tag],root);await run('tar',['-xf',archive,'-C',copy]);
- // Install exact lockfiles for the old source; reuse already installed current dependencies otherwise.
+const guard=async()=>{const now=await snapshot(),changed=Object.keys(before).filter(key=>JSON.stringify(before[key])!==JSON.stringify(now[key]));if(changed.length){changedProduction=true;assert.fail('STOP: production changed: '+changed.join(', '));}};
+
+// ---- Builds
+function swap(text:string,from:string|RegExp,to:string){assert.ok(typeof from==='string'?text.includes(from):from.test(text),'test edit does not apply: '+from);return typeof from==='string'?text.replaceAll(from,()=>to):text.replace(from,()=>to);}
+async function copyWorktree(copy:string){
+ const files=(await run('git',['ls-files','-z','-co','--exclude-standard'],root)).stdout.split('\0').filter(Boolean);
+ for(const file of files){const from=join(root,file);if(!await stat(from).then(s=>s.isFile(),()=>false))continue;await mkdir(dirname(join(copy,file)),{recursive:true});await cp(from,join(copy,file));}
+}
+async function build(version:Version){
+ const name=names[version],saved=resolve('.cache/f28-reuse',stamp+'-'+version+'.exe');if(process.env.F28_STAMP&&await exists(saved))return saved;
+ const copy=join(dir,'f28-source-'+version);await mkdir(copy);
+ if(version==='0.4.2')await copyWorktree(copy);
+ else{const archive=join(dir,'f28-'+version+'.tar');await run('git',['archive','--format=tar','--output='+archive,sources[version]],root);await run('tar',['-xf',archive,'-C',copy]);}
+ // Install exact lockfiles for the oldest source; reuse already installed current dependencies otherwise.
  if(version==='0.4.0'){await run('cmd.exe',['/c','npm ci'],copy);await run('cmd.exe',['/c','npm ci'],join(copy,'desktop'));}
- else {await cp(join(root,'node_modules'),join(copy,'node_modules'),{recursive:true});await cp(resolve('node_modules'),join(copy,'desktop/node_modules'),{recursive:true});}
+ else{await cp(join(root,'node_modules'),join(copy,'node_modules'),{recursive:true});await cp(resolve('node_modules'),join(copy,'desktop/node_modules'),{recursive:true});}
  const edit=async(file:string,change:(text:string)=>string)=>{const path=join(copy,file);await writeFile(path,change(await readFile(path,'utf8')));};
- await edit('desktop/package.json',text=>{const pkg=JSON.parse(text);pkg.version=version;pkg.name='agent-world-f28-'+stamp;return JSON.stringify(pkg);});
+ await edit('desktop/package.json',text=>{const pkg=JSON.parse(text);assert.equal(pkg.version,version,'source version');pkg.name=dataName;return JSON.stringify(pkg);});
  await edit('desktop/main.ts',text=>{
-  text=text.replaceAll("'agent-world-desktop'",JSON.stringify(profileName)).replaceAll("'agent-world'",JSON.stringify(dataName));
-  if(version==='0.4.0')text=text.replace('const locked=',`app.setName(${JSON.stringify(name)});app.setAppUserModelId(${JSON.stringify(appId)});\nconst locked=`);
+  text=swap(swap(text,"'agent-world-desktop'",JSON.stringify(profileName)),"'agent-world'",JSON.stringify(dataName));
+  if(version==='0.4.0')text=swap(text,'const locked=',`app.setName(${JSON.stringify(name)});app.setAppUserModelId(${JSON.stringify(legacy)});\nconst locked=`);
   return text;
  });
- if(version==='0.4.0')await edit('desktop/package.ts',text=>text.replaceAll("'org.agentworld.desktop'",JSON.stringify(appId)).replaceAll("'Agent World'",JSON.stringify(name)).replace('Agent-World-${version}',name.replaceAll(' ','-')+'-${version}'));
+ if(version==='0.4.0')await edit('desktop/package.ts',text=>swap(swap(swap(text,"'org.agentworld.desktop'",JSON.stringify(appId)),"'Agent World'",JSON.stringify(name)),'Agent-World-${version}',name.replaceAll(' ','-')+'-${version}'));
  else{
-  await cp(resolve('installer.nsh'),join(copy,'desktop/installer.nsh'));
-  await edit('desktop/product.ts',text=>text.replace("'Rakmo'",JSON.stringify(name)).replace("'org.agentworld.desktop'",JSON.stringify(appId)));
+  await edit('desktop/product.ts',text=>swap(swap(text,/export const PRODUCT='[^'\n]*';/,`export const PRODUCT=${JSON.stringify(name)};`),/export const APP_ID='org\.agentworld\.desktop';/,`export const APP_ID=${JSON.stringify(appId)};`));
   // Explicit test-only feed exception; production source and package remain untouched.
-  await edit('desktop/update-feed.ts',()=>`export const RELEASES={provider:'generic' as const,url:${JSON.stringify(feed)}};\n`);
-  await edit('desktop/updater.ts',text=>text.replace("new URL(details.url).protocol!=='https:'",`!details.url.startsWith(${JSON.stringify(feed)})`));
-  await edit('desktop/installer.nsh',text=>text.replace('!define /ifndef LEGACY_LOGIN_NAME "electron.app.Electron"','!define /ifndef LEGACY_LOGIN_NAME "'+appId+'-legacy"'));
+  await edit('desktop/update-feed.ts',text=>{assert.ok(text.includes('RELEASES'));return `export const RELEASES={provider:'generic' as const,url:${JSON.stringify(feed)}};\n`;});
+  await edit('desktop/updater.ts',text=>swap(text,"new URL(details.url).protocol!=='https:'",`!details.url.startsWith(${JSON.stringify(feed)})`));
+  await edit('desktop/installer.nsh',text=>swap(text,'!define /ifndef LEGACY_LOGIN_NAME "electron.app.Electron"','!define /ifndef LEGACY_LOGIN_NAME "'+legacy+'"'));
+  await edit('desktop/background.ts',text=>swap(text,"OLD_LOGIN_NAME='electron.app.Electron'",'OLD_LOGIN_NAME='+JSON.stringify(legacy)));
  }
  await run(process.execPath,[join(copy,'node_modules/tsx/dist/cli.mjs'),'package.ts'],join(copy,'desktop'));
- const release=join(copy,'desktop/release');return join(release,(await readdir(release)).find(n=>n.endsWith('-Setup.exe'))!);
+ const release=join(copy,'desktop/release'),main=extractFile(join(release,'win-unpacked/resources/app.asar'),'build/main.cjs').toString();
+ assert.ok(main.includes(profileName)&&!/["']agent-world(-desktop)?["']/.test(main)&&!/["']org\.agentworld\.desktop["']/.test(main),'the built app has only throwaway identities');
+ const setup=join(release,(await readdir(release)).find(n=>n.endsWith('-Setup.exe'))!);
+ if(process.env.F28_KEEP){await mkdir(dirname(saved),{recursive:true});await cp(setup,saved);}
+ return setup;
 }
+let setups:Record<Version,string>;
+
+// ---- Installing and running
+/** First install, silent, into a chosen folder. */
 async function install(setup:string,folder:string){await guard();await run(helper,['/S','/D='+folder],undefined,{...env,F28_EXE:setup});await guard();}
-async function launch(folder:string,name:string){await guard();app=await _electron.launch({executablePath:helper,args:['--hidden'],env:{...env,F28_EXE:join(folder,name+'.exe')} as Record<string,string>,timeout:90000});const page=await app.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:/,{timeout:90000});await page.waitForLoadState('domcontentloaded');return page;}
-async function close(){if(app){await app.evaluate(({app})=>app.quit());await app.close().catch(()=>{});app=undefined;}await guard();}
-async function counts(folder:string,name:string){
- const n=await ps(`@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -eq '${name}' -or $_.DisplayName -like '${name} *'}).Count`);
- const physical=(await readdir(parent)).filter(n=>n===oldName||n===newName),folders=[];for(const n of physical)if(await stat(join(parent,n,n+'.exe')).then(()=>true,()=>false))folders.push(n);
- const login=await ps(`$v=(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue).'${appId}';if($v -eq '"${join(folder,name+'.exe')}" --hidden'){'correct'}else{'incorrect'}`);
- const links=Number(await ps(`$roots=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'));@($roots | ForEach-Object {Get-ChildItem -LiteralPath $_ -Recurse:($_.EndsWith('\\Programs')) -Filter '*.lnk'} | Where-Object {$_.Name -like '*f28*${stamp}*'}).Count`));
- console.log(JSON.stringify({stage:'counts',uninstallEntries:Number(n),folders:folders.length,login,links}));assert.equal(Number(n),1,'uninstall entries');assert.equal(folders.length,1,'app folders');assert.equal(physical.length,1,'rename leaves no empty old folder');assert.equal(login,'correct','login destination');assert.equal(links,2,'shortcuts');return {uninstallEntries:Number(n),appFolders:folders.length,emptyFolders:physical.length-folders.length,shortcuts:links,login};
+/** The setup run by a person: its wizard, no folder given. Returns what its dialogs said. */
+async function byHand(setup:string){
+ await guard();let out='';
+ try{out=(await run(helper,[],undefined,{...env,F28_EXE:setup,F28_WIZARD:'1'})).stdout;}
+ catch(error){const e=error as {code?:unknown;stdout?:string};assert.fail('setup wizard exit '+e.code+': '+(e.stdout??''));}
+ await guard();
+ return out.split(/\r?\n/).filter(line=>line.startsWith('dialog\t')).map(line=>line.split('\t').slice(1).join(' / ').replaceAll(dir,'<temporary>').slice(0,220));
 }
-try{
- await run('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+helper,resolve('tests/f28-desktop.cs')]);
- const [oldSetup,newSetup]=await Promise.all([build('0.4.0','v0.4.0',oldName),build('0.4.1','HEAD',newName)]);
- results.push({check:'build',status:'가능',differences:difference});
- await mkdir(parent,{recursive:true});await install(oldSetup,oldInstall);let page=await launch(oldInstall,oldName);
+async function launch(folder:string,name:string){await guard();app=await _electron.launch({executablePath:helper,args:['--hidden'],cwd:folder,env:{...env,F28_EXE:join(folder,name+'.exe')} as Record<string,string>,timeout:90000});const page=await app.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:/,{timeout:90000});await page.waitForLoadState('domcontentloaded');return page;}
+async function close(){if(app){await app.evaluate(({app})=>app.quit());await app.close().catch(()=>{});app=undefined;}await wait(processes,v=>v.length===0);await guard();}
+/** Only processes of the test's own program folder. The command line stays in PowerShell. */
+async function processes():Promise<{path:string;updated:boolean}[]>{
+ return JSON.parse(await ps(`ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {@{path=$_.ExecutablePath;updated=[bool]($_.CommandLine -match '(^| )--updated( |$)')}})`)||'[]');
+}
+async function stopTest(){
+ await ps(`Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue};exit 0`);
+ await wait(processes,v=>v.length===0);
+}
+const title=()=>wait(async()=>{const port=await readFile(join(data,'desktop-port'),'utf8');return (await (await fetch('http://127.0.0.1:'+port+'/')).text()).match(/<title>([^<]*)<\/title>/)![1]!;},Boolean,120000);
+
+// ---- What Windows holds of the test's installs, whatever name they have
+interface Found {uninstall:string[];links:{name:string;target:string}[];run:{name:string;value:string}[]}
+async function found():Promise<Found>{
+ return JSON.parse(await ps(`$u=@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -like '*f28 ${stamp}*'} | ForEach-Object {[string]$_.DisplayName});$sh=New-Object -ComObject WScript.Shell;$l=@(foreach($r in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){Get-ChildItem -LiteralPath $r -Recurse:($r.EndsWith('\\Programs')) -Filter '*.lnk' -File -ErrorAction SilentlyContinue | ForEach-Object {$t=$sh.CreateShortcut($_.FullName).TargetPath;if($_.Name -like '*f28 ${stamp}*' -or ($t -and $t.StartsWith('${parent}\\',[StringComparison]::OrdinalIgnoreCase))){@{name=$_.Name;target=$t}}}});$k=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue;$v=@($k.PSObject.Properties | Where-Object {$_.Name -like '*f28.${stamp}*' -or ([string]$_.Value).Contains('${parent}\\')} | ForEach-Object {@{name=$_.Name;value=[string]$_.Value}});ConvertTo-Json -Compress -Depth 4 -InputObject @{uninstall=$u;links=$l;run=$v}`));
+}
+/** One uninstall entry, one app folder, two shortcuts and (login) one login entry, all of this version's name. */
+async function counts(version:Version,login:string|null){
+ const f=await found(),name=names[version],exe=exeOf(version);
+ assert.deepEqual(f.uninstall,[name+' '+version],'uninstall entries');
+ assert.deepEqual(await readdir(parent),[name],'one app folder and no empty old folder');
+ assert.ok(await exists(exe),'the app is in it');
+ assert.deepEqual(f.links.map(l=>[l.name,l.target.toLowerCase()]),[[name+'.lnk',exe.toLowerCase()],[name+'.lnk',exe.toLowerCase()]],'desktop and Start menu shortcuts');
+ assert.deepEqual(f.run.map(r=>[r.name,r.value.toLowerCase()]),login?[[login,`"${exe}" --hidden`.toLowerCase()]]:[],'login start entry');
+ assert.equal(JSON.parse(extractFile(join(folderOf(version),'resources/app.asar'),'package.json').toString()).version,version,'installed version');
+ return {uninstallEntries:1,appFolders:1,emptyOldFolders:0,shortcutsToNewExe:2,loginEntry:login?(login===appId?'app id, this exe':'old name, this exe'):'none'};
+}
+async function uninstall(folder:string){
+ const exe=(await readdir(folder).catch(()=>[] as string[])).find(n=>/^Uninstall.*\.exe$/.test(n));
+ if(exe){await run(helper,['/S','_?='+folder],undefined,{...env,F28_EXE:join(folder,exe)});await rm(join(folder,exe),{force:true});await wait(()=>readdir(folder).catch(()=>[]),v=>v.length===0);}
+}
+async function clean(){
+ if(app){await app.close().catch(()=>{});app=undefined;}
+ await stopTest();
+ for(const version of Object.keys(names) as Version[])await uninstall(folderOf(version)).catch(()=>{});
+ await ps(`foreach($key in @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run')){foreach($n in @('${appId}','${legacy}')){Remove-ItemProperty $key -Name $n -ErrorAction SilentlyContinue}};exit 0`);
+ for(const folder of [parent,data,profile,updaterData])await rm(folder,{recursive:true,force:true,maxRetries:20,retryDelay:200});
+}
+async function reset(){await clean();assert.deepEqual(await found(),{uninstall:[],links:[],run:[]},'clean start');await mkdir(parent,{recursive:true});}
+
+// ---- The user's data
+async function read(page:Page,id:string){
+ const state=await page.evaluate(async id=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json());return {projects:JSON.stringify(projects),goals:JSON.stringify(goals),lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},id);
+ const window=await readFile(join(profile,'window.json'),'utf8').then(JSON.parse).catch(()=>({})) as {theme?:string};
+ return {project:state.projects.includes(id),finishedRecord:state.goals.includes('goal:f28-finished'),lang:state.lang,theme:state.theme,windowTheme:window.theme??null};
+}
+/** A clean install of an old version with a project, a finished record, language, theme and login start; left running. */
+async function seed(version:'0.4.0'|'0.4.1'){
+ await reset();const folder=folderOf(version),name=names[version];
+ await install(setups[version],folder);let page=await launch(folder,name);
  await app!.evaluate(({app})=>app.setLoginItemSettings({openAtLogin:true,path:process.execPath,args:['--hidden']}));
  // Create the project with the real API; credentials remain within the renderer.
- const repo=join(dir,'f28-project');await mkdir(repo);
- const project=await page.evaluate(async repo=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const response=await fetch('/api/projects',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-agent-world-token':token},body:JSON.stringify({name:'f28 project',rootCwd:repo})});if(!response.ok)throw Error('project create failed');return response.json();},repo);
- await page.evaluate(()=>{localStorage.setItem('agent-world.lang','en');localStorage.setItem('agent-world.theme','dark');});
+ const repo=join(dir,'f28-project-'+(++seeds));await mkdir(repo);
+ const project=await page.evaluate(async repo=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const response=await fetch('/api/projects',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-agent-world-token':token},body:JSON.stringify({name:'f28 project',rootCwd:repo})});if(!response.ok)throw Error('project create failed');return response.json();},repo) as {id:string};
  const own=join(data,'projects',createHash('sha256').update(project.id).digest('hex'),'goals');await mkdir(own,{recursive:true});
- const goal={id:'goal:f28-finished',tenant:'tenant:f28',text:'f28 finished record',check:[],base:'f28',order:1,status:'done',round:1,attempts:0,errors:[],replanned:false,answers:[],rows:[],usage:{calls:0,tokens:0,usd:0,partial:false}};
- await writeFile(join(own,'f28-finished.json'),JSON.stringify(goal));
- await close();await install(newSetup,oldInstall);page=await launch(newInstall,newName);
- const preserved=async()=>{const state=await page.evaluate(async id=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json());return {projects,goals,lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},project.id);assert.ok(JSON.stringify(state.projects).includes(project.id));assert.ok(JSON.stringify(state.goals).includes('goal:f28-finished'));return {project:true,finishedRecord:true,settingsKept:state.lang==='en'&&state.theme==='dark',lang:state.lang,theme:state.theme};};
- results.push({check:'closed rename',status:'가능',...await counts(newInstall,newName),...await preserved(),backend:true,finishedRecordSeeded:true});
- await page.evaluate(async()=>{localStorage.setItem('agent-world.lang','en');localStorage.setItem('agent-world.theme','dark');await (window as unknown as {agentWorldDesktop:{setTheme(value:string):Promise<void>}}).agentWorldDesktop.setTheme('dark');});
- await close();page=await launch(newInstall,newName);const restarted=await preserved();assert.equal(restarted.settingsKept,true);results.push({check:'0.4.1 restart preferences',status:'가능',...restarted});
- await close();
- // Reinstall the old baseline after removing only this identity, then repeat while running.
- const uninstall=async()=>{const files=await readdir(newInstall).catch(()=>[]);const exe=files.find(n=>/^Uninstall.*\.exe$/.test(n));if(exe){await run(helper,['/S','_?='+newInstall],undefined,{...env,F28_EXE:join(newInstall,exe)});await rm(join(newInstall,exe),{force:true});}await wait(()=>readdir(newInstall).catch(()=>[]),v=>v.length===0);};
- await uninstall();await rm(newInstall,{recursive:true,force:true});await install(oldSetup,oldInstall);page=await launch(oldInstall,oldName);await install(newSetup,oldInstall);app=undefined;page=await launch(newInstall,newName);results.push({check:'running rename',status:'가능',...await counts(newInstall,newName),...await preserved(),backend:true});
- const nextSetup=await build('0.4.2','HEAD',newName);payload=await readFile(nextSetup);
- const state=await page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();});
- results.push({check:'update downloaded',state});
- assert.equal((state as {phase:string}).phase,'downloaded','test feed download must complete');
- await page.evaluate(()=>void (window as unknown as {agentWorldDesktop:{installUpdate():Promise<unknown>}}).agentWorldDesktop.installUpdate());app=undefined;
- await wait(async()=>JSON.parse(extractFile(join(newInstall,'resources/app.asar'),'package.json').toString()).version,v=>v==='0.4.2',120000);
- await wait(async()=>{const port=await readFile(join(data,'desktop-port'),'utf8');return fetch('http://127.0.0.1:'+port+'/').then(r=>r.ok);},Boolean,120000);
- results.push({check:'update restart',status:'조건부',...await counts(newInstall,newName),installedVersion:'0.4.2',record:JSON.parse(await readFile(join(own,'f28-finished.json'),'utf8')).status,backend:true});
- await ps(`Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith('${newInstall}\\',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue};exit 0`);
- page=await launch(newInstall,newName);const upgraded=await preserved();assert.equal(upgraded.settingsKept,true);assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.4.2');results.push({check:'updated data and preferences',status:'가능',...upgraded});await close();
- await uninstall();await rm(newInstall,{recursive:true,force:true});await rm(data,{recursive:true,force:true});await rm(profile,{recursive:true,force:true});
- await ps(`Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${appId}' -ErrorAction SilentlyContinue;exit 0`);
- await install(newSetup,newInstall);page=await launch(newInstall,newName);await close();await uninstall();
- results.push({check:'fresh install/start/uninstall',status:'조건부',installFolderContents:await readdir(newInstall).catch(()=>[]),dataLeft:await stat(data).then(()=>true,()=>false),profileLeft:await stat(profile).then(()=>true,()=>false)});
- await guard();
-}catch(error){results.push({check:'stopped',status:'불가',reason:((error as Error).message.startsWith('Command failed:')?'external test command failed':(error as Error).message.replaceAll(dir,'<temporary>').replaceAll(root,'<workspace>'))});process.exitCode=1;}
+ await writeFile(join(own,'f28-finished.json'),JSON.stringify({id:'goal:f28-finished',tenant:'tenant:f28',text:'f28 finished record',check:[],base:'f28',order:1,status:'done',round:1,attempts:0,errors:[],replanned:false,answers:[],rows:[],usage:{calls:0,tokens:0,usd:0,partial:false}}));
+ await page.evaluate(async()=>{localStorage.setItem('agent-world.lang','en');localStorage.setItem('agent-world.theme','dark');await (window as unknown as {agentWorldDesktop?:{setTheme?(value:string):Promise<void>}}).agentWorldDesktop?.setTheme?.('dark');});
+ // A restart, so that the values are on disk before anything ends the app by force.
+ await close();page=await launch(folder,name);
+ const kept=await read(page,project.id);assert.ok(kept.project&&kept.finishedRecord,'seeded');
+ // 0.4.0 takes a new port, so a new web origin, at every start: it forgets language and theme by itself.
+ assert.deepEqual([kept.lang,kept.theme,kept.windowTheme],version==='0.4.0'?[null,null,null]:['en','dark','dark'],'settings after a restart of the old app');
+ return {page,id:project.id,kept,login:version==='0.4.0'?legacy:appId};
+}
+/** The new app, started by the test: its name, version, screen title and the data of before. */
+async function newApp(id:string,kept:unknown){
+ const page=await launch(folderOf('0.4.2'),names['0.4.2']);
+ assert.equal(await app!.evaluate(({app})=>app.getName()),names['0.4.2'],'new name');
+ assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.4.2');
+ assert.equal(await page.title(),PRODUCT,'window title');
+ const after=await read(page,id);assert.deepEqual(after,kept,'project, record, language and theme kept');
+ await close();return after;
+}
+
+// ---- Scenarios
+async function inApp(){
+ const old=await seed('0.4.1');const baseline=await counts('0.4.1',old.login);
+ payload=await readFile(setups['0.4.2']);
+ const state=await old.page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();}) as {phase:string};
+ assert.equal(state.phase,'downloaded','test feed download must complete');
+ await old.page.evaluate(()=>void (window as unknown as {agentWorldDesktop:{installUpdate():Promise<unknown>}}).agentWorldDesktop.installUpdate());app=undefined;
+ // The test starts nothing from here: the new app has to appear by itself.
+ const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf('0.4.2'))),180000);
+ assert.equal(await title(),PRODUCT,'the restarted app serves the new name');
+ const all=await processes();assert.ok(!all.some(p=>p.path.toLowerCase().startsWith((folderOf('0.4.1')+'\\').toLowerCase())),'nothing of the old app runs');
+ const after=await counts('0.4.2',old.login);
+ const startedWithUpdatedFlag=[...running,...all].some(p=>p.updated);
+ await stopTest();const kept=await newApp(old.id,old.kept);
+ return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.4.2',old.login),kept};
+}
+async function hand(version:'0.4.0'|'0.4.1',running:boolean){
+ const old=await seed(version);if(!running)await close();
+ const baseline=await counts(version,old.login);
+ assert.equal((await processes()).some(p=>same(p.path,exeOf(version))),running,'old app '+(running?'runs':'is closed')+' before setup');
+ const dialogs=await byHand(setups['0.4.2']);
+ if(running){await app!.close().catch(()=>{});app=undefined;}
+ assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names['0.4.2'])),'the setup names the new product: '+dialogs.join(' || '));
+ // The wizard has no "run the app" box (runAfterFinish: false), so nothing of the app runs when it ends.
+ assert.deepEqual(await processes(),[],'nothing of either app runs after the setup');
+ const kept=await newApp(old.id,old.kept);
+ // A login entry under the old name moves to the app id when the new app has started once.
+ return {dialogs,baseline,after:await counts('0.4.2',appId),kept};
+}
+async function fresh(){
+ await reset();const folder=folderOf('0.4.2'),name=names['0.4.2'];
+ await install(setups['0.4.2'],folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
+ const installed=await counts('0.4.2',null);await uninstall(folder);
+ const f=await found();assert.deepEqual(f,{uninstall:[],links:[],run:[]},'uninstall leaves no entry or shortcut');
+ assert.deepEqual(await readdir(folder).catch(()=>[]),[],'uninstall leaves no file');
+ return {installed,uninstalled:f,dataKept:await exists(data)};
+}
+const scenarios:[id:string,check:string,run:()=>Promise<object>][]=[
+ ['inapp','in-app update 0.4.1 to 0.4.2 under the new name',inApp],
+ ['closed','by hand, 0.4.1, app closed',()=>hand('0.4.1',false)],
+ ['running','by hand, 0.4.1, app running',()=>hand('0.4.1',true)],
+ ['closed40','by hand, 0.4.0, app closed',()=>hand('0.4.0',false)],
+ ['running40','by hand, 0.4.0, app running',()=>hand('0.4.0',true)],
+ ['fresh','fresh install, start and uninstall',fresh],
+];
+const reason=(error:unknown)=>{const message=(error as Error).message;return (message.startsWith('Command failed:')?'external test command failed, exit '+(error as {code?:unknown}).code:message).replaceAll(dir,'<temporary>').replaceAll(root,'<workspace>').slice(0,1500);};
+const report=(row:Record<string,unknown>)=>{results.push(row);console.log(JSON.stringify(row));};
+try{
+ await run('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+helper,resolve('tests/f28-desktop.cs')]);
+ const versions=Object.keys(names) as Version[],built=await Promise.all(versions.map(build));
+ setups=Object.fromEntries(versions.map((v,i)=>[v,built[i]!])) as Record<Version,string>;
+ report({check:'build',status:'가능',appId,dataFolder:dataName,versions:versions.map(version=>({version,source:sources[version],name:names[version]}))});
+ const only=process.env.F28_ONLY?.split(',');
+ for(const [id,check,scenario] of scenarios){
+  if(only&&!only.includes(id))continue;
+  try{report({check,status:'가능',...await scenario()});}
+  catch(error){if(changedProduction)throw error;report({check,status:'불가',reason:reason(error)});process.exitCode=1;}
+ }
+}catch(error){report({check:'stopped',status:'불가',reason:reason(error)});process.exitCode=1;}
 finally{
- if(app)await close().catch(()=>{});
- // Exact executable paths only; the production app is never selected by a process name.
- const targets=[oldInstall,newInstall].map(p=>p.replaceAll("'","''"));
- await ps(`Get-CimInstance Win32_Process | Where-Object {$p=$_.ExecutablePath;$p -and ($p.StartsWith('${targets[0]}\\',[StringComparison]::OrdinalIgnoreCase) -or $p.StartsWith('${targets[1]}\\',[StringComparison]::OrdinalIgnoreCase))} | ForEach-Object {Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}`);
- for(const folder of [oldInstall,newInstall]){const exe=(await readdir(folder).catch(()=>[])).find(n=>/^Uninstall.*\.exe$/.test(n));if(exe)await run(helper,['/S','_?='+folder],undefined,{...env,F28_EXE:join(folder,exe)}).catch(()=>{});}
- await ps(`Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '${appId}' -ErrorAction SilentlyContinue;exit 0`);
- for(const folder of [data,profile,join(local,'agent-world-f28-'+stamp+'-updater')])await rm(folder,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+ await clean().catch(error=>report({check:'cleanup',status:'불가',reason:reason(error)}));
  await new Promise<void>(done=>server.close(()=>done()));
- await guard();results.push({check:'production preservation',status:'가능',before,after:await snapshot()});
- await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:200});console.log(JSON.stringify(results));
+ const left={...await found(),registryKey:await ps(`Test-Path 'HKCU:\\Software\\${installerGuid(appId)}'`),processes:(await processes()).length};
+ report({check:'test installs removed',status:!left.uninstall.length&&!left.links.length&&!left.run.length&&left.registryKey==='False'&&!left.processes?'가능':'불가',...left});
+ try{await guard();report({check:'installed app untouched',status:'가능',before,after:await snapshot()});}
+ catch(error){report({check:'installed app untouched',status:'불가',reason:reason(error)});process.exitCode=1;}
+ await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:200}).catch(()=>report({check:'temporary folder',status:'불가',left:dir}));
 }
