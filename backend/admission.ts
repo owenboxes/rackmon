@@ -28,9 +28,34 @@ function dead(pid: number) {
   }
 }
 
-// 소유자 파일까지 채운 폴더를 한 번에 공개한다. 회수자가 겹쳐도 새 소유자의 파일은 지울 수 없다.
+const timedOut = () => new Error('예약 잠금을 기다리는 시간이 초과됐습니다. 실행 중인 프로그램을 확인하세요.');
+const turns = new Map<string, Promise<void>>();
+
+// 한 프로세스에서는 한 요청만 폴더를 확인하고 나머지는 여기서 기다린다. 여럿이 함께 확인하면 Windows에서 그 폴더의
+// 파일 호출이 100ms 넘게 멈춰, 뒤의 요청이 잠금 대기 시간을 넘긴다.
 async function lock(dir: string, timeoutMs: number) {
   const deadline = performance.now() + timeoutMs;
+  const ahead = turns.get(dir) ?? Promise.resolve();
+  let pass!: () => void;
+  const mine = new Promise<void>(done => {pass = done;});
+  const tail = ahead.then(() => mine);
+  turns.set(dir, tail);
+  void tail.then(() => {if (turns.get(dir) === tail) turns.delete(dir);});
+  const timer = new AbortController();
+  try {
+    await Promise.race([ahead, delay(timeoutMs, undefined, {signal: timer.signal}).then(() => {throw timedOut();})]);
+    const unlock = await lockFolder(dir, deadline);
+    return () => {try {unlock();} finally {pass();}};
+  } catch (error) {
+    pass();
+    throw error;
+  } finally {
+    timer.abort();
+  }
+}
+
+// 소유자 파일까지 채운 폴더를 한 번에 공개한다. 회수자가 겹쳐도 새 소유자의 파일은 지울 수 없다.
+async function lockFolder(dir: string, deadline: number) {
   const target = join(dir, 'admission.lock');
   const owner = process.pid + '-' + randomUUID();
   const staging = join(dir, owner);
@@ -40,7 +65,7 @@ async function lock(dir: string, timeoutMs: number) {
     if (performance.now() >= deadline) {
       unlinkSync(join(staging, owner));
       rmdirSync(staging);
-      throw new Error('예약 잠금을 기다리는 시간이 초과됐습니다. 실행 중인 프로그램을 확인하세요.');
+      throw timedOut();
     }
     try {
       renameSync(staging, target);
@@ -101,10 +126,15 @@ export class Admission {
     const file = join(this.dir, 'admission.json');
     try {
       const rows = this.read();
+      const before = JSON.stringify(rows);
       const result = change(rows);
-      const tmp = file + '.' + randomUUID();
-      writeFileSync(tmp, JSON.stringify(rows), {flush: true});
-      renameSync(tmp, file);
+      const content = JSON.stringify(rows);
+      // 거절은 아무것도 바꾸지 않는다. 그래도 쓰면 디스크 flush 동안 잠금을 쥐어 다른 요청이 시간을 넘긴다.
+      if (content !== before) {
+        const tmp = file + '.' + randomUUID();
+        writeFileSync(tmp, content, {flush: true});
+        renameSync(tmp, file);
+      }
       return result;
     } finally {
       unlock();

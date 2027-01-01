@@ -14,7 +14,7 @@ const FILE_LIMIT = 16 * 2 ** 20, SEND_LIMIT = FILE_LIMIT / 2, TEXT_LIMIT = 100_0
 /** Room left in the context for the answer. */
 const ANSWER_ROOM = 4096;
 /** A partial answer is written this often, so that a crash does not lose it. */
-const SAVE_EVERY = 500, IDLE = 300_000;
+const SAVE_EVERY = 500, SAVE_AGAIN_MAX = 30_000, IDLE = 300_000;
 
 type Stored = {version: 1; id: string; model: string; customName: string | null; lastUsedAt: string;
   /** The first message the model still gets. */
@@ -73,6 +73,8 @@ export interface LocalChatOptions {
 
 export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquireLocalTurn, now = () => new Date()}: LocalChatOptions) {
   const jobs = new Map<string, Job>(), queues = new Map<string, Promise<unknown>>();
+  /** Finished answers the file may not have yet. Read from here until a write works. */
+  const unsaved = new Map<string, Stored>();
   let holding = 0, closed = false;
   const file = (id: string) => join(dir, id + '.json');
   /** One thing at a time per chat, reads too, so that nothing reads a file that is about to change. */
@@ -102,11 +104,26 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
   }
   /** The text is taken now, and written after what was asked before. */
   const save = (chat: Stored) => {const content = JSON.stringify(chat); return serial(chat.id, () => write(chat.id, content));};
+  /** Writes what finish() left, unless a newer write has it already. Inside serial only. */
+  async function flush(id: string, chat: Stored) {
+    if (unsaved.get(id) !== chat) return;
+    await write(id, JSON.stringify(chat));
+    unsaved.delete(id);
+  }
+  /** Another program may hold the file for longer than write() waits: tries again, less and less often. */
+  function saveAgain(chat: Stored, wait = SAVE_EVERY) {
+    if (closed || unsaved.get(chat.id) !== chat) return;
+    setTimeout(() => void serial(chat.id, () => flush(chat.id, chat))
+      .catch(() => saveAgain(chat, Math.min(wait * 2, SAVE_AGAIN_MAX))), wait).unref();
+  }
 
   /** Inside serial only. null: no such chat; 'unreadable': leave the file as it is. */
   async function read(id: string): Promise<Stored | 'unreadable' | null> {
     const live = jobs.get(id);
     if (live) return live.chat;
+    // A copy: a change that then cannot be written must not stay.
+    const kept = unsaved.get(id);
+    if (kept) return structuredClone(kept);
     try {
       const info = await lstat(file(id));
       if (!info.isFile() || info.size > FILE_LIMIT) return 'unreadable';
@@ -152,7 +169,11 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
     if (jobs.get(job.chat.id) !== job) return Promise.resolve();
     Object.assign(job.answer, extra, {state});
     job.chat.lastUsedAt = now().toISOString();
-    const saved = save(job.chat);
+    const chat = structuredClone(job.chat);
+    // Before the job goes: what is shown stays, also when the file cannot be written now.
+    unsaved.set(chat.id, chat);
+    const saved = serial(chat.id, () => flush(chat.id, chat));
+    void saved.catch(() => saveAgain(chat));
     // After the save is queued: a reader comes behind it.
     jobs.delete(job.chat.id);
     job.abort.abort();
@@ -169,6 +190,8 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
   async function answer(job: Job) {
     const chat = job.chat, live = () => jobs.get(chat.id) === job;
     let release: (() => void) | undefined, idle: ReturnType<typeof setTimeout> | undefined, later: ReturnType<typeof setTimeout> | undefined;
+    // By the clock, not by the next piece: a model may pause for a long time. A save that fails is tried again.
+    const saveSoon = () => {later ??= setTimeout(() => {later = undefined; if (live()) void save(chat).catch(() => {if (live()) saveSoon();});}, SAVE_EVERY);};
     try {
       release = await acquire(job.abort.signal);
       holding++;
@@ -230,8 +253,7 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
         lines.forEach(line);
         if (!live()) return;
         if (last) break;
-        // By the clock, not by the next piece: a model may pause for a long time.
-        later ??= setTimeout(() => {later = undefined; if (live()) void save(chat).catch(() => {});}, SAVE_EVERY);
+        saveSoon();
       }
       line(rest);
       if (last?.error) return void await refusal(job, 200, String(last.error));
@@ -275,6 +297,7 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
       if (Buffer.byteLength(content) > SEND_LIMIT) throw new ChatError(409, 'FILE_LIMIT', '대화가 너무 깁니다. 새 대화를 시작하세요.');
       // Already inside this chat's turn, so written directly.
       await write(id, content);
+      unsaved.delete(id);
       const job: Job = {chat, answer: reply, abort: new AbortController(), phase: 'waiting'};
       jobs.set(id, job);
       const view = viewOf(chat);
@@ -290,15 +313,19 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
   const setName = (id: string, customName: string | null) => serial(id, async () => {
     const chat = await present(id);
     chat.customName = customName;
+    // Taken together with the text: an answer that ends during the write is not in it, and is still written.
+    const older = unsaved.get(id);
     await write(id, JSON.stringify(chat));
+    if (unsaved.get(id) === older) unsaved.delete(id);
   });
   const remove = (id: string) => serial(id, async () => {
     if (jobs.has(id)) throw busyChat();
     try {await unlink(file(id));}
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw absent();
-      throw new ChatError(503, 'WRITE_FAILED', '대화 파일을 지우지 못했습니다. 다시 시도하세요.');
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new ChatError(503, 'WRITE_FAILED', '대화 파일을 지우지 못했습니다. 다시 시도하세요.');
+      if (!unsaved.has(id)) throw absent();
     }
+    unsaved.delete(id);
     // A write the app did not finish (a crash) left its text beside the file.
     const left = (await readdir(dir)).filter(name => name.startsWith(`.${id}.`) && name.endsWith('.tmp'));
     try {await Promise.all(left.map(name => unlink(join(dir, name))));}
@@ -372,7 +399,11 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
   async function close() {
     closed = true;
     await Promise.all([...jobs.values()].map(job => broken(job).catch(() => {})));
+    // One last try for each answer the file does not have.
+    await Promise.all([...unsaved].map(([id, chat]) => serial(id, () => flush(id, chat)).catch(() => {})));
     await Promise.all(queues.values());
+    // A try that waits on its timer writes nothing after this.
+    unsaved.clear();
   }
   return {list, get, send, stop, rename: setName, remove, choices, request, close,
     /** Answers that run or wait, or still hold the local turn. */
