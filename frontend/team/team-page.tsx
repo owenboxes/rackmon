@@ -14,7 +14,7 @@ import {FlowCard, type AddMenu} from '../patch/flow-card.js';
 import {layoutFlow, readWay, wayId, type FlowBox} from '../patch/flow-layout.js';
 import {PHONE_MEDIA, useMedia} from '../patch/flow-map.js';
 import {FlowPanel} from '../patch/flow-panel.js';
-import {addReview, DIFFICULTY, lowerOf, removeModule, splitByDifficulty, teamCables, withoutTeams, type Wiring} from '../patch/logic.js';
+import {addReview, DIFFICULTY, lowerOf, removeModule, reviewerCandidates, splitByDifficulty, teamCables, withoutTeams, type Wiring} from '../patch/logic.js';
 import {cableName, explain, words as patchWords} from '../patch/words.js';
 import {Button, Confirm, Failed} from '../ui/index.js';
 import type {AgentEntry} from './ai-choice.js';
@@ -195,13 +195,12 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
   const direct = draft.teams.find(x => !lower.has(x.key)
     && draft.teams.some(y => (y.key === x.key || lower.get(y.key) === x.key) && parseFolders(y.folders).length > 0));
 
-  // A review of the chosen team, or of every team work comes to; its AI is another than theirs.
+  // A review of the chosen team, or of every team work comes to; its model is another than theirs.
   const unreached = new Set(layoutFlow(wiring, draft.teams.map(x => ({key: x.key, agents: x.members.length}))).unreached);
   const working = keys.filter(key => !unreached.has(key));
   const reviewed = team ? [team.key] : working.length ? working : keys;
-  const reviewers = (['antigravity', 'claude'] as const).map(agent => ({agent: agent as Agent, model: ''}))
-    .concat([defaultLocalModel(pickableLocal), ...pickableLocal.map(row => row.id)].filter(Boolean).map(model => ({agent: 'opencode' as Agent, model})),
-      models.filter(c => (c.provider === 'claude' || c.provider === 'antigravity') && c.modelId !== 'cli').map(c => ({agent: c.provider as Agent, model: c.modelId})))
+  const reviewers = reviewerCandidates({used: draft.teams.filter(x => reviewed.includes(x.key)).flatMap(x => x.members), catalog: models,
+    local: [defaultLocalModel(pickableLocal), ...pickableLocal.map(row => row.id)].filter(Boolean), running: catalog.data?.next})
     .filter(candidate => !isMissingAgent(candidate.agent));
   const reviewer = draft.teams.length && wiring.modules.length < 8 ? pickReviewer(draft, reviewed, reviewers) : null;
   // A saved sorting by difficulty only needs the goal again; a new one needs a team for the easy work.

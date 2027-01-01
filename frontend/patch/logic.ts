@@ -1,6 +1,7 @@
 // The flow as the screen edits it, saved as cables between nodes. Endpoints hold the team's key in the draft, which is its number once saved,
 // so a team that has no number yet takes cables too. The rules themselves are shared/patch.mjs.
-import type {Cable, Classify, Patch, Review} from '../../shared/patch.mjs';
+import type {Agent} from '../../shared/model-settings.mjs';
+import {sameModel, type Cable, type Classify, type Patch, type Review} from '../../shared/patch.mjs';
 import type {Lang} from '../i18n/dict.js';
 
 /** No modules and no cables means the default wiring, which is saved as no `patch` at all. */
@@ -194,6 +195,27 @@ export function setReviewTeam(wiring: Wiring, teams: string[], id: string, team:
   let next = send(wiring, passOf(team, false), chains.get(team)![0] ?? 'merge');
   for (const [node, to] of after) next = send(next, passOf(node, true), to);
   return next;
+}
+/** The reviewers to try, best first: an AI the teams do not use, else another model, named, of one they do, and a model
+ *  on this PC last. One that would run what a member runs, under the user's own default models, is left out. */
+export function reviewerCandidates({used, catalog, local, running = {}}: {
+  used: readonly {agent: Agent; model: string}[]; catalog: readonly {provider: string; modelId: string}[]; local: readonly string[];
+  running?: Partial<Record<Agent, {model: string}>>;
+}): {agent: Agent; model: string}[] {
+  const listed = (agent: Agent) => catalog.filter(c => c.provider === agent && c.modelId !== 'cli').map(c => c.modelId);
+  // A bare alias names no model. The current Sonnet comes first, a step below the usual Opus, then the other Opus and
+  // Sonnet. Fable costs more than any of them, so it is not chosen for the user while one is left; Haiku is last.
+  const claude = listed('claude').filter(id => id.startsWith('claude-'));
+  const current = ['sonnet', 'opus'].map(family => claude.find(id => id.includes(family)));
+  const rank = (id: string) => id.includes('haiku') ? 4 : id.includes('fable') ? 3 : current.includes(id) ? current.indexOf(id) : 2;
+  const models = (agent: Agent, ids: readonly string[]) => ids.map(model => ({agent, model}));
+  return [
+    ...(['antigravity', 'claude'] as const).filter(agent => !used.some(m => m.agent === agent)).map(agent => ({agent: agent as Agent, model: ''})),
+    ...models('claude', claude.sort((a, b) => rank(a) - rank(b))),
+    ...models('antigravity', listed('antigravity')),
+    ...models('opencode', [...new Set(local)]),
+  ].filter(({agent, model}) => !used.some(m => m.agent === agent &&
+    sameModel(agent, m.model || running[agent]?.model, model || running[agent]?.model)));
 }
 export const reviewLimit = (wiring: Wiring, id: string) => wiring.cables.find(c => c.from === id && c.out === 'back')?.limit ?? REVIEW_LIMIT;
 export const setReviewLimit = (wiring: Wiring, id: string, limit: number): Wiring =>

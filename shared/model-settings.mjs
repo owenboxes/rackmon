@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, unlink } from 'node:fs/promises';
 import { resolve as absolutePath } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DEFAULT_MODELS } from './default-models.mjs';
+
+export { DEFAULT_MODELS };
 
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const AGENTS = Object.freeze(['claude', 'codex', 'antigravity', 'opencode', 'copilot']);
 export const APP_DEFAULTS = Object.freeze({ version: 1, effort: 'medium', headerMode: 'fixed' });
-export const DEFAULT_MODELS = Object.freeze({
-  opencode: 'ornith-1.5:9b', copilot: 'cli', claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium',
-});
-
 export const DEFAULT_BY_WORK_TYPE = Object.freeze({
   dispatch: 'low',
   progress: 'low',

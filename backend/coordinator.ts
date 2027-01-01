@@ -18,7 +18,7 @@ import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
 import type {OrderView, QueueInfo} from '../shared/app-api.js';
 import {appendRun, count, emptyUsage, positive, priceUsage, row as record, totalTokens, type RunRecord} from '../shared/run-usage.mjs';
 import {supportedEfforts, validateModelId, type Effort, type ModelPolicy} from '../shared/model-settings.mjs';
-import {resolvePatch, reachableTeams, coordinatorTeams, subTeams, reviewsOf, type Classify, type ResolvedPatch} from '../shared/patch.mjs';
+import {resolvePatch, reachableTeams, coordinatorTeams, subTeams, reviewsOf, sameModel, type Classify, type ResolvedPatch} from '../shared/patch.mjs';
 import {effectiveLimits, type Org, type Team} from '../shared/org.mjs';
 
 export type Goal = {id: string; tenant: string; text: string; check: string[]; limits?: Task['limits']};
@@ -753,6 +753,27 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       (decision === 'pass' || reason.trim())) return {decision, reason: scrub(reason, 1000)};
   }
 
+  /** The AIs and models that worked on a task: the sessions it has, those another AI took over from, and every model
+   *  billed to its workers, also before a model change restarted it. A reviewer's own calls are not among them. */
+  function workers(r: Row): {cli: string; model: string}[] {
+    type Session = {role: string; cli?: string; model?: string};
+    const now = peek(r) as {agents?: Session[]; past?: Session[]} | undefined;
+    const roles = new Set<unknown>(r.agents.map(a => a.role));
+    const ids = new Set<unknown>([r.id, ...Array.from({length: r.restarts ?? 0}, (_, i) => restartId(r.id, i + 1))]);
+    let lines = '';
+    try {lines = readFileSync(join(storage, 'teams', 'runs.jsonl'), 'utf8');}
+    catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
+    const billed = lines.split('\n').flatMap(line => {
+      try {
+        const run = record(JSON.parse(line));
+        return ids.has(run.task) && roles.has(run.performedBy) ? [{cli: String(run.agent), model: String(run.model ?? '')}] : [];
+      } catch {return [];}
+    });
+    // A session without a CLI is the audit's own.
+    const sessions = [...now?.agents ?? r.agents, ...now?.past ?? []];
+    return [...sessions.flatMap(a => a.cli ? [{cli: a.cli, model: a.model ?? ''}] : []), ...billed];
+  }
+
   // The reviews between a team's result and the merge (spec: 검토 모듈). They stand in for neither the checks nor the approval.
   // 'pass': go on. 'again': sent back, so the task runs once more. 'held': nothing more happens to the task now.
   async function review(j: Job, r: Row, hash: string | undefined, changes: () => Diff): Promise<'pass' | 'again' | 'held'> {
@@ -784,6 +805,17 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       }
       const who = {role: 'role:review_' + hex(module.id).slice(0, 16), cli: module.agent as Parameters<Ask>[0]['cli'],
         ...await chosen(module, module.agent as 'claude')};
+      // The save rule knows only the settings of that day. What ran, and what would review now, are compared again.
+      let made: ReturnType<typeof workers>;
+      try {made = workers(r);}
+      catch {pause(j, '검토를 부르지 않았습니다. 이 과제에서 일한 AI의 기록을 읽지 못했습니다. 상태를 확인한 뒤 재개하세요.'); return 'held';}
+      const own = made.find(a => a.cli === module.agent && sameModel(module.agent, a.model, who.model));
+      if (own) {
+        pause(j, scrub(`검토를 부르지 않았습니다. "${module.name}"의 모델(${who.model})이 이 과제를 만든 모델(${own.model || who.model})과 같을 수 있어 통과로 치지 않습니다. ` +
+          (module.model ? '이 목표는 맡길 때의 검토 설정을 씁니다. 팀 구성에서 검토 모델을 바꾼 뒤 다시 맡기세요.'
+            : '채팅의 AI 설정에서 검토 AI의 기본 모델을 바꾼 뒤 재개하세요.'), 1000));
+        return 'held';
+      }
       const prompt = reviewPrompt(state, r, seen), calls: RunRecord[] = [];
       let verdict: ReturnType<typeof readReview>, problem = '';
       // An answer that cannot be read is no pass: asked once more, then the goal stops. The count is saved before each call.

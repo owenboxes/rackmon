@@ -1,10 +1,35 @@
 // Kept independent of org and model-settings: this module also runs in the browser.
+import {DEFAULT_MODELS} from './default-models.mjs';
+
 // AIs that can be asked for one answer without tools: classifiers, reviewers and the lead of a team with teams below it.
 const toolFree = ['claude', 'antigravity', 'opencode'];
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const copy = v => JSON.parse(JSON.stringify(v));
 const key = c => JSON.stringify([typeof c.from === 'string' ? c.from : null, typeof c.out === 'string' ? c.out : '']);
+
+// [name, version] of what would run under a model's name; null when the name does not say.
+function ran(agent, model) {
+  const id = String(!model || model === 'cli' ? DEFAULT_MODELS[agent] : model).toLowerCase();
+  if (agent === 'claude') {
+    const found = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-(\d{1,2}(?:-\d{1,2})?))?(?:-\d{8})?(?:\[[^\]]*\])?$/.exec(id);
+    return found && [found[1], found[2]];
+  }
+  // Antigravity's suffix is the effort. What runs under its orchestrator is not said.
+  if (agent === 'antigravity') return id.includes('orchestrator') ? null : [id.replace(/-(low|medium|high|xhigh|max)$/, '')];
+  if (agent === 'opencode') {
+    const name = id.replace(/^ollama\//, '');
+    return [name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest'];
+  }
+  return [id];
+}
+
+/** Whether two model names of one AI may run the same model. No name means the app's model for that AI. A Claude alias
+ *  is whatever version is current, so it is every version of its family. What cannot be told counts as the same. */
+export function sameModel(agent, a, b) {
+  const x = ran(agent, a), y = ran(agent, b);
+  return !x || !y || x[0] === y[0] && (!x[1] || !y[1] || x[1] === y[1]);
+}
 
 function expand(patch, teams) {
   const cables = copy(patch.cables).map(c => ({...c, normal: false}));
@@ -150,12 +175,18 @@ export function validatePatch(patch, tenant) {
   for (const id of [...tenant.teams.map(t => t.id), ...patch.modules.map(m => m.id)]) {
     if (reached.has(id) && !walk(forward, id).has('merge')) error('cables', `${id}에서 합치기에 닿을 수 없습니다. 끝을 합치기로 연결하세요.`);
   }
-  // Compare all producing roles, including results that pass through another review.
+  // A result is never reviewed by the model that made it. All producing roles count, also through another review.
   patch.modules.forEach((m, i) => {
     if (m.kind !== 'review') return;
-    for (const team of tenant.teams) if (walk(forward, team.id).has(m.id)) {
-      if ([team.coordinator, ...team.members].some(r => record(r) && r.agent === m.agent && (!r.model || !m.model || r.model === m.model))) error(`modules.${i}.agent`, '결과를 만든 팀과 다른 AI 또는 다른 모델의 검토자를 고르세요. 모델이 비어 있으면 같은 AI로 봅니다.');
+    const seen = new Set(), clashes = [];
+    for (const team of tenant.teams) if (walk(forward, team.id).has(m.id)) for (const role of [team.coordinator, ...team.members]) {
+      // The screen's draft lists its coordinator among the members too.
+      if (!record(role) || seen.has(role) || role.agent !== m.agent || !sameModel(m.agent, role.model, m.model)) continue;
+      seen.add(role);
+      clashes.push({team: team.id, role});
     }
+    if (clashes.length) errors.push({path: `modules.${i}.agent`, clashes,
+      message: '결과를 만든 팀과 다른 AI 또는 다른 모델의 검토자를 고르세요. 모델이 비어 있으면 앱의 기본 모델로 봅니다.'});
   });
   return errors;
 }
