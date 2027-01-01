@@ -802,7 +802,7 @@ test('exact model catalog and saved selections reach the next launch',async t=>{
  const initial=await(await get()).json();
  assert.deepEqual(initial.catalog.slice(6).map((entry:{modelId:string})=>entry.modelId),[
   'claude-opus-5-6','claude-sonnet-5-6','claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5',
-  'gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna',
+  'gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna',
   'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna',
   'gemini-4-neon-high','gemini-4-neon-xhigh','gemini-4-neon-medium','gemini-4-neon-low',
   'gemini-4-carbon-medium','gemini-4-carbon-high','gemini-4-carbon-low',

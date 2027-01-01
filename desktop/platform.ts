@@ -1,23 +1,19 @@
 // What differs between Windows and a mac in the window process, as plain functions of the platform. No electron import.
 import {posix,win32} from 'node:path';
+import {dataFolder,withToolPath} from '../backend/platform.js';
 
 /** userData keeps the window's own files; data is the service's. The names are the same on both systems. */
 export function dataFolders(platform:string,env:Record<string,string|undefined>,home:string){
- let base:string,path=posix;
  if(platform==='win32'){
   if(!env.LOCALAPPDATA)throw Error('사용자 데이터 폴더를 찾을 수 없어요.');
-  base=env.LOCALAPPDATA;path=win32;
- }else if(platform==='darwin')base=posix.join(home,'Library','Application Support');
- else throw Error('이 운영체제는 지원하지 않아요.');
- return {userData:path.join(base,'agent-world-desktop'),data:path.join(base,'agent-world')};
+ }else if(platform!=='darwin')throw Error('이 운영체제는 지원하지 않아요.');
+ // The service's folder is the one the backend uses by itself; the window's is beside it.
+ const data=dataFolder(platform,env,home),path=platform==='win32'?win32:posix;
+ return {userData:path.join(path.dirname(data),'agent-world-desktop'),data};
 }
-/**
- * A mac app opened by its icon gets only the system's folders in PATH, so the agents' programs would not be found.
- * The usual install folders are added after them; the user's shell is not run. Others (nvm, custom) are not found.
- */
+/** The backend's list of install folders for a mac app opened by its icon, and Homebrew's sbin after it. */
 export function toolPath(current:string|undefined,home:string):string{
- const usual=['/opt/homebrew/bin','/opt/homebrew/sbin','/usr/local/bin',posix.join(home,'.local','bin')];
- return [...new Set([...(current??'').split(':').filter(Boolean),...usual])].join(':');
+ return [...new Set([...withToolPath(current,'darwin',home).split(':'),'/opt/homebrew/sbin'])].join(':');
 }
 /** The backend always runs under a guard that ends its whole tree when the app is gone. rest: backend arguments. */
 export function guardCommand(platform:string,assets:string,app:number,rest:string[]){

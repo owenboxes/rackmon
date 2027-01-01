@@ -59,13 +59,13 @@ const organisation = (teams: AppTeam[]): AppOrg => ({version: 1, tenants: [{id: 
 const twoTeams = () => organisation([team('web', true, ['codex'], 'claude'), team('docs', false, ['claude'])]);
 
 // One agent of a running task works at a time (3.1): the first member, after a coordinator.
-function acting(status: TaskStatus, agents: Pick<AgentView, 'role' | 'cli' | 'model'>[]): AgentView[] {
+function acting(status: TaskStatus, agents: Pick<AgentView, 'role' | 'cli' | 'model' | 'effort'>[]): AgentView[] {
   const rest: Record<TaskStatus, AgentStatus> = {pending: 'idle', queued: 'idle', blocked: 'idle', running: 'idle', waiting: 'waiting',
     paused: 'waiting', 'needs-user': 'waiting', checked: 'done', landing: 'done', unchecked: 'done', applied: 'done',
     stopped: 'stopped', failed: 'failed'};
-  return agents.map(({role, cli, model}, i) => {
+  return agents.map(({role, cli, model, effort}, i) => {
     const works = status === 'running' && i === Math.min(1, agents.length - 1);
-    return {role, cli, model, status: works ? 'working' : rest[status], doing: works ? '파일을 고치고 있습니다.' : null};
+    return {role, cli, model, ...(effort !== undefined ? {effort} : {}), status: works ? 'working' : rest[status], doing: works ? '파일을 고치고 있습니다.' : null};
   });
 }
 
@@ -604,13 +604,14 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       return moved(p, g);
     },
     'POST /api/projects/:id/goals/:goal/tasks/:task/model': ({params, body}) => {
-      const {p, g} = target(params), t = taskOf(g, params.task!), input = fields(body, ['role', 'model', 'context', 'handoff']);
+      const {p, g} = target(params), t = taskOf(g, params.task!), input = fields(body, ['role', 'model', 'effort', 'context', 'handoff']);
       const agent = t.agents.find(a => a.role === input.role) ?? fail(400, 'INVALID', '역할과 모델을 확인하세요.');
       const handoff = input.handoff === 'claude' || input.handoff === 'codex' ? input.handoff : undefined;
       if (input.handoff !== undefined && !handoff) fail(400, 'INVALID', '역할과 모델을 확인하세요.');
       if (!validateModelId(handoff ?? agent.cli, input.model).ok) fail(400, 'INVALID', '역할과 모델을 확인하세요.');
       if (!['running', 'waiting', 'paused'].includes(t.status)) fail(409, 'NOT_RUNNING', '실행 중인 과제가 아닙니다.');
       agent.model = input.model as string;
+      if (input.effort !== undefined) agent.effort = input.effort as string;
       if (handoff) agent.cli = handoff;
       return moved(p, g);
     },

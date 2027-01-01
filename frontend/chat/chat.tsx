@@ -11,10 +11,11 @@ import {Button, Failed, Select} from '../ui/index.js';
 import type {LocalModelChoices} from '../../shared/conversations.js';
 import {common} from '../i18n/common.js';
 import {ApprovalCard} from './approval.js';
-import {LocalChat, ModelSelect} from './local.js';
-import {blockedBy, ChatProblem, createSender, drafts, droppedFront, historyItems, modelLabel, sessionDesk, trimOverlap, type Session} from './logic.js';
+import {LocalChat} from './local.js';
+import {blockedBy, ChatProblem, createSender, drafts, droppedFront, historyItems, sessionDesk, trimOverlap, type Session} from './logic.js';
 import {Messages} from './messages.js';
 import {words} from './words.js';
+import {ModelEffort, type Choice} from '../ui/model-effort.js';
 
 type Past = {items: ChatItem[]; cursor: string | null; state: 'ok' | 'loading' | 'unsupported' | 'unreadable'; error?: unknown};
 const MODEL_AGENT = {'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity'} as const;
@@ -130,11 +131,9 @@ function CliChat({conversation: id, choices, onLocal}:
   const settings = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
   const agent = MODEL_AGENT[provider];
   const model = settings.data?.policy.agents?.[agent]?.model ?? settings.data?.next[agent].model ?? 'cli';
-  const models = (settings.data?.catalog ?? []).filter(c => c.provider === agent).map(c => ({value: c.modelId, label: modelLabel(c, t.cliDefault)}));
-  if (!models.some(m => m.value === model)) models.push({value: model, label: model === 'cli' ? t.cliDefault : model});
-  async function chooseModel(value: string) {
+  async function chooseModel(value: Choice) {
     setProblem(null);
-    try {await api.call('POST /api/workplace/model-settings', {request: {kind: 'agent', agent, model: value}});}
+    try {await api.call('POST /api/workplace/model-settings', {request: {kind: 'agent', agent, model: value.model, effort: (value.effort || 'cli') as 'cli'}});}
     catch (error) {setProblem(errorText(error, lang));}
     await settings.reload();
   }
@@ -206,10 +205,17 @@ function CliChat({conversation: id, choices, onLocal}:
                 const why = blocked(p);
                 return {value: p.id, label: AI_NAMES[p.id] + (why ? ` (${t[why]})` : ''), disabled: !!why};
               })} />
-            <ModelSelect value={model} title={t.modelHint} cloud={models} cloudDisabled={!settings.data?.available}
-              // Only a new chat can still move to this PC.
-              local={id || session || sending ? [] : choices?.models ?? []}
-              onCloud={value => void chooseModel(value)} onLocal={onLocal} />
+            <ModelEffort label={t.model} agent={agent} model={model}
+              defaultModel={settings.data?.next[agent].model}
+              defaultEffort={settings.data?.policy.agents?.[agent]?.effort === undefined ? settings.data?.next[agent].effortArg ?? undefined : undefined}
+              effort={settings.data?.policy.agents?.[agent]?.effort ?? ''} catalog={settings.data?.catalog ?? []}
+              disabled={sending} cloudDisabled={!settings.data?.available} title={t.modelHint} onChange={value => {
+                if (value.model.startsWith('local:')) onLocal(value.model.slice(6)); else void chooseModel(value);
+              }}>
+              {!id && !session && !sending && !!choices?.models.length && <optgroup label={t.localModels}>
+                {choices.models.map(name => <option key={name} value={'local:'+name}>{name}</option>)}
+              </optgroup>}
+            </ModelEffort>
           </div>
           <span className="sp" />
           {answering ? <Button kind="sec" onClick={() => void stop()}>{t.stop}</Button>

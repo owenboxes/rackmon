@@ -84,10 +84,10 @@ export class HeaderChat {
   if(!this.modelContext||this.exitedState)return;
   if(this.options.personal)policy={...policy,headerClaude:{mode:'fixed'}};
   const {workType,taskKey}=this.modelContext;
-  const {modelArg}=resolve({agent:'claude',policy,workType,taskKey:taskKey??undefined});
+  const {modelArg,effortArg}=resolve({agent:'claude',policy,workType,taskKey:taskKey??undefined});
   if(!modelArg||modelArg===this.rejectedModel)return;
   this.rejectedModel=undefined;
-  if(modelArg===this.lastLaunch?.modelArg){this.pendingPolicy=undefined;return;}
+  if(modelArg===this.lastLaunch?.modelArg&&effortArg===this.lastLaunch?.effortArg){this.pendingPolicy=undefined;return;}
   this.pendingPolicy=policy;
   if(this.state==='busy'||this.phase!=='none'){
    this.note('모델 변경 대기 중이에요. 응답이 끝난 뒤 적용해요.');this.change(this.state);
@@ -250,7 +250,8 @@ export class HeaderChat {
   try{
    if(this.options.personal&&!this.options.persistSession){
     // The CLI cannot resume an ephemeral session. Wait for a correlated control response.
-    const {modelArg}=resolve({agent:'claude',policy:policy as ModelPolicy});
+    const {modelArg,effortArg}=resolve({agent:'claude',policy:policy as ModelPolicy});
+    if(effortArg!==this.lastLaunch?.effortArg)throw Error('현재 세션의 노력을 바꿀 수 없습니다.');
     if(!modelArg)throw Error();
     const id=randomUUID();
     this.control={id,policy,model:modelArg,timer:setTimeout(()=>this.stopSwitch(),10000)};

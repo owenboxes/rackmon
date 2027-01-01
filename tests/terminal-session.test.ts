@@ -1,7 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHmac} from 'node:crypto';
-import {mkdtemp,mkdir,writeFile,rm,symlink,appendFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,symlink,appendFile,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -14,7 +14,8 @@ async function until(check:()=>boolean){
  assert.ok(check(),'expected terminal change');
 }
 async function fixture(t:TestContext,provider:'codex'|'antigravity'='codex'){
- const dir=await mkdtemp(join(tmpdir(),'terminal-')),file=join(dir,'policy.json'),folder=join(dir,'sessions','2026','12','30');
+ // The real path: a CLI records the folder it really runs in, and records behind a link are refused.
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'terminal-'))),file=join(dir,'policy.json'),folder=join(dir,'sessions','2026','12','30');
  await mkdir(folder,{recursive:true});
  const policy=(model:string)=>writeFile(file,JSON.stringify({version:1,agents:{[provider]:{model}}}));
  await policy('old');

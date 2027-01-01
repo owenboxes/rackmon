@@ -2,9 +2,9 @@
 // Existing app connections only; no new dependencies.
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join, relative, resolve, isAbsolute, sep} from 'node:path';
+import {basename, dirname, join, relative, resolve, isAbsolute, sep} from 'node:path';
 import {Readable} from 'node:stream';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {fileURLToPath} from 'node:url';
@@ -59,11 +59,19 @@ export function aggregate(rows:any[]):Used {
 function save(file:string,value:unknown) {mkdirSync(dirname(file),{recursive:true});writeFileSync(file+'.tmp',JSON.stringify(value,null,2),{flush:true});renameSync(file+'.tmp',file);}
 function read(file:string):any {return JSON.parse(readFileSync(file,'utf8'));}
 function inside(parent:string,path:string) {const rel=relative(resolve(parent),resolve(path));return rel===''||(!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel));}
+// Where a path that may not exist yet really is: links are followed in the part that does. A link to nowhere throws.
+function realPlace(path:string):string {
+  try{lstatSync(path);}
+  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT'||dirname(path)===path)throw error;return join(realPlace(dirname(path)),basename(path));}
+  return realpathSync(path);
+}
 function safeRoot(root:string) {
-  const product=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
-  if(inside(product,root)||!inside(realpathSync(tmpdir()),root)) throw Error('Output must be separate under system temp.');
-  mkdirSync(root,{recursive:true});
-  if(!inside(realpathSync(tmpdir()),realpathSync(root))||inside(product,realpathSync(root)))throw Error('Unsafe output junction.');
+  const product=realpathSync(fileURLToPath(new URL('..',import.meta.url))),temp=realpathSync(tmpdir());
+  // Real places on both sides (the temporary folder of macOS is behind a link), and before anything is made.
+  const place=realPlace(resolve(root));
+  if(inside(product,place)||!inside(temp,place)) throw Error('Output must be separate under system temp.');
+  mkdirSync(place,{recursive:true});
+  if(!inside(temp,realpathSync(root))||inside(product,realpathSync(root)))throw Error('Unsafe output junction.');
 }
 function git(repo:string,...args:string[]) {
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)));

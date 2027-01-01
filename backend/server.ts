@@ -56,6 +56,8 @@ export interface Options extends Partial<SupervisorActionsOptions> { store: Worl
   runtime?:RuntimeManager; staticRoot?:string; supervisorRequestsFile?:string; userApproval?:UserApproval; approvalDataRoot?:string; approvalEndpointRoot?:string; devMiddleware?: (req: any, res: any, next: () => void) => void;
   sessionHistoryRoots?: {claude?: string; codex?: string};
   agentUpdates?: AgentUpdates;
+  /** Replaced in tests only. */
+  agents?: typeof listAgents;
 }
 export interface SupervisorHandle {
   state:SupervisorState; actions:SupervisorActions|null; requests:SupervisorRequests|null;
@@ -68,7 +70,7 @@ function scopedFile(file:string,projectId:string|null){
   if(!validProjectId(projectId))throw Error('Invalid project');
   return join(dirname(file),'projects',projectId,basename(file));
 }
-export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,localChat,agentUpdates }: Options): WorldServer {
+export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,localChat,agentUpdates,agents=listAgents }: Options): WorldServer {
   const token = randomBytes(32).toString('hex');
   const configuredRoots = sessionHistoryRoots ?? {claude: claudeTokenRoot(process.env), codex: codexTokenRoot(process.env)};
   const historyRoots = {claude: configuredRoots.claude, codex: configuredRoots.codex};
@@ -295,7 +297,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
     catch { return json(400, { error: '잘못된 요청 주소' }); }
     const path = url.pathname;
     try {
-      if (req.method === 'GET' && path === '/api/agents') return json(200, await listAgents());
+      if (req.method === 'GET' && path === '/api/agents') return json(200, await agents());
       // Inspect the raw request target before URL normalisation can erase dot segments.
       const supervisorPath = (req.url || '').split('?')[0];
       if(conversationRequest&&await conversationRequest(req,res,supervisorPath,url.searchParams,token))return;

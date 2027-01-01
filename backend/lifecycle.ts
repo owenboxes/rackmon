@@ -1,6 +1,6 @@
 import {dataFolder,withToolPath} from './platform.js';
 import { resolve,join,dirname } from 'node:path';
-import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,stat,realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createLocalModels} from './local-models.js';
 import {createLocalChat} from './local-chat.js';
@@ -9,7 +9,8 @@ import type {createGoalApi} from './goal-api.js';
 import {createProjectApi,projectData} from './project-api.js';
 import {createTeamApi,type TeamApi} from './team-api.js';
 import { WorldStore } from './store.js';
-import { RuntimeManager, type RuntimeOptions } from './runtime.js';
+import { RuntimeManager, sameFolder, type RuntimeOptions } from './runtime.js';
+import {normalizeProjectRoot} from '../shared/workplace.js';
 import { createWorldServer, type Options } from './server.js';
 import { limitedErrorLog } from './crash-log.js';
 export interface StartOptions {
@@ -43,18 +44,32 @@ export async function startWorld(options:StartOptions){
   }
   const runtime=new RuntimeManager({defaultCwd:empty,providers:options.providers,layoutFile:options.layoutStore==='project'?join(appData,'workplace.json'):options.layoutFile??join(appData,'workplace.json'),layoutStore:'app-data',hookScript:options.hookScript,agySettingsFile:options.agySettingsFile,onboarding:options.onboarding,errorLog});
   await runtime.initialize();
-  if(options.projectRoot&&!runtime.projectList().some(p=>resolve(p.rootCwd)===resolve(options.projectRoot!)))await runtime.addProject({name:'프로젝트',rootCwd:resolve(options.projectRoot)});
+  // A project keeps the real path of its folder, and the start folder may be given through a link (/var on macOS).
+  const folderKey=async(path:string)=>normalizeProjectRoot(await realpath(path).catch(()=>resolve(path)));
+  let startProject:ReturnType<typeof runtime.projectList>[number]|undefined;
+  if(options.projectRoot){
+    const folder=resolve(options.projectRoot);
+    const find=async()=>{
+      const key=await folderKey(folder);
+      for(const project of runtime.projectList())if(await folderKey(project.rootCwd)===key||await sameFolder(project.rootCwd,folder))return project;
+      return undefined;
+    };
+    startProject=await find();
+    if(!startProject){await runtime.addProject({name:'프로젝트',rootCwd:folder});startProject=await find();}
+  }
+  // As text, now: a project that moves to another folder later is no longer the start folder's.
+  const startRoot=startProject&&resolve(startProject.rootCwd);
   const liveTeams=new Set<TeamApi>();
   const projects=createProjectApi(runtime,appData,team=>{
     const api=createTeamApi(options.goals?{...team,goals:options.goals}:team),close=api.close.bind(api);liveTeams.add(api);
     api.close=()=>{liveTeams.delete(api);return close();};return api;
   },model=>models.prepareModel(model),options.acpEvent);
-  const teams=options.projectRoot?projects.forProject(runtime.projectList().find(p=>resolve(p.rootCwd)===resolve(options.projectRoot!))!):undefined;
+  const teams=startProject?projects.forProject(startProject):undefined;
   // Nothing is asked of a model server until the screen or a team needs it.
   const models=createLocalModels({data:join(appData,'models'),busy:()=>projects.activityCount()+localChat.active(),organisations:()=>runtime.projectList().map(project=>{
     // The start folder may keep its settings in its own data folder, as createProjectApi's forProject does.
     const own=join(projectData(appData,project.id),'org','org.json'),old=join(project.rootCwd,'data','org','org.json');
-    const legacy=options.projectRoot&&resolve(project.rootCwd)===resolve(options.projectRoot)&&!existsSync(own)&&existsSync(old);
+    const legacy=startRoot!==undefined&&resolve(project.rootCwd)===startRoot&&!existsSync(own)&&existsSync(old);
     return {project:project.name,file:legacy?old:own};
   })});
   const localChat=createLocalChat({dir:join(appData,'local-chats'),models});

@@ -20,7 +20,7 @@ const plan={summary:'작업',coverage:[{request:'작업',tasks:['task:a']}],task
 const org={version:1,tenants:[{id:'tenant:a',name:'시험',topCoordinator:{id:'role:top',kind:'top',agent:'claude'},teams:[{id:'team:a',name:'시험',container:false,owns:['src'],members:[{id:'role:dev',kind:'worker',agent:'opencode',model:'ornith-1.5:9b'}]}]}]};
 async function fixture(prepare:(name:string)=>Promise<{name:string;context:number}>){
  const root=await mkdtemp(join(tmpdir(),'local-team-')),repo=join(root,'repo'),app=join(root,'app');await mkdir(repo);await mkdir(join(repo,'src'));await writeFile(join(repo,'src','a.mjs'),'export const a=0;');
- const git=(...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:repo,stdio:'ignore'});git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@localhost','commit','-qm','initial');
+ const git=(...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:repo,stdio:'ignore'});git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@localhost');git('add','.');git('commit','-qm','initial');
  const runtime=new RuntimeManager({layoutFile:join(app,'layout.json'),providers:[],onboarding:{gate:false}});await runtime.initialize();const project=await runtime.addProject({name:'시험',rootCwd:repo});
  let service:{prepareModel:typeof prepare}|undefined;const names:string[]=[];
  const ask:Ask=async(_who,_text,schema)=>'tasks' in (schema as {properties:object}).properties?{ok:true,value:plan}:{ok:false,reason:'시험에서 호출하지 않습니다.'};
@@ -46,7 +46,7 @@ test('live local wait reason reaches goal without releasing a team slot and clea
 });
 test('the started app connects team turns to its own model service',async t=>{
  const root=await mkdtemp(join(tmpdir(),'local-world-')),repo=join(root,'repo');await mkdir(join(repo,'src'),{recursive:true});await writeFile(join(repo,'src','a.mjs'),'export const a=0;');
- const git=(...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:repo,stdio:'ignore'});git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@localhost','commit','-qm','initial');
+ const git=(...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:repo,stdio:'ignore'});git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@localhost');git('add','.');git('commit','-qm','initial');
  // A model server with no downloaded model: only the app's own service asks it.
  const real=globalThis.fetch;let asked=0;t.mock.method(globalThis,'fetch',(input:string|URL|Request,init?:RequestInit)=>String(input).startsWith('http://127.0.0.1:11434/')?(asked++,Promise.resolve(new Response('{"models":[]}'))):real(input,init));
  const ask:Ask=async(_who,_text,schema)=>'tasks' in (schema as {properties:object}).properties?{ok:true,value:plan}:{ok:false,reason:'시험에서 호출하지 않습니다.'};

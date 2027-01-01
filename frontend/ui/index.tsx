@@ -1,5 +1,5 @@
 // The few pieces every screen uses. All are native controls, so the keyboard works without extra code.
-import {useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode} from 'react';
+import {createElement, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {useApp, useWords} from '../core/context.js';
 import {errorText} from '../core/client.js';
@@ -40,11 +40,13 @@ export function FolderButton({start, picked, failed: broke, kind = 'sec'}:
     {failed && <span role="alert" className="err sm">{words.pickFailed}</span>}
   </div>;
 }
-export type Option = {value: string; label: string; disabled?: boolean};
-export function Select({label, value, options, onChange, disabled, title}:
-  {label: string; value: string; options: Option[]; onChange(value: string): void; disabled?: boolean; title?: string}) {
-  return <select aria-label={label} title={title} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
-    {options.map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}</select>;
+export type Option = {value: string; label: string; disabled?: boolean; title?: string};
+export function Select({label, value, options, onChange, disabled, title, children, prefix}:
+  {label: string; value: string; options: Option[]; onChange(value: string): void; disabled?: boolean; title?: string; children?: ReactNode; prefix?: string}) {
+  const select = <select aria-label={label} title={title} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
+    <button type="button" className="select-face">{createElement('selectedcontent')}</button>
+    {options.map(o => <option key={o.value} value={o.value} title={o.title} disabled={o.disabled}>{o.label}</option>)}{children}</select>;
+  return prefix ? <label className="select-prefix" data-disabled={disabled || undefined}><span className="select-prefix-name" aria-hidden="true">{prefix}</span>{select}</label> : select;
 }
 /** A row whose body opens in place. */
 export function EditRow({label, summary, action, children}: {label: ReactNode; summary?: ReactNode; action?: string; children: ReactNode}) {
