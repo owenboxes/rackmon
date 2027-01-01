@@ -1,4 +1,5 @@
 import type {Agent, Effort} from './model-settings.mjs';
+import type {Patch} from './patch.mjs';
 
 export const RELATIONS: readonly ['hasTeam', 'topCoordinator', 'coordinator', 'hasMember', 'owns',
   'performedBy', 'basedOn', 'learnedFrom', 'supersedes', 'partOf', 'dependsOn'];
@@ -40,6 +41,7 @@ export interface Team {
   approvals?: Approvals;
 }
 export interface Tenant {
+  patch?: Patch;
   id: string;
   name: string;
   preset?: Preset;
