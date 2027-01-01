@@ -24,7 +24,7 @@ if(p.includes('WAIT')){const child=require('child_process').spawn(process.execPa
 if(p.includes('LIMIT'))emit({type:'error',error:{type:'rate_limit_error'}});
 else if(p.includes('LOGINFAIL')){process.stderr.write('authentication required');emit({type:'turn.failed',error:{message:'login required'}})}
 else{if(!p.includes('NOEDIT'))fs.writeFileSync('result.txt',p.includes('second')?'second':'first');
-if(c)emit({type:'assistant',message:{content:[{type:'text',text:p.includes('수정이 필요하면')&&!p.includes('[revision]')?'REWORK writer\\n[revision] revise':'PASS'}]}});
+if(c)emit({type:'assistant',message:{content:[{type:'text',text:p.includes('수정이 필요하면')&&!p.includes('[revision]')?'REWORK '+(/작업자 ID: ([A-Za-z0-9_:-]+)/.exec(p)?.[1]??'2')+'\\n[revision] revise':'PASS'}]}});
 if(p.includes('ENDFAIL'))process.exit(0);
 emit(c?{type:'result',subtype:'success',is_error:false,session_id:a.includes('--resume')?a[a.indexOf('--resume')+1]:a[a.indexOf('--session-id')+1],usage:{input_tokens:2,output_tokens:3,cache_read_input_tokens:0,cache_creation_input_tokens:0},total_cost_usd:0.001}:{type:'turn.completed',usage:{input_tokens:2,output_tokens:3,cached_input_tokens:0}})}process.exit(0)} `);
   const task:HostTask={id:'host-test',tenant:'local',team:'one',base:'a'.repeat(40),owns:['result.txt'],check:[],agents:[{role:'writer',cli:'codex',model:'gpt-6.1-sol',effort:'low',prompt:'edit'}]};

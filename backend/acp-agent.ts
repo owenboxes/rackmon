@@ -14,7 +14,9 @@ export async function permittedPath(folder:string,owns:string[],path:unknown,edi
   return !edit||owns.some(p=>inside(root,resolve(root,p))&&inside(resolve(root,p),target));
  }catch{return false;}
 }
-export type AcpEvent={type:'permission';kind:string;allowed:boolean;outside:boolean;inputPath:'absolute'|'relative'|'missing';locations:number}|{type:'turn';stopReason:string};
+// OpenCode 2.7.0 sends the tool's name, or for a permission without a tool only a title. Only these words are kept.
+const TOOL_NAMES=new Set(['read','edit','write','patch','apply_patch','glob','grep','list','bash','shell','task','subagent','skill','lsp','todowrite','todoread','question','webfetch','websearch','codesearch','external_directory','doom_loop','plan_enter','plan_exit','invalid']);
+export type AcpEvent={type:'permission';kind:string;name:string|null;allowed:boolean;outside:boolean;inputPath:'absolute'|'relative'|'missing';locations:number}|{type:'turn';stopReason:string};
 type Options={folder:string;owns:string[];timeout?:number;signal?:AbortSignal;event?:(event:AcpEvent)=>void};
 /** One bounded JSON-RPC connection. Never logs frames or agent errors. Host owns process-tree cleanup. */
 export class AcpClient{
@@ -48,7 +50,8 @@ export class AcpClient{
     const allow=this.confirmed&&pathsOk&&((kind==='read'||kind==='edit')||kind==='search');
     if(!allow){if(kind==='execute')this.refusedCommands++;else if(kind!=='search'||(locations.length>0&&!pathsOk))this.denied=true;}
     const outside=(await Promise.all(locations.map(async l=>{try{return !inside(await realpath(this.options.folder),await canonical(String(row(l).path)));}catch{return false;}}))).some(Boolean);
-    this.options.event?.({type:'permission',kind:typeof kind==='string'&&['read','edit','search','execute'].includes(kind)?kind:'unknown',allowed:allow,outside,inputPath:typeof inputPath==='string'?(isAbsolute(inputPath)?'absolute':'relative'):'missing',locations:Math.min(locations.length,2048)});
+    const name=[tool.name,tool.title].find((v):v is string=>typeof v==='string'&&TOOL_NAMES.has(v))??null;
+    this.options.event?.({type:'permission',kind:typeof kind==='string'&&['read','edit','search','execute'].includes(kind)?kind:'unknown',name,allowed:allow,outside,inputPath:typeof inputPath==='string'?(isAbsolute(inputPath)?'absolute':'relative'):'missing',locations:Math.min(locations.length,2048)});
     const choice=(Array.isArray(p.options)?p.options:[]).find(o=>row(o).kind===(allow?'allow_once':'reject_once'));
     result={outcome:choice&&typeof row(choice).optionId==='string'?{outcome:'selected',optionId:row(choice).optionId}:{outcome:'cancelled'}};
    }else if(x.method==='terminal/create'){

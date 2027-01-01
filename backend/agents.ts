@@ -21,9 +21,9 @@ export function findAgent(id:keyof typeof ACP_AGENTS):AcpProgram|null{
  }
  for(const folder of (process.env.PATH??'').split(process.platform==='win32'?';':':')){if(!folder)continue;const file=join(folder,process.platform==='win32'?'opencode.exe':'opencode');if(existsSync(file))return {file,args:[...info.args]};}return null;
 }
-export async function listAgents():Promise<{agents:AgentInfo[]}>{return {agents:await Promise.all((Object.keys(ACP_AGENTS) as (keyof typeof ACP_AGENTS)[]).map(async id=>{
- const info=ACP_AGENTS[id],program=findAgent(id);let version:string|null=null;
- if(program)try{const args=id==='copilot'?program.args.slice(0,1):[];const r=await execute(program.file,[...args,'--version'],{shell:false,windowsHide:true,timeout:10000,maxBuffer:4096,env:childEnvironment()});version=r.stdout.match(/\d+\.\d+\.\d+/)?.[0]??null;}catch{}
+export async function listAgents(find=findAgent,run:(file:string,args:string[],options:{shell:false;windowsHide:true;timeout:number;maxBuffer:number;env:NodeJS.ProcessEnv})=>Promise<{stdout:string}>=execute):Promise<{agents:AgentInfo[]}>{return {agents:await Promise.all((Object.keys(ACP_AGENTS) as (keyof typeof ACP_AGENTS)[]).map(async id=>{
+ const info=ACP_AGENTS[id],program=find(id);let version:string|null=null;
+ if(program)try{const args=id==='copilot'?program.args.slice(0,1):[];const r=await run(program.file,[...args,'--version'],{shell:false,windowsHide:true,timeout:10000,maxBuffer:4096,env:id==='copilot'?agentEnvironment(id,''):childEnvironment()});version=r.stdout.match(/\d+\.\d+\.\d+/)?.[0]??null;}catch{}
  return {id,name:info.name,installed:!!program,version,verdict:version===info.version?info.verdict:'partial',models:info.models,
   note:{ko:id==='copilot'?'직접 파일을 쓰므로 합치기 전 확인이 필요합니다. 비용은 알 수 없습니다.':'로컬 모델 전환을 확인한 뒤 실행합니다.',en:id==='copilot'?'Writes directly; changes require review before merging. Cost is unknown.':'Runs only after the local model selection is confirmed.'}};
  }))};}

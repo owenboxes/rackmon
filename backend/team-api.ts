@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {configuredTask, createRunner, type Task, type TeamRunner} from './agent-runner.js';
 import {createGoalApi, type GoalApi, type ProjectSettings} from './goal-api.js';
 import {judgedRuns, landingFolder, type HostRunner} from './coordinator.js';
-import {createHostRunner} from './host-runner.js';
+import {createHostRunner,type Deps as HostDeps} from './host-runner.js';
 import {identifier} from './agent-runner-cli.js';
 import {readOrg} from './org-store.js';
 import {summarizeRuns, validateRun, type RunRecord} from './run-records.js';
@@ -49,8 +49,8 @@ function submitted(value: unknown): Task {
 
 // goals: the goal routes share this server's runner. Callers that inject a partial runner get none.
 export function createTeamApi({repo, data=join(repo,'data'), admissionData=data, runner: injected, stopWaitMs = 20000, goals: makeGoals = injected ? undefined : createGoalApi,
-  host, settings}: {repo: string; data?:string; admissionData?:string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi;
-  host?: HostRunner; settings?: () => ProjectSettings | undefined}) {
+  host, settings,prepareLocal,acpEvent}: {repo: string; data?:string; admissionData?:string; runner?: Runner; stopWaitMs?: number; goals?: typeof createGoalApi;
+  host?: HostRunner; settings?: () => ProjectSettings | undefined;prepareLocal?:HostDeps['prepareLocal'];acpEvent?:HostDeps['acpEvent']}) {
   const tasks = join(data, 'team-tasks'), teams = join(data, 'teams');
   const orgFile = join(data, 'org', 'org.json');
   // One runner per server: it holds the verified patches that the later approval step applies.
@@ -58,7 +58,7 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
   const runner = () => instance ??= createRunner(repo, {data,admissionData,audit: goals?.audit, judge: goals?.judge});
   // Teams without a container run on this PC, only ever in the folder landing made for the task.
   goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner, settings, landingDir: landingFolder(repo, admissionData),
-    host: host ?? (injected ? undefined : createHostRunner({data: join(data, 'teams'), folder: task => {
+    host: host ?? (injected ? undefined : createHostRunner({data: join(data, 'teams'),prepareLocal,acpEvent, folder: task => {
       if (!task.folder) throw Error('작업 폴더가 없습니다.');
       return task.folder;
     }}))});

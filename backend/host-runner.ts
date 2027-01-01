@@ -16,7 +16,7 @@ import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunR
 
 export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
-type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string};
+type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string};
 export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
   owner?:{pid:number;start:string};
   changed?:boolean;
@@ -101,6 +101,13 @@ export function createHostRunner(deps:Deps){
   const file=(id:string)=>{if(!safeRef(id))throw Error('과제 번호를 확인하세요.');return join(dir,id.replace(':','_')+'.json');};
   const save=(id:string,state:HostState)=>{mkdirSync(dir,{recursive:true,mode:0o700});const dest=file(id),temp=dest+'.tmp';writeFileSync(temp,JSON.stringify(state),{mode:0o600,flush:true});renameSync(temp,dest);};
   const load=(id:string):HostState=>JSON.parse(readFileSync(file(id),'utf8'));
+  async function waitLocal(id:string,agent:HostAgent,j:Job){
+    if(!localBusy)return acquireLocalTurn(j.abort.signal);
+    const member=j.state.agents.find(m=>m.role===agent.role)!;
+    j.state.reason=member.doing='다른 로컬 모델 작업이 끝나기를 기다립니다.';member.active=true;save(id,j.state);
+    try{return await acquireLocalTurn(j.abort.signal);}
+    finally{delete member.active;delete member.doing;delete j.state.reason;save(id,j.state);}
+  }
   const status=(id:string):HostState=>{const live=jobs.get(id);const s=live?.state??load(id);return structuredClone(!live&&s.status==='running'?{...s,status:'stopped',reason:'앱이 종료되어 멈췄습니다. 재개하세요.'}:s);};
   function own(child:ChildProcess,member:Member,j:Job,id:string){
     j.child=child;member.pid=child.pid;child.once('error',()=>{});
@@ -247,14 +254,14 @@ export function createHostRunner(deps:Deps){
         const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
         if(j.stopped)return state;
         const prelude=`프로젝트 지침:\n${instructions}\n담당 경로: ${JSON.stringify(task.owns)}\n담당 경로만 수정하세요. git commit과 push는 하지 마세요.\n`;
-        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};let release:(()=>void)|undefined;if(agent.cli==='opencode'){state.reason='다른 로컬 모델 작업이 끝나기를 기다립니다.';save(task.id,state);release=await acquireLocalTurn(j.abort.signal);delete state.reason;}const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);release?.();}};
+        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};let release:(()=>void)|undefined;if(agent.cli==='opencode')release=await waitLocal(task.id,agent,j);const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);release?.();}};
         if(state.phase==='assign'&&task.coordinator){const a=await invoke(task.coordinator,'팀원별 짧은 작업 지시를 작성하세요.\n'+JSON.stringify(task.agents.map(({role,prompt})=>({role,prompt}))));if(!a.ok)return state;j.context.push(a.answer);state.phase='members';save(task.id,state);}
         while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);}
         // A print CLI closes stdin while working. Give queued orders a real next turn.
         for(const agent of task.agents)while(j.orders.get(agent.role)?.length&&!j.stopped){const a=await invoke(agent,'추가 사용자 지시를 처리하세요.');if(!a.ok)return state;j.context.push(a.answer);}
         if(j.stopped)return state;
         if(state.phase==='members'){state.phase=task.coordinator?'review':'done';save(task.id,state);}
-        if(state.phase==='review'&&task.coordinator){const a=await invoke(task.coordinator,'결과를 확인하세요. 수정이 필요하면 첫 줄에 REWORK 역할번호를 쓰고 한 명에게만 수정 지시를 주세요. 그 외에는 PASS라고 답하세요.');if(!a.ok)return state;
+        if(state.phase==='review'&&task.coordinator){const a=await invoke(task.coordinator,'결과를 확인하세요. 수정이 필요하면 첫 줄에 REWORK와 아래 작업자 ID 하나를 그대로 쓰고 그 한 명에게만 수정 지시를 주세요. 그 외에는 PASS라고 답하세요.\n작업자 ID: '+task.agents.map(a=>a.role).join(', '));if(!a.ok)return state;
           const role=/^REWORK ([a-zA-Z0-9_:-]+)\b/.exec(a.answer)?.[1];
           if(role){if(!task.agents.some(m=>m.role===role))throw Error('수정 담당자를 확인할 수 없습니다.');state.retryRole=role;state.phase='rework';j.context.push(a.answer);}else if(!/^PASS\b/.test(a.answer))throw Error('코디네이터의 확인 결과가 분명하지 않습니다.');else state.phase='done';save(task.id,state);}
         if(state.phase==='rework'){const a=await invoke(task.agents.find(a=>a.role===state.retryRole)!,'코디네이터의 수정 지시를 반영하세요.');if(!a.ok)return state;

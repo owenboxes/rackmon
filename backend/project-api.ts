@@ -9,8 +9,9 @@ import {readOrg} from './org-store.js';
 import {teamSummary,type AppEvent,type ErrorCode} from '../shared/app-api.js';
 import {tokenEquals} from './token-compare.js';
 import {shareAdmission} from './admission.js';
+import type {Deps as HostDeps} from './host-runner.js';
 export const projectData=(appData:string,id:string)=>join(appData,'projects',createHash('sha256').update(id).digest('hex'));
-export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:typeof createTeamApi=createTeamApi){
+export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:typeof createTeamApi=createTeamApi,prepareLocal?:HostDeps['prepareLocal'],acpEvent?:HostDeps['acpEvent']){
  const teams=new Map<string,{repo:string;api:TeamApi}>();let closed=false;let announce=(event:AppEvent)=>{};
  const mutations=new Set<string>();
  const emit=(event:AppEvent)=>announce(event);
@@ -22,7 +23,7 @@ export function createProjectApi(runtime:RuntimeManager,appData:string,makeTeam:
  async function info(project:StoredProject){return {...project,git:await gitState(project.rootCwd),suggestedCheck:await suggestCheck(project.rootCwd),team:teamSummary((await readOrg(join(data(project.id),'org','org.json'))).org)};}
  function team(project:StoredProject){
   let item=teams.get(project.id);
-  if(!item){const settings=()=>runtime.projectList().find(p=>p.id===project.id);const api=makeTeam({repo:project.rootCwd,data:data(project.id),admissionData:appData,settings});api.subscribeGoals((goal,status)=>emit({type:'goal',project:project.id,goal,status}));item={repo:project.rootCwd,api};teams.set(project.id,item);}
+  if(!item){const settings=()=>runtime.projectList().find(p=>p.id===project.id);const api=makeTeam({repo:project.rootCwd,data:data(project.id),admissionData:appData,settings,prepareLocal,acpEvent});api.subscribeGoals((goal,status)=>emit({type:'goal',project:project.id,goal,status}));item={repo:project.rootCwd,api};teams.set(project.id,item);}
   return item.api;
  }
  const code=(status:number):ErrorCode=>({400:'INVALID',403:'FORBIDDEN',404:'NOT_FOUND',405:'METHOD',409:'BUSY',413:'TOO_LARGE',415:'CONTENT_TYPE'} as Record<number,ErrorCode>)[status]??'INTERNAL';
