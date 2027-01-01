@@ -35,8 +35,9 @@ test('allowed covers all agents and roles', () => {
     for (const agent of AGENTS) {
       const result = allowed(kind, agent);
       const pc = kind === 'top' || kind === 'advisor';
-      assert.equal(result.ok, agent !== (pc ? 'codex' : 'antigravity'));
-      if (!result.ok && pc) assert.match(result.reason, /검증/);
+      const acp=agent==='opencode'||agent==='copilot';
+      assert.equal(result.ok, acp?kind==='worker':agent !== (pc ? 'codex' : 'antigravity'));
+      if (!result.ok && pc) assert.match(result.reason, acp?/컨테이너/:/검증/);
     }
   }
   assert.equal(allowed('constructor', 'claude').ok, false);

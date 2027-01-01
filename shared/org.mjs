@@ -21,6 +21,7 @@ const kinds = ['top', 'team-coordinator', 'worker', 'advisor'];
 export function allowed(kind, agent) {
   if (!kinds.includes(kind)) return {ok: false, reason: '알 수 없는 역할 종류입니다.'};
   if (!AGENTS.includes(agent)) return {ok: false, reason: '등록되지 않은 AI입니다.'};
+  if (['opencode', 'copilot'].includes(agent) && kind !== 'worker') return {ok: false, reason: '이 AI는 컨테이너 없는 팀의 작업자로만 쓸 수 있습니다.'};
   if (kind === 'top' || kind === 'advisor') {
     if (agent === 'codex') return {ok: false, reason: 'codex는 실행 도구 검증이 끝나지 않아 아직 이 역할을 맡을 수 없습니다.'};
   } else if (agent === 'antigravity') {
@@ -87,7 +88,7 @@ export function validateOrg(value) {
     if (r.fallback === undefined) return;
     const seen = new Set();
     each(r.fallback, path + '.fallback', (agent, p) => {
-      const choice = allowed(r.kind, agent);
+      const choice = ['opencode', 'copilot'].includes(agent) ? {ok: false, reason: '이 AI는 대체 AI로 쓸 수 없습니다.'} : allowed(r.kind, agent);
       if (!choice.ok) error(p, choice.reason);
       else if (agent === r.agent) error(p, '현재 AI로 넘길 수 없습니다.');
       else if (seen.has(agent)) error(p, '넘길 AI가 중복되었습니다.');
@@ -167,7 +168,7 @@ export function validateOrg(value) {
       const hasContainer = team.container !== false;
       if (team.coordinator !== undefined) role(team.coordinator, p + '.coordinator', ['team-coordinator']);
       else if (hasContainer) error(p + '.coordinator', '컨테이너를 쓰는 팀에는 코디네이터가 필요합니다.');
-      each(team.members, p + '.members', (r, rp) => role(r, rp, ['worker', 'advisor']));
+      each(team.members, p + '.members', (r, rp) => {role(r, rp, ['worker', 'advisor']);if (hasContainer && ['opencode', 'copilot'].includes(r?.agent)) error(rp + '.agent', '이 AI는 컨테이너 없는 팀에서만 쓸 수 있습니다.');});
       if (!hasContainer && team.coordinator === undefined && Array.isArray(team.members)
           && !team.members.some(r => r && typeof r === 'object' && !Array.isArray(r)
             && r.kind === 'worker' && allowed('worker', r.agent).ok)) {

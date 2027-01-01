@@ -4,7 +4,16 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {totalTokens} from '../shared/run-usage.mjs';
+import {totalTokens,validateRun,type RunRecord} from '../shared/run-usage.mjs';
+
+test('ACP records keep local zero distinct and Copilot cost unknown',()=>{
+ const r:RunRecord={id:'run:local',task:null,tenant:null,team:null,performedBy:null,agent:'opencode',model:'ornith-1.5:9b',effort:null,step:'implementation',startedAt:null,seconds:1,toolCalls:null,input:10,output:2,cached:0,cacheWrite:0,cacheWrite1h:0,usd:0,usdSource:'local',result:'stopped',firstPass:null,rework:0,tag:null,quality:'partial',lessons:null};
+ for(const result of ['stopped','fail','pass'] as const)assert.doesNotThrow(()=>validateRun({...r,result}));
+ for(const agent of ['claude','codex','antigravity','copilot'] as const){assert.throws(()=>validateRun({...r,agent,model:'sample',usdSource:'local'}));assert.throws(()=>validateRun({...r,agent,model:'sample',usdSource:'cli'}));}
+ assert.throws(()=>validateRun({...r,model:'remote:cloud'}));
+ assert.doesNotThrow(()=>validateRun({...r,agent:'copilot',model:'cli',usd:null,usdSource:'unknown'}));
+ for(const agent of ['claude','codex','antigravity'] as const)assert.doesNotThrow(()=>validateRun({...r,agent,model:'old-model',usd:1,usdSource:'cli'}));
+});
 
 test('totalTokens counts writes once and requires all four counts', () => {
   const usage = {input: 100, cached: 20, cacheWrite: 10, cacheWrite1h: 4, output: 5};

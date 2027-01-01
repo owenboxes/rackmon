@@ -1,3 +1,4 @@
+import {listAgents} from './agents.js';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir, realpath } from 'node:fs/promises';
@@ -288,6 +289,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
     catch { return json(400, { error: '잘못된 요청 주소' }); }
     const path = url.pathname;
     try {
+      if (req.method === 'GET' && path === '/api/agents') return json(200, await listAgents());
       // Inspect the raw request target before URL normalisation can erase dot segments.
       const supervisorPath = (req.url || '').split('?')[0];
       if(conversationRequest&&await conversationRequest(req,res,supervisorPath,url.searchParams,token))return;

@@ -240,11 +240,11 @@ export function folderLabel(rootCwd: string): string {
   return parts.at(-1) ?? (rootCwd || '/');
 }
 
-const AGENT_NAMES = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'} as const;
+const AGENT_NAMES = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot'} as const;
 
 export function topModelLabel(org: AppOrg | null, settings: ModelSettingsView | undefined, cliDefault: string): string | null {
   const top = org?.tenants[0]?.topCoordinator, agent = top?.agent;
-  if (!agent) return null;
+  if (!agent || agent === 'opencode' || agent === 'copilot') return null;
   const modelId = top.model || settings?.policy.agents?.[agent]?.model || settings?.next[agent]?.model;
   if (!modelId) return AGENT_NAMES[agent];
   if (modelId === 'cli') return cliDefault;

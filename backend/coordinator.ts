@@ -1,3 +1,5 @@
+import {resolve as resolveSettings,type Agent} from '../shared/model-settings.mjs';
+const roleModel=(role:object,cli:Agent,policy?:ModelPolicy)=>cli==='opencode'||cli==='copilot'?{model:resolveSettings({agent:cli,task:role,policy}).model}:builtInRoleModel(role,cli,policy);
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync} from 'node:fs';
@@ -10,7 +12,7 @@ import {readImports, type ImportGraph} from './import-graph.js';
 import {Landing, LandingError, type LandResult, type Row as PatchRow} from './landing.js';
 import {checkPlan, type PlanTask} from './plan.js';
 import {next, type Reason, type Ref, type Work} from './schedule.js';
-import {roleModel, type Ask} from './top-agent.js';
+import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
 import type {OrderView, QueueInfo} from '../shared/app-api.js';
 import {appendRun, count, emptyUsage, positive, priceUsage, row as record, totalTokens, type RunRecord} from '../shared/run-usage.mjs';
 import {validateModelId, type ModelPolicy} from '../shared/model-settings.mjs';
@@ -377,7 +379,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       return typeof found === 'string' ? {text: found.slice(0, 3000), ids: [] as string[]} : {text: found.text.slice(0, 3000), ids: found.ids};
     } catch {return {text: '', ids: [] as string[]};}
   };
-  const chosen = async (role: object, cli: 'claude' | 'codex' | 'antigravity') => roleModel(role, cli, await policy?.());
+  const chosen = async (role: object, cli: 'claude' | 'codex' | 'antigravity' | 'opencode' | 'copilot') => roleModel(role, cli, await policy?.());
 
   // Every model call made for a goal is counted and recorded, also the ones that failed.
   async function measured(j: Job, who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void, invoke: Ask = ask) {

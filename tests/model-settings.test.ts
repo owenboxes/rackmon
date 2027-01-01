@@ -12,6 +12,9 @@ import type { ModelPolicy } from '../shared/model-settings.mjs';
 test('default medium effort is passed once per agent', () => {
   for (const agent of AGENTS) {
     const resolved = resolve({ agent });
+    if(agent==='opencode'||agent==='copilot'){
+      assert.equal(resolved.model,DEFAULT_MODELS[agent]);assert.equal(resolved.modelArg,agent==='copilot'?null:DEFAULT_MODELS[agent]);assert.equal(resolved.effortArg,null);continue;
+    }
     assert.deepEqual(resolved, {
       model: DEFAULT_MODELS[agent], effort: 'medium', modelArg: DEFAULT_MODELS[agent], effortArg: agent === 'antigravity' ? null : 'medium',
       source: { model: 'app', effort: 'app' }, fallbackReason: null,
@@ -329,6 +332,7 @@ test('missing or legacy CLI model uses the app ID with app source at every prior
     ] as const){
       const resolved=resolve({agent,...context});
       assert.equal(resolved.model,DEFAULT_MODELS[agent]);
+      if(agent==='opencode'||agent==='copilot'){assert.equal(resolved.modelArg,agent==='copilot'?null:DEFAULT_MODELS[agent]);assert.equal(resolved.effortArg,null);assert.equal(resolved.source.model,'app');continue;}
       assert.equal(resolved.modelArg,DEFAULT_MODELS[agent]);
       assert.equal(resolved.source.model,'app');
       assert.equal(resolved.effortArg,agent==='antigravity'?null:'medium');

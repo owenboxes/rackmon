@@ -146,6 +146,7 @@ export type WorkplaceMessage = {type: 'snapshot'; snapshot: RuntimeSnapshot};
 type Route<Request, Response> = {request: Request; response: Response};
 type Empty = Record<string, never>;
 export interface ApiMap {
+  'GET /api/agents': Route<null, {agents: AgentInfo[]}>;
   'GET /api/bootstrap': Route<null, {token: string; workplace: boolean}>;
   'GET /api/events': Route<null, AppEvent>;
   'GET /api/projects': Route<null, {projects: ProjectInfo[]}>;
@@ -191,7 +192,7 @@ export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
 export type ApiResponse<K extends ApiRoute> = ApiMap[K]['response'];
 
 const routes: Record<ApiRoute, true> = {
-  'GET /api/bootstrap': true, 'GET /api/events': true,
+  'GET /api/agents': true, 'GET /api/bootstrap': true, 'GET /api/events': true,
   'GET /api/projects': true, 'POST /api/projects': true, 'PATCH /api/projects/:id': true, 'POST /api/projects/:id/git': true,
   'GET /api/projects/:id/org': true, 'PUT /api/projects/:id/org': true,
   'GET /api/projects/:id/goals': true, 'POST /api/projects/:id/goals': true, 'GET /api/projects/:id/goals/:goal': true,
@@ -237,3 +238,7 @@ export function matchRoute(method: string, path: string): {route: ApiRoute; para
   }
   return allowed.length ? {allowed} : null;
 }
+
+/** An agent program a containerless team can use besides the three built in. verdict is our own test, not the maker's claim. */
+export type AgentInfo = {id: 'opencode' | 'copilot'; name: string; installed: boolean; version: string | null;
+  verdict: 'ok' | 'partial'; models: 'local' | 'own'; note: {ko: string; en: string} | null};

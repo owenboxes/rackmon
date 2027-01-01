@@ -1,5 +1,5 @@
 ﻿export const EFFORTS: readonly ['low', 'medium', 'high', 'xhigh', 'max'];
-export const AGENTS: readonly ['claude', 'codex', 'antigravity'];
+export const AGENTS: readonly ['claude', 'codex', 'antigravity', 'opencode', 'copilot'];
 export const APP_DEFAULTS: Readonly<{ version: 1; effort: 'medium'; headerMode: 'fixed' }>;
 
 export type Effort = (typeof EFFORTS)[number];

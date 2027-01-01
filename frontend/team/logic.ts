@@ -16,10 +16,10 @@ export type TopDraft = Choice & {name: string};
 export type DraftTeam = {key: string; id: string | null; slug: string; name: string; container: boolean; folders: string; members: Member[]};
 export type Draft = {top: TopDraft; teams: DraftTeam[]};
 
-export const AGENT_NAMES: Record<Agent, string> = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'};
+export const AGENT_NAMES: Record<Agent, string> = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot'};
 /** What a goal run uses for a role without a model (backend/goal-api.ts models()); a test compares the two. */
 export const DEFAULT_GOAL_MODELS: Record<Agent, string> =
-  {claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium'};
+  {opencode: 'ornith-1.5:9b', copilot: 'cli', claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium'};
 
 // A role without a stored name is labelled from its id, so preset names follow the screen's language.
 const NAMES: Record<string, [string, string]> = {owner: ['담당', 'Owner'], lead: ['팀장', 'Lead'], builder: ['구현', 'Builder'],

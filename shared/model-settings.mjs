@@ -4,10 +4,10 @@ import { resolve as absolutePath } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
-export const AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
+export const AGENTS = Object.freeze(['claude', 'codex', 'antigravity', 'opencode', 'copilot']);
 export const APP_DEFAULTS = Object.freeze({ version: 1, effort: 'medium', headerMode: 'fixed' });
 export const DEFAULT_MODELS = Object.freeze({
-  claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium',
+  opencode: 'ornith-1.5:9b', copilot: 'cli', claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon-medium',
 });
 
 export const DEFAULT_BY_WORK_TYPE = Object.freeze({
@@ -112,7 +112,7 @@ function isModelId(id) {
 }
 
 export function validateModelId(provider, id) {
-  const ok = AGENTS.includes(provider) && isModelId(id);
+  const ok = AGENTS.includes(provider) && (provider === 'opencode' ? typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}(?::[A-Za-z0-9._-]+)?$/.test(id) && !id.includes('..') && !/cloud$/i.test(id) : isModelId(id));
   return { ok, reason: ok ? null : invalidModelReason };
 }
 
@@ -139,9 +139,9 @@ export function validatePolicy(obj) {
     return keys.filter((key) => typeof key === 'string' && allowed(key)).map((key) => [key, value[key]]);
   }
 
-  function checkSettings(value, path) {
+  function checkSettings(value, path, agent) {
     for (const [key, setting] of fields(value, (key) => key === 'model' || key === 'effort', path)) {
-      if (key === 'model' ? !isModelId(setting) : !isSettingEffort(setting)) {
+      if (key === 'model' ? !(agent ? validateModelId(agent, setting).ok : isModelId(setting)) : !isSettingEffort(setting)) {
         errors.push(`${path}.${key}: 값이 올바르지 않아요`);
       }
     }
@@ -151,7 +151,7 @@ export function validatePolicy(obj) {
   for (const [key, value] of fields(obj, (key) => policyFields.includes(key), 'policy')) {
     if (key === 'agents') {
       for (const [agent, settings] of fields(value, (key) => AGENTS.includes(key), key)) {
-        checkSettings(settings, `agents.${agent}`);
+        checkSettings(settings, `agents.${agent}`, agent);
       }
     }
     if (key === 'headerClaude') {
