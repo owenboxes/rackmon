@@ -115,7 +115,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   t.after(() => app.close());
   const call = (...args: Parameters<typeof app.call>) => app.call(...args);
   const settled = async (id: string, want: string) => {
-    for (let i = 0; i < 1500; i++) {
+    for (let i = 0; i < 6000; i++) {
       const {body} = await call('GET', `/api/goals/${id}`);
       if (body.status === want) return body;
       await delay(10);

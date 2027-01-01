@@ -87,10 +87,13 @@ const marked = (at: Locator) => at.locator('.dot.wait').waitFor({state: 'attache
 const unmarked = (at: Locator) => at.locator('.dot.wait').waitFor({state: 'detached'});
 const card = (page: Page) => page.getByRole('group', {name: 'AI가 묻고 있어요'});
 
+/** The button by its whole name: a chat whose first line is not read yet is listed as "새 대화" too. */
+const startChat = (page: Page, name: string) => page.locator('.side').getByRole('button', {name, exact: true}).click();
+
 /** Chat A ("첫 질문") and, on screen afterwards, chat B. */
-async function twoChats(page: Page, newChat = '새 대화') {
+async function twoChats(page: Page, newChat = '+ 새 대화') {
   await say(page, '첫 질문');
-  await page.locator('.side').getByRole('button', {name: newChat}).click();
+  await startChat(page, newChat);
   await page.waitForURL(/#chat$/);
   await say(page, '둘째 질문');
   await row(page, '둘째 질문').waitFor();
@@ -149,7 +152,7 @@ test('on a phone the mark is on the menu button, and in English', {skip}, async 
   await say(page, '첫 질문');
   const menu = page.locator('.aw-menu');
   await menu.click();
-  await page.locator('.side').getByRole('button', {name: 'New chat'}).click();
+  await startChat(page, '+ New chat');
   await page.waitForURL(/#chat$/);
   await say(page, '둘째 질문');
   assert.equal(await menu.getAttribute('aria-label'), 'Open menu');

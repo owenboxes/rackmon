@@ -85,7 +85,9 @@ for(const key of ['callMs','taskMs'] as const)test(`host ${key} kills the real p
 test('F15 review: explicit resume refreshes task time while usage remains cumulative',async()=>{
   const f=fixture();let r:ReturnType<typeof createHostRunner>|undefined;try{f.task.limits={taskMs:3500,tokens:100,usd:1};f.task.agents[0].prompt='WAIT';r=createHostRunner(f.deps);
     assert.equal((await r.run(f.task)).status,'stopped');
-    const path=join(f.deps.data,'host-runs',f.task.id+'.json'),saved=JSON.parse(readFileSync(path,'utf8'));saved.usage={tokens:12,usd:0.01,knownUsd:0.01};writeFileSync(path,JSON.stringify(saved));
+    const path=join(f.deps.data,'host-runs',f.task.id+'.json'),saved=JSON.parse(readFileSync(path,'utf8'));saved.usage={tokens:12,usd:0.01,knownUsd:0.01};
+    // An hour already spent, far over the limit below: the resumed run passes only with fresh time. The limit is wide so a slow process start fits.
+    saved.elapsedMs=3600000;writeFileSync(path,JSON.stringify(saved));f.task.limits.taskMs=60000;
     f.task.agents[0].prompt='edit';const result=await r.run(f.task,true);assert.equal(result.status,'pass',result.reason??'expected pass');assert.equal(result.usage.tokens,17);assert.ok(result.usage.usd!>0.01);
   }finally{await r?.stop(f.task.id);f.clean();}
 });
