@@ -3,11 +3,14 @@ import {build} from './build.js';
 import {builderConfig,buildPlan} from './package-config.js';
 import {PRODUCT} from './product.js';
 import {execFileSync,spawnSync} from 'node:child_process';
+import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const dir=fileURLToPath(new URL('.',import.meta.url));
 process.env.ELECTRON_BUILDER_CACHE=join(dir,'.cache/builder');
 process.env.ELECTRON_CACHE=join(dir,'.cache/electron');
+// The builder's tools are CommonJS programs. Under this "type":"module" folder node would read their .js files as ES modules.
+mkdirSync(join(dir,'.cache'),{recursive:true});writeFileSync(join(dir,'.cache/package.json'),'{"type":"commonjs"}\n');
 // Refuses here, with the reason, before anything is built.
 const plan=buildPlan(process.platform,process.arch,process.argv.slice(2),process.env);
 // A certificate found by itself is never used: signing takes CSC_LINK or CSC_NAME.

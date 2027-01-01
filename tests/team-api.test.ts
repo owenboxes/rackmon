@@ -1,6 +1,6 @@
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -185,6 +185,47 @@ test('startWorld mounts the team routes for its project root', async t => {
   for (const path of ['/api/org', '/api/teams', '/api/roi'])
     assert.equal((await fetch(world.url + path, {headers: {'X-Agent-World-Token': token}})).status, 200, path);
   await world.close();
+});
+
+// /var on macOS is such a link: the project keeps the real path of the folder, the server is given the other one.
+test('startWorld finds the project of a start folder reached through a link, also after a restart', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'team-world-link-'))), repo = join(root, 'repo'), linked = join(root, 'linked');
+  t.after(() => rm(root, {recursive: true, force: true}));
+  await mkdir(repo);
+  await symlink(repo, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const start of ['first', 'again']) {
+    const world = await startWorld({port: 0, projectRoot: linked, layoutFile: join(root, 'workplace.json'), supervisorDir: join(root, 'supervisor'),
+      supervisorRequestsFile: join(root, 'requests.json'), dashboardActionsFile: join(root, 'actions.jsonl'),
+      approvalDataRoot: join(root, 'approval'), approvalEndpointRoot: join(root, 'endpoint'), providers: []});
+    try {
+      assert.deepEqual(world.runtime.projectList().map(project => project.rootCwd), [repo], start);
+      const {token} = await (await fetch(world.url + '/api/bootstrap')).json();
+      assert.equal((await fetch(world.url + '/api/teams', {headers: {'X-Agent-World-Token': token}})).status, 200, start);
+    } finally {await world.close();}
+  }
+});
+
+// The start folder's own data/org is read only while the project is still there, as the team routes do.
+for (const moved of [false, true]) test('model users read the start folder org file ' + (moved ? 'no longer after the project moved' : 'while the project is there'), async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'team-world-org-'))), start = join(root, 'start'), other = join(root, 'other');
+  t.after(() => rm(root, {recursive: true, force: true}));
+  await mkdir(start);
+  await mkdir(join(moved ? other : start, 'data', 'org'), {recursive: true});
+  await writeFile(join(moved ? other : start, 'data', 'org', 'org.json'), JSON.stringify({version: 1,
+    tenants: [{teams: [{name: '화면', members: [{model: 'ornith-1.5:9b'}]}]}]}));
+  // No model server and no internet in a test.
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input: string | URL | Request, init?: RequestInit) =>
+    /^http:\/\/127\.0\.0\.1:(11434|1234)\/|^https:/.test(String(input)) ? Promise.resolve(new Response('{"models":[]}')) : real(input, init));
+  const world = await startWorld({port: 0, projectRoot: start, appData: join(root, 'app'), approvalDataRoot: join(root, 'approval'),
+    approvalEndpointRoot: join(root, 'endpoint'), providers: []});
+  try {
+    if (moved) await world.runtime.patchProject(world.runtime.projectList()[0]!.id, {rootCwd: other});
+    const {token} = await (await real(world.url + '/api/bootstrap')).json();
+    const view = await (await real(world.url + '/api/models', {headers: {'X-Agent-World-Token': token}})).json();
+    assert.deepEqual(view.models.find((model: {id: string}) => model.id === 'ornith-1.5:9b').usedBy.map((user: {team: string}) => user.team),
+      moved ? [] : ['화면']);
+  } finally {await world.close();}
 });
 
 test('a stop sent before the run saves its state still arrives, and close waits for the run', async t => {

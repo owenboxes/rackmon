@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {AutoApprove,insideProject,parseAutoApprove} from '../backend/auto-approve.js';
 
 const at='2026-11-16T00:00:00.000Z';
-async function fixture(t:any){const root=await fs.mkdtemp(join(tmpdir(),'auto-approve-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));return root;}
+async function fixture(t:any){/* the real path: macOS temporary folders sit behind a link */const root=await fs.realpath(await fs.mkdtemp(join(tmpdir(),'auto-approve-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));return root;}
 test('auto approve defaults OFF, persists exact contracts and logs only changes in serialized order',async t=>{
  const root=await fixture(t),setting=new AutoApprove(()=>root,{now:()=>new Date(at)});
  assert.deepEqual(await setting.snapshot(),{available:true,enabled:false});

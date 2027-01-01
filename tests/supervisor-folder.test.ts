@@ -12,7 +12,7 @@ import { startWorld } from '../backend/lifecycle.js';
 import { resolveSupervisorFolder } from '../backend/supervisor-folder.js';
 
 async function folders(t:TestContext) {
-  const root=await mkdtemp(join(tmpdir(),'aw-supervisor-folder-'));
+  const root=await realpath(await mkdtemp(join(tmpdir(),'aw-supervisor-folder-')));
   t.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
   const a=join(root,'a'),b=join(root,'b'),empty=join(root,'empty');
   await mkdir(empty);

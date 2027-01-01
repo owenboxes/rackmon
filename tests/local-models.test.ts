@@ -236,17 +236,19 @@ test('prepareModel makes a 32K name once, reports the real length and follows a 
   await assert.rejects(models.prepareModel('x:cloud'), refused(400, 'INVALID'));
 });
 
-test('before a load the memory free now counts, with what a loaded model gives back; the rating does not move', async t => {
+// A mac shares its memory with the graphics, so nothing of the graphics memory is added and more is missing there.
+for (const {platform, missing, other} of [{platform: 'win32', missing: /1\.4GB/, other: 2}, {platform: 'darwin', missing: /6\.4GB/, other: 7}] as const)
+test('before a load the memory free now counts, with what a loaded model gives back; the rating does not move (' + platform + ')', async t => {
   let free = 100 * GB;
-  const {fake, models} = await setup(t, [ornith], {gpu: async () => ({name: 'g', total: 8 * GB, free: 5 * GB}), freeMemory: () => free});
+  const {fake, models} = await setup(t, [ornith], {platform, gpu: async () => ({name: 'g', total: 8 * GB, free: 5 * GB}), freeMemory: () => free});
   const fit = row(await models.view(), ornith.name).fit;
   free = 1 * GB;
   assert.equal(row(await models.view(), ornith.name).fit, fit);
-  const short = (e: any) => refused(409, 'NO_SPACE')(e) && /1\.4GB/.test(e.message) && /다른 프로그램/.test(e.message);
+  const short = (e: any) => refused(409, 'NO_SPACE')(e) && missing.test(e.message) && /다른 프로그램/.test(e.message);
   await assert.rejects(models.prepareModel(ornith.name), short);
   await assert.rejects(models.test(ornith.name), short);
   assert.ok(!fake.state.calls.some(c => ['/api/create', '/api/generate', '/api/chat'].includes(c.path)));
-  fake.state.loaded = [{name: 'other:1b', size: 2 * GB, size_vram: 1 * GB, context_length: 4096}];
+  fake.state.loaded = [{name: 'other:1b', size: other * GB, size_vram: 1 * GB, context_length: 4096}];
   assert.equal((await models.prepareModel(ornith.name)).context, 32768);
 });
 

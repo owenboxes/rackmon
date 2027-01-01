@@ -8,7 +8,7 @@ import {AcpClient,permittedPath} from '../backend/acp-agent.js';
 import {validateModelId} from '../shared/model-settings.mjs';
 import {createHostRunner,acquireLocalTurn,type HostTask} from '../backend/host-runner.js';
 import {allowed,validateOrg} from '../shared/org.mjs';
-import {agentEnvironment,listAgents,ACP_AGENTS} from '../backend/agents.js';
+import {agentEnvironment,findAgent,listAgents,ACP_AGENTS} from '../backend/agents.js';
 test('Copilot hides shell tools and denies shell as a second boundary',()=>{const args:readonly string[]=ACP_AGENTS.copilot.args;assert.ok(args.includes('--excluded-tools'));for(const name of ['shell','bash','powershell'])assert.ok(args.includes(name));assert.ok(args.includes('--deny-tool'));});
 import {createWorldServer} from '../backend/server.js';
 import {WorldStore} from '../backend/store.js';
@@ -19,10 +19,17 @@ for(const plain of [false,true])test('local model service errors retain numeric 
 for(const [name,raw] of Object.entries({absolute:{pattern:'/outside'},drive:{include:'C:outside'},parent:{pattern:'**/../outside'},windowsParent:{include:'x\\..\\outside'},nullInput:null,unknown:{pattern:'sample',follow:true},nullPath:{path:null}}))test('root search rejects unsafe or unclear input '+name,async()=>{const child=spawn(process.execPath,[resolve('tests/fakes/acp.mjs'),'permission','continue','search','no-location','raw='+JSON.stringify(raw),'expect-deny'],{stdio:'pipe'}),c=new AcpClient(child,{folder:process.cwd(),owns:[]});try{await c.initialize();await c.session();await c.prompt('test');}finally{c.dispose();child.kill();}});
 for(const raw of [{path:'../outside'},{path:null},null])test('search validates input even when locations are present '+JSON.stringify(raw),async()=>{const child=spawn(process.execPath,[resolve('tests/fakes/acp.mjs'),'permission','continue','search','raw='+JSON.stringify(raw)],{stdio:'pipe'}),c=new AcpClient(child,{folder:process.cwd(),owns:[]});try{await c.initialize();await c.session();await assert.rejects(c.prompt('test'));}finally{c.dispose();child.kill();}});
 test('agents discovery error is an HTTP failure, never an unhandled rejection',async()=>{
- const dir=await mkdtemp(join(tmpdir(),'acp-route-')),before=process.env.LOCALAPPDATA;const server=createWorldServer({store:new WorldStore()});
- try{await mkdir(join(dir,'Microsoft','WinGet'),{recursive:true});await writeFile(join(dir,'Microsoft','WinGet','Packages'),'not a folder');process.env.LOCALAPPDATA=dir;
-  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const address=server.address() as {port:number};const response=await fetch('http://127.0.0.1:'+address.port+'/api/agents',{signal:AbortSignal.timeout(3000)});assert.equal(response.status,500);
- }finally{if(before===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=before;server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});}
+ // Only Windows reads a folder while it looks for the programs, so a search that fails is put in.
+ const server=createWorldServer({store:new WorldStore(),agents:()=>listAgents(()=>{throw Error('discovery failed');})});
+ try{await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const address=server.address() as {port:number};const response=await fetch('http://127.0.0.1:'+address.port+'/api/agents',{signal:AbortSignal.timeout(3000)});assert.equal(response.status,500);
+ }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
+});
+test('Windows discovery fails on a package folder that is not a folder, and other systems do not read it',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'acp-route-'));
+ try{await mkdir(join(dir,'Microsoft','WinGet'),{recursive:true});await writeFile(join(dir,'Microsoft','WinGet','Packages'),'not a folder');
+  assert.throws(()=>findAgent('opencode','win32',{LOCALAPPDATA:dir},dir),{code:'ENOTDIR'});
+  assert.equal(findAgent('opencode','darwin',{LOCALAPPDATA:dir,PATH:''},dir,{exists:()=>false,real:file=>file}),null);
+ }finally{await rm(dir,{recursive:true,force:true});}
 });
 for(const mode of ['shell','terminal','search','search-no-location','search-root','search-input','search-file','search-protected','outside','unknown','replay'])test('review regression '+mode,async()=>{
  const dir=await mkdtemp(join(tmpdir(),'acp-review-'));await writeFile(join(dir,'note.txt'),'sample');
