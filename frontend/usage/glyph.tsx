@@ -22,10 +22,11 @@ export function Glyph({id, name, logo, five, week, accounts = [], off, blocked, 
   const own = useId().replace(/[^\w-]/g, ''), grey = 'usage-grey-' + own, cut = 'usage-cut-' + own;
   // Unknown and signed out colour nothing, so that neither looks like a full week.
   const left = off || week === null ? null : Math.max(0, Math.min(100, week));
-  const top = logo ? logo.top : MIDDLE - CAPITAL / 2, height = logo ? logo.height : CAPITAL;
+  const letter = aiLetter(id, name), wide = letter.length > 1, cap = wide ? 0.71 * 17.5 : CAPITAL;
+  const top = logo ? logo.top : MIDDLE - cap / 2, height = logo ? logo.height : cap;
   const mark = logo ? (['light', 'dark'] as const).map(theme => <image key={theme} className={'usage-logo-' + theme} href={logo[theme]}
     x={logo.x} y={logo.y} width={logo.size} height={logo.size} />)
-    : <text className="usage-letter" x="20" y={MIDDLE + CAPITAL / 2} textAnchor="middle">{aiLetter(id, name)}</text>;
+    : <text className="usage-letter" data-wide={wide || undefined} x="20" y={MIDDLE + cap / 2} textAnchor="middle">{letter}</text>;
   return <svg className="usage-glyph" viewBox="0 0 40 40" width={size} height={size} aria-hidden="true" focusable="false">
     <filter id={grey} colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values={GREY} /></filter>
     {left !== null && left > 0 && left < 100 && <clipPath id={cut}>

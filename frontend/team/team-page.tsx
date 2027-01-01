@@ -72,7 +72,6 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
   const models = catalog.data?.catalog ?? [];
   const agentInfoMap = new Map((agentsLoad.data?.agents ?? []).map(a => [a.id, a]));
   const installedExtra = EXTRA_AGENTS.filter(id => agentInfoMap.get(id)?.installed === true);
-  const extraNames = installedExtra.map(id => AGENT_NAMES[id]).join(', ');
   const pickableLocal = pickableLocalModels(localModelsLoad.data);
   const missingBuiltIn = AGENTS.filter(agent => {
     const provider = snapshot?.providers.find(p => p.id === PROVIDERS[agent]);
@@ -80,8 +79,21 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
   });
   const isMissingAgent = (agent: Agent) =>
     isExtraAgent(agent) ? agentsLoad.data !== undefined && agentInfoMap.get(agent)?.installed !== true : missingBuiltIn.includes(agent);
-  const options = (current: Agent, list: readonly Agent[]) => (list.includes(current) ? list : [...list, current]).map(agent => ({value: agent,
-    label: AGENT_NAMES[agent] + (isMissingAgent(agent) ? ` (${t.notInstalled})` : ''), disabled: isMissingAgent(agent) || !list.includes(agent)}));
+  const options = (current: Agent, list: readonly Agent[], extraReason?: string) => {
+    const base = (list.includes(current) ? list : [...list, current]).map(agent => ({
+      value: agent,
+      label: AGENT_NAMES[agent] + (isMissingAgent(agent) ? ` (${t.notInstalled})`
+        : extraReason && isExtraAgent(agent) && !list.includes(agent) ? ` (${extraReason})` : ''),
+      disabled: isMissingAgent(agent) || !list.includes(agent),
+    }));
+    if (!extraReason) return base;
+    for (const extra of installedExtra) {
+      if (!base.some(o => o.value === extra)) base.push({value: extra, label: `${AGENT_NAMES[extra]} (${extraReason})`, disabled: true});
+    }
+    return base;
+  };
+  const extraReasonFor = (team: DraftTeam, member: Member): string | undefined =>
+    team.container ? t.extraNeedHost : member.coord ? t.extraNoCoord : isAdvisor(member) ? t.extraNoAdvisor : undefined;
   const text = (issue: Issue) => issue.code === 'badFolder' || issue.code === 'overlap' ? t[issue.code](issue.value!)
     : issue.code === 'coordinatorAgent' ? t.coordinatorAgent(issue.value ?? 'Antigravity')
     : issue.code === 'containerAgent' ? t.containerAgent(issue.value ?? '')
@@ -149,26 +161,25 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
         <input className="tm-name" aria-label={t.nameOf(t.top)} placeholder={t.nameOptional} maxLength={80} value={draft.top.name}
           onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} /></div>
         <div className="tm-top-choice"><span className="tm-ai" aria-hidden="true">{aiLetter(draft.top.agent, AGENT_NAMES[draft.top.agent])}</span>
-        <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'])}
+        <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'], t.extraOnlyHostWorker)}
           onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
         <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
         </div><div className="tm-limits">{limit !== undefined && <><b>{t.totalLimits}</b><span>{t.concurrentTeams} {limit === null ? t.noLimit : limit}</span></>}</div>
         {isMissingAgent(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
-        {installedExtra.length > 0 && <span className="mute sm">{t.extraTopOnly(extraNames)}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
         <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} members={team.members} />} team={team} teams={draft.teams} root={root}
-          extraNames={extraNames} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+          onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
-            options={options(member.agent, canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS)}
-            models={models} missing={isMissingAgent(member.agent)} extraNames={extraNames}
+            options={options(member.agent, canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS, extraReasonFor(team, member))}
+            models={models} missing={isMissingAgent(member.agent)}
             agentInfo={isExtraAgent(member.agent) ? agentInfoMap.get(member.agent) : undefined}
             localModels={localModelsLoad.data} localModelsError={localModelsLoad.error} reloadLocalModels={() => void localModelsLoad.reload()}
             pickableLocal={pickableLocal} openModels={() => navigate({view: 'models'})} />} />}))} />
     </fieldset>
     <div className="tm-notes mute sm">
-      {usedExtra.length > 0 && <span className="note" data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
+      {usedExtra.length > 0 && <span data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
       {missingBuiltIn.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
     </div>
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
@@ -202,8 +213,8 @@ type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.Reac
 type Models = ModelSettingsView['catalog'];
 const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
-function TeamBox({team, teams, root, limits, extraNames, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
-  extraNames: string; onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
+function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
+  onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
   const {lang} = useApp(), t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   function add(path: string) {
@@ -220,7 +231,6 @@ function TeamBox({team, teams, root, limits, extraNames, onChange, onContainer, 
     </div>
     <Switch label={t.container} checked={team.container} onChange={onContainer} />
     {incompatible.length > 0 && <span role="alert" className="err sm">{t.containerNeedsChange(incompatible.map(memberName).join(', '))}</span>}
-    {team.container && incompatible.length === 0 && extraNames && <span className="mute sm">{t.extraContainerOnly(extraNames)}</span>}
     {!team.container && <span className="note sm">{t.hostNote}</span>}
     <div className="tm-head">
       <span className="tm-grow mute sm">{t.folders}: {parseFolders(team.folders).join(', ') || t.none}</span>
@@ -242,18 +252,20 @@ function TeamBox({team, teams, root, limits, extraNames, onChange, onContainer, 
   </div>;
 }
 
-function AgentCard({team, member, onChange, errors, options, models, missing, extraNames, agentInfo, localModels, localModelsError, reloadLocalModels, pickableLocal, openModels}: {
+function AgentCard({team, member, onChange, errors, options, models, missing, agentInfo, localModels, localModelsError, reloadLocalModels, pickableLocal, openModels}: {
   team: DraftTeam; member: Member; onChange(next: DraftTeam): void; errors: Errors;
-  options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean; extraNames: string;
+  options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean;
   agentInfo: AgentInfo | undefined; localModels: ModelsView | undefined; localModelsError: unknown; reloadLocalModels(): void;
   pickableLocal: ModelRow[]; openModels(): void;
 }) {
-  const {lang} = useApp(), t = useWords(words), shared = useWords(common);
+  const {lang} = useApp(), t = useWords(words), shared = useWords(common), [detailsOpen, setDetailsOpen] = useState(false);
   const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
   const extra = isExtraAgent(member.agent);
   const modelsKind = extra ? (agentInfo?.models ?? (member.agent === 'opencode' ? 'local' : 'own')) : null;
   const agentMeta = extra && agentInfo ? [agentInfo.version ? `v${agentInfo.version}` : null, agentInfo.verdict === 'partial' ? t.verdictPartial : null].filter(Boolean).join(' · ') : '';
+  const coordDisabled = (member.agent === 'antigravity' || extra) && !member.coord;
+  const coordReason = coordDisabled ? (member.agent === 'antigravity' ? t.textOnly : t.coordinatorAgent(AGENT_NAMES[member.agent])) : undefined;
 
   function pickAgent(value: Agent) {
     const next = setAgent(team, member.key, value);
@@ -276,24 +288,30 @@ function AgentCard({team, member, onChange, errors, options, models, missing, ex
         onClick={() => onChange({...team, members: team.members.filter(m => m.key !== member.key)})}>{shared.remove}</Button>
     </div>
     <Select label={t.ai(label)} value={member.agent} options={options} onChange={value => pickAgent(value as Agent)} />
-    {agentMeta && <span className="mute sm">{agentMeta}</span>}
     {modelsKind === 'local' ? (
       <LocalModelChoice label={label} team={team} member={member} localModels={localModels} error={localModelsError}
         reload={reloadLocalModels} pickable={pickableLocal} onChange={patch} openModels={openModels} />
     ) : modelsKind === 'own' ? (
-      <span className="mute sm">{t.copilotModelNote}</span>
+      <span className="mute sm">{t.copilotOwnSetting}</span>
     ) : (
       <ModelChoice label={label} choice={member} catalog={models} onChange={patch} />
     )}
-    {modelsKind === 'local' && <span className="mute sm">{t.opencodeLimits}</span>}
-    {modelsKind === 'own' && <span className="mute sm">{t.copilotLimits}</span>}
+    {extra && <>
+      <Button className="sm mute tm-more" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(open => !open)}>{t.details}</Button>
+      {detailsOpen && <div className="tm-details mute sm">
+        {agentMeta && <span>{agentMeta}</span>}
+        {modelsKind === 'own' && <span>{t.copilotCostUnknown}</span>}
+        <span>{modelsKind === 'local' ? t.opencodeLimits : t.copilotLimits}</span>
+      </div>}
+    </>}
     {missing && <span className="note sm">{t.notHere}</span>}
-    <Switch label={t.coordinator} checked={member.coord} disabled={(member.agent === 'antigravity' || extra) && !member.coord}
-      onChange={on => onChange(setCoordinator(team, member.key, on))} />
+    <label className="sw" title={coordReason}>
+      <input type="checkbox" role="switch" checked={member.coord} disabled={coordDisabled}
+        title={coordReason} aria-description={coordReason}
+        onChange={event => onChange(setCoordinator(team, member.key, event.target.checked))} />
+      {t.coordinator}
+    </label>
     {member.agent === 'antigravity' && <span className="mute sm">{t.textOnly}</span>}
-    {extra && <span className="mute sm">{t.extraWorkerOnly(AGENT_NAMES[member.agent])}</span>}
-    {!team.container && extraNames && member.coord && <span className="mute sm">{t.extraCoordOnly(extraNames)}</span>}
-    {!team.container && extraNames && isAdvisor(member) && <span className="mute sm">{t.extraAdvisorOnly(extraNames)}</span>}
     {errors(member.key)}
   </div>;
 }
@@ -360,27 +378,12 @@ function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {labe
 
 function LimitValues({limits, members}: {limits: OrgView['limits'][string] | undefined; members: Member[]}) {
   const t = useWords(words);
-  const hasOpenCode = members.some(m => m.agent === 'opencode');
-  const hasCopilot = members.some(m => m.agent === 'copilot');
-  const hasExtra = hasOpenCode || hasCopilot;
-  const hasMetered = members.some(m => m.agent === 'claude' || m.agent === 'codex');
-  const rows: React.ReactNode[] = [];
-  const cost = limits?.usdPerTask;
-  if (hasExtra && !hasMetered) {
-    rows.push(<span key="usdPerTask">{t.cost} {hasOpenCode && !hasCopilot ? t.localZeroCost : t.notApplied}</span>);
-  } else if (cost && cost.state !== 'undecided') {
-    rows.push(<span key="usdPerTask">{t.cost} {cost.state === 'released' ? t.noLimit : '$' + cost.value}</span>);
-  }
-  const tokens = limits?.tokensPerTask;
-  if (tokens && tokens.state !== 'undecided') {
-    rows.push(<span key="tokensPerTask">{t.tokens} {tokens.state === 'released' ? t.noLimit : tokens.value}</span>);
-  }
-  if (hasExtra && hasMetered) {
-    if (hasOpenCode) rows.push(<span key="oc">OpenCode: {t.localZeroCost}</span>);
-    if (hasCopilot) rows.push(<span key="cp">Copilot: {t.cost} {t.notApplied}</span>);
-  }
-  if (hasExtra && tokens && tokens.state === 'set') {
-    rows.push(<span key="tok-note">{t.tokens}: {t.tokenWhenReported}</span>);
-  }
+  const hasExtra = members.some(m => isExtraAgent(m.agent));
+  const rows = ([['usdPerTask', t.cost], ['tokensPerTask', t.tokens]] as const).flatMap(([key, label]) => {
+    const limit = limits?.[key];
+    return !limit || limit.state === 'undecided' ? [] : [<span key={key}>{label} {limit.state === 'released' ? t.noLimit :
+      (key === 'usdPerTask' ? '$' : '') + limit.value}</span>];
+  });
+  if (hasExtra) rows.push(<span key="partial">{t.someLimitsNotApplied}</span>);
   return rows.length ? <><b>{t.taskLimits}</b>{rows}</> : null;
 }

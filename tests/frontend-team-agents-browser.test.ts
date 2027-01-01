@@ -105,21 +105,36 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   await go(build);
   await box(page, '개발(호스트)').waitFor();
 
-  // 1. Excluded spots do not offer OpenCode/Copilot and explain why in one short line.
-  assert.deepEqual(await page.getByLabel('최상위 코디네이터 AI').locator('option').allTextContents(), ['Claude', 'Antigravity']);
-  await page.locator('.tm-topnode').getByText(/OpenCode.*Copilot.*컨테이너 없는 팀/).waitFor();
+  // 1. Excluded spots list installed OpenCode/Copilot as disabled options with a short reason, and show no always-visible "can't" lines.
+  const topOpts = page.getByLabel('최상위 코디네이터 AI').locator('option');
+  assert.deepEqual(await topOpts.allTextContents(), [
+    'Claude', 'Antigravity', 'OpenCode (컨테이너 없는 작업자만)', 'Copilot (컨테이너 없는 작업자만)',
+  ]);
+  assert.ok(await topOpts.nth(2).isDisabled());
+  assert.ok(await topOpts.nth(3).isDisabled());
+  assert.equal(await page.locator('.tm-topnode').getByText(/컨테이너 없는 팀의 작업자로만/).count(), 0);
 
-  assert.deepEqual(await box(page, 'web-1').getByRole('combobox', {name: 'web-1 AI'}).locator('option').allTextContents(),
-    ['Claude', 'Codex', 'Antigravity']);
-  await box(page, 'web').getByText(/OpenCode.*Copilot.*컨테이너/).first().waitFor();
+  const webOpts = box(page, 'web-1').getByRole('combobox', {name: 'web-1 AI'}).locator('option');
+  assert.deepEqual(await webOpts.allTextContents(), [
+    'Claude', 'Codex', 'Antigravity', 'OpenCode (컨테이너를 끄면 사용)', 'Copilot (컨테이너를 끄면 사용)',
+  ]);
+  assert.ok(await webOpts.nth(3).isDisabled());
+  assert.ok(await webOpts.nth(4).isDisabled());
+  assert.equal(await box(page, 'web').getByText(/컨테이너를 끈 팀에서만/).count(), 0);
 
-  assert.deepEqual(await box(page, 'docs-lead').getByRole('combobox', {name: 'docs-lead AI'}).locator('option').allTextContents(),
-    ['Claude', 'Codex', 'Antigravity']);
-  await box(page, 'docs-lead').getByText(/코디네이터.*OpenCode|OpenCode.*코디네이터/).waitFor();
+  const coordOpts = box(page, 'docs-lead').getByRole('combobox', {name: 'docs-lead AI'}).locator('option');
+  assert.deepEqual(await coordOpts.allTextContents(), [
+    'Claude', 'Codex', 'Antigravity', 'OpenCode (코디네이터 불가)', 'Copilot (코디네이터 불가)',
+  ]);
+  assert.ok(await coordOpts.nth(3).isDisabled());
+  assert.equal(await box(page, 'docs-lead').getByText(/코디네이터는.*쓸 수 없습니다/).count(), 0);
 
-  assert.deepEqual(await box(page, 'docs-adv').getByRole('combobox', {name: 'docs-adv AI'}).locator('option').allTextContents(),
-    ['Claude', 'Codex', 'Antigravity']);
-  await box(page, 'docs-adv').getByText(/조언자.*OpenCode|OpenCode.*조언자/).waitFor();
+  const advOpts = box(page, 'docs-adv').getByRole('combobox', {name: 'docs-adv AI'}).locator('option');
+  assert.deepEqual(await advOpts.allTextContents(), [
+    'Claude', 'Codex', 'Antigravity', 'OpenCode (조언자 불가)', 'Copilot (조언자 불가)',
+  ]);
+  assert.ok(await advOpts.nth(3).isDisabled());
+  assert.equal(await box(page, 'docs-adv').getByText(/조언자는.*쓸 수 없습니다/).count(), 0);
 
   // 2. Eligible containerless worker offers the three usual agents first, then installed OpenCode and Copilot under them.
   const worker1 = box(page, 'docs-1');
@@ -128,36 +143,68 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
 
   // Pick OpenCode: lists only installed Ollama models with tools: true, showing fit next to each name.
   await ai1.selectOption('opencode');
+  assert.equal(await worker1.locator('.tm-ai').textContent(), 'O');
   const model1 = worker1.getByRole('combobox', {name: 'docs-1 모델'});
   const modelOpts = await model1.locator('option').allTextContents();
   assert.ok(modelOpts.some(o => o.includes('ornith-1.5:9b') && /조금 느림|잘 맞음/.test(o)), modelOpts.join(', '));
   assert.ok(modelOpts.some(o => o.includes('granite4.2:3b') && /잘 맞음/.test(o)), modelOpts.join(', '));
   assert.ok(!modelOpts.some(o => o.includes('lmstudio')), 'excludes LM Studio');
   assert.ok(!modelOpts.some(o => o.includes('qwen3.5:9b')), 'excludes uninstalled model');
-  // Coordinator switch is disabled for OpenCode.
-  assert.ok(await worker1.getByRole('switch', {name: '코디네이터로 지정'}).isDisabled());
-  // Local cost 0원 and cost limit not applied.
-  await worker1.getByText(/0원/).waitFor();
-  await worker1.getByText(/적용 안 됨/).waitFor();
+  // Coordinator switch is disabled with reason in title and aria-description (not an always-visible line).
+  const coordSw1 = worker1.getByRole('switch', {name: '코디네이터로 지정'});
+  assert.ok(await coordSw1.isDisabled());
+  assert.match(await coordSw1.getAttribute('title') ?? '', /OpenCode.*코디네이터/);
+  assert.match(await coordSw1.getAttribute('aria-description') ?? '', /OpenCode.*코디네이터/);
+  assert.equal(await worker1.getByText(/OpenCode는 코디네이터가 될 수 없습니다/).count(), 0);
+  // Version and limits stay hidden inside 세부 설정 until opened.
+  assert.equal(await worker1.getByText(/v2\.7\.0/).count(), 0);
+  assert.equal(await worker1.getByText(/0원/).count(), 0);
 
-  // Coding team warning (non-blocking) when picking granite4.2:3b (failedMostCoding).
+  // Coding team warning (non-blocking) stays visible on the card when picking granite4.2:3b (failedMostCoding).
   await model1.selectOption('granite4.2:3b');
   await worker1.locator('[data-coding-warn]').getByText(/코딩 팀에는 권하지 않습니다/).waitFor();
   const save = page.getByRole('button', {name: '이 팀으로 저장'});
   assert.ok(await save.isEnabled(), 'coding warning must warn, not block');
 
-  // Pick Copilot on worker2: no model select, says own setting + cost unknown, cost limit not applied.
+  // Pick Copilot on worker2: shows Co mark, no model select, version/verdict/cost-unknown/limits inside 세부 설정.
   const worker2 = box(page, 'docs-2');
   await worker2.getByRole('combobox', {name: 'docs-2 AI'}).selectOption('copilot');
+  assert.equal(await worker2.locator('.tm-ai').textContent(), 'Co');
   assert.equal(await worker2.getByRole('combobox', {name: 'docs-2 모델'}).count(), 0, 'Copilot has no model choice');
-  await worker2.getByText(/자체.*설정/).waitFor();
-  await worker2.getByText(/비용.*알 수 없/).waitFor();
-  await worker2.getByText(/적용 안 됨/).waitFor();
+  await worker2.getByText(/Copilot 자체 설정/).waitFor();
+  assert.equal(await worker2.getByText(/조건부 지원/).count(), 0);
+  assert.equal(await worker2.getByText(/비용은 알 수 없습니다/).count(), 0);
+  assert.equal(await worker2.getByText(/적용 안 됨/).count(), 0);
+  const coordSw2 = worker2.getByRole('switch', {name: '코디네이터로 지정'});
+  assert.ok(await coordSw2.isDisabled());
+  assert.match(await coordSw2.getAttribute('title') ?? '', /Copilot.*코디네이터/);
+  assert.match(await coordSw2.getAttribute('aria-description') ?? '', /Copilot.*코디네이터/);
 
-  // Command execution note is shown ONCE even with both OpenCode and Copilot members.
-  assert.equal(await page.locator('[data-screen=team] [data-no-commands-note]').count(), 1);
-  await page.locator('[data-screen=team] [data-no-commands-note]').getByText(/명령을.*실행할 수 없.*검사/).waitFor();
+  // Limit column: one line per limit plus one short line "일부 적용 안 됨".
+  const limitsCol = box(page, '개발(호스트)').locator('.tm-limits');
+  assert.deepEqual(await limitsCol.locator('span').allTextContents(), ['비용 $5', '토큰 50000', '일부 적용 안 됨']);
+
+  // Command execution note is shown ONCE in normal muted colour (not orange .note).
+  const cmdNote = page.locator('[data-screen=team] [data-no-commands-note]');
+  assert.equal(await cmdNote.count(), 1);
+  assert.equal(await cmdNote.evaluate(el => el.classList.contains('note')), false, 'command note is muted, not orange');
+  await cmdNote.getByText(/명령을.*실행할 수 없.*검사/).waitFor();
+
+  // Verify Co mark fits cleanly inside the 22px badge without clipping.
+  const coFit = await worker2.locator('.tm-ai').evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+  assert.ok(coFit, 'Co fits inside .tm-ai');
   await shot(page, '01-team-opencode-copilot-ko-dark-1280');
+
+  // Opening 세부 설정 on OpenCode and Copilot reveals version, partial support, unknown cost, and limit details.
+  await worker1.getByRole('button', {name: '세부 설정'}).click();
+  await worker1.getByText(/v2\.7\.0/).waitFor();
+  await worker1.getByText(/0원/).waitFor();
+  await worker1.getByText(/적용 안 됨/).waitFor();
+  await worker2.getByRole('button', {name: '세부 설정'}).click();
+  await worker2.getByText(/v1\.0\.126.*조건부 지원/).waitFor();
+  await worker2.getByText(/비용은 알 수 없습니다/).waitFor();
+  await worker2.getByText(/적용 안 됨/).waitFor();
+  await shot(page, '01b-team-details-open-ko-dark-1280');
 
   // Save works cleanly and persists both OpenCode and Copilot.
   await save.click();
@@ -249,6 +296,25 @@ test('server waiting reasons are shown as they are on project and run screens', 
   await page.locator('[data-screen=project]').getByText(serverReason).waitFor();
   await go(`#run/${FAKE_PROJECT}/${encodeURIComponent('goal:g-run')}`);
   await page.locator('[data-screen=run]').getByText(serverReason).first().waitFor();
+});
+
+test('run screen rack shows Co for Copilot and O for OpenCode and two letters fit inside .tm-ai', {skip}, async t => {
+  const {page, go} = await open(t, 'working', {layout: 'rack', agents: BOTH_AGENTS});
+  await page.route('**/api/projects/*/goals/*', async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const res = await route.fetch(), data = await res.json() as GoalView;
+    data.tasks[0]!.agents = [
+      {role: 'role:oc', cli: 'opencode', model: 'ornith-1.5:9b', status: 'working', doing: '편집 중'},
+      {role: 'role:cp', cli: 'copilot', model: 'cli', status: 'idle', doing: null},
+    ];
+    await route.fulfill({response: res, json: data});
+  });
+  await go(`#run/${FAKE_PROJECT}/${encodeURIComponent('goal:g-run')}`);
+  await page.locator('[data-screen=run] .rn-node .tm-ai').first().waitFor();
+  const marks = await page.locator('[data-screen=run] .rn-task').first().locator('.rn-node .tm-ai').evaluateAll(els =>
+    els.map(e => ({text: e.textContent, fits: e.scrollWidth <= e.clientWidth + 1})));
+  assert.deepEqual(marks, [{text: 'O', fits: true}, {text: 'Co', fits: true}]);
+  await shot(page, '05-run-rack-marks-ko-dark-1280');
 });
 
 test('both languages, both themes, widths 420px to 1400px fit without overflow', {skip}, async t => {

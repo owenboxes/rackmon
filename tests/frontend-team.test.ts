@@ -20,6 +20,7 @@ import {checkOrg} from './fakes/app-api.js';
 import {addMember, addTeam, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, isAdvisor, isCodingTeam, isExtraAgent,
   localModelRow, memoryGB, parseFolders, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent,
   type Draft} from '../frontend/team/logic.js';
+import {aiLetter} from '../frontend/core/ai.js';
 import {words as teamWords} from '../frontend/team/words.js';
 import type {ModelRow, ModelsView} from '../shared/models.js';
 
@@ -313,8 +314,20 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
     Object.fromEntries((['claude','codex','antigravity'] as const).map(agent => [agent, [DEFAULT_GOAL_MODELS[agent]]])));
 });
 
-test('team dictionary has matching Korean and English keys', () => {
+test('team dictionary has matching Korean and English keys and omits always-visible extra agent lines', () => {
   assert.deepEqual(Object.keys(teamWords.en).sort(), Object.keys(teamWords.ko).sort());
+  for (const removed of ['extraTopOnly', 'extraContainerOnly', 'extraCoordOnly', 'extraAdvisorOnly', 'extraWorkerOnly']) {
+    assert.equal(removed in teamWords.ko, false, removed);
+  }
+});
+
+test('aiLetter maps Claude C, Codex X, Antigravity A, OpenCode O, Copilot Co', () => {
+  assert.equal(aiLetter('claude', 'Claude'), 'C');
+  assert.equal(aiLetter('claude-code', 'Claude'), 'C');
+  assert.equal(aiLetter('codex', 'Codex'), 'X');
+  assert.equal(aiLetter('antigravity', 'Antigravity'), 'A');
+  assert.equal(aiLetter('opencode', 'OpenCode'), 'O');
+  assert.equal(aiLetter('copilot', 'Copilot'), 'Co');
 });
 
 test('OpenCode and Copilot rules: worker-only in containerless teams, container switch blocks saving', () => {
