@@ -1,4 +1,4 @@
-/* Usage left: the icons and their card. docs/design/usage-glyph.html, shape A. */
+/* Usage left: the icons and their card. Ring = 5-hour left, colour of the mark = weekly left, dots = accounts. */
 /* Palette colours of base.css only. The unused part of a ring is the line colour, a little darker. */
 .usage-dock,.usage-card{--usage-track:color-mix(in srgb,var(--mute) 22%,var(--line))}
 .usage-dock{display:flex;min-width:0}
@@ -14,13 +14,15 @@
 .usage-title{color:var(--ink);font-size:13px}
 .usage-note,.usage-age{font-size:11.5px}
 .usage-value-text{display:flex;flex-direction:column;align-items:flex-end;flex:none;font-size:12.5px}
-.usage-all{font-size:12.5px;padding-left:40px}
+.usage-all{font-size:12.5px;padding-left:44px}
 /* Still marked when the second line is dropped; the tooltip and the name say it in words. */
 .usage-dock button.usage-btn[data-blocked] .usage-text{color:var(--bad)}
 /* A low window keeps its room for the projects. */
 @media(max-height:600px){
   .usage-note{display:none}
   .usage-list button.usage-btn{min-height:34px;padding-top:2px;padding-bottom:2px}
+  .usage-list .usage-glyph{width:30px;height:30px}
+  .usage-all{padding-left:40px}
 }
 
 .usage-glyph{display:block;flex:none}
@@ -30,12 +32,13 @@
 /* Nothing left: no arc to colour, so the track says it. */
 .usage-track[data-level=bad]{stroke:color-mix(in srgb,var(--bad) 55%,var(--usage-track))}
 .usage-value{stroke:var(--ink)}.usage-value[data-level=warn]{stroke:var(--warn)}.usage-value[data-level=bad]{stroke:var(--bad)}
-.usage-pip{fill:var(--usage-track)}
-.usage-pip[data-level=normal]{fill:var(--ink)}.usage-pip[data-level=warn]{fill:var(--warn)}.usage-pip[data-level=bad]{fill:var(--bad)}
-.usage-pip[data-level=none]{fill:color-mix(in srgb,var(--bad) 55%,var(--usage-track))}
+/* The spent part of a mark: greyed by the filter in glyph.tsx, and faint so that black and white marks show it too. */
+.usage-spent{opacity:.45}
+/* Fainter than the text, so that the teal one stands out in both themes. */
+.usage-dot{fill:color-mix(in srgb,var(--mute) 50%,var(--usage-track))}.usage-dot[data-use]{fill:var(--on)}
+.usage-count{fill:var(--ink);font-size:8.5px;font-weight:700}
 .usage-slash{stroke:var(--mute)}
-.usage-letter{fill:var(--ink);font-size:14px;font-weight:650}
-.usage-letter[data-off]{fill:var(--mute);opacity:.55}
+.usage-letter{fill:var(--ink);font-size:26.5px;font-weight:650}
 .usage-stop circle{fill:var(--bad);stroke:var(--side)}
 .usage-stop path{stroke:var(--bg);fill:none}
 .usage-logo-dark{display:none}

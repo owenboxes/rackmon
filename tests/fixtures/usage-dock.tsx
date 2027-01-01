@@ -18,13 +18,15 @@ const phone = matchMedia('(max-width: 779px), (max-height: 500px)').matches;
 const heard: string[] = [];
 (window as unknown as {heard: string[]}).heard = heard;
 
-const STATES = [['good', 72, 60], ['low', 18, 45], ['nearly empty', 4, 20], ['empty', 0, 0], ['unknown', null, null], ['signed out', null, null],
-  ['stopped', 40, 60]] as const;
-// No logo ships with the app. A made-up square in the sheet only shows that a logo given to the icon is drawn.
-const square = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="gray"/></svg>');
+// Name, 5-hour left, weekly left, number of accounts and which one is in use (none: -1).
+const STATES = [['good', 72, 60, 3, 0], ['low', 18, 45, 1, 0], ['nearly empty', 4, 20, 5, 2], ['empty', 0, 0, 2, -1],
+  ['unknown', null, null, 0, -1], ['signed out', null, null, 3, 1], ['stopped', 40, 60, 7, 0]] as const;
+// No logo ships with the app. A made-up shape in the sheet only shows that a logo given to the icon is drawn.
+const shape = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><circle cx="1" cy="1" r="1" fill="#c60"/><rect x=".6" y=".6" width=".8" height=".8" fill="#06c"/></svg>');
 const Sheet = () => <div className="usage-card"><table><tbody>{([28, 30, 34] as const).map(size => ['claude-code', 'codex', 'antigravity', 'sample-logo'].map(ai =>
-  <tr key={ai + size}><th>{size}</th>{STATES.map(([name, five, week]) => <td key={name} style={{padding: '6px 14px', textAlign: 'center'}}>
-    <Glyph id={ai} name={ai} logo={ai === 'sample-logo' ? {size: 14, x: 13, y: 13, light: square, dark: square} : undefined} five={five} week={week} off={name === 'signed out'} blocked={name === 'stopped'} size={size} /><small>{name}</small></td>)}</tr>))}</tbody></table></div>;
+  <tr key={ai + size}><th>{size}</th>{STATES.map(([name, five, week, count, used]) => <td key={name} style={{padding: '6px 14px', textAlign: 'center'}}>
+    <Glyph id={ai} name={ai} logo={ai === 'sample-logo' ? {size: 19, x: 10.5, y: 9, top: 9, height: 19, light: shape, dark: shape} : undefined}
+      five={five} week={week} accounts={Array.from({length: count}, (_, i) => ({inUse: i === used}))} off={name === 'signed out'} blocked={name === 'stopped'} size={size} /><small>{name}</small></td>)}</tr>))}</tbody></table></div>;
 
 createRoot(document.getElementById('root')!).render(<AppContext.Provider value={{api, lang: setup.lang, auth, snapshot: {providers: setup.providers}} as unknown as App}>
   {setup.sheet ? <Sheet /> : <div className="aw" onClick={event => {if ((event.target as Element).closest('.usage-card')) heard.push('click');}}

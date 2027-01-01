@@ -3,10 +3,12 @@
 import {useSyncExternalStore} from 'react';
 import type {Client} from '../core/client.js';
 
-/** light and dark are data: addresses. x, y and size say where the square picture stands, in the icon's 40 units. */
-export type Logo = {x: number; y: number; size: number; light: string; dark: string};
-// The longer side of what is seen: the same for every AI, clear of the ring and the dots.
-const SEEN = 14.5, SIDE = 256;
+/** light and dark are data: addresses. x, y and size say where the square picture stands, in the icon's 40 units;
+ * top and height are those of what is seen of it, which is where the colour of the week is cut. */
+export type Logo = {x: number; y: number; size: number; top: number; height: number; light: string; dark: string};
+// The longer side of what is seen and the middle it stands at: the same for every AI, clear of the ring and the dots.
+export const SEEN = 19, MIDDLE = 18.5;
+const SIDE = 256;
 
 // Tried before it is shown: a picture that does not load never takes the letter's place.
 const load = (address: unknown) => new Promise<HTMLImageElement | null>(done => {
@@ -20,7 +22,7 @@ const load = (address: unknown) => new Promise<HTMLImageElement | null>(done => 
 // A file may have any amount of empty space around its mark. The picture is drawn once into a square, as <image>
 // draws it, and placed so that the box of what is not transparent has the size above, in the middle. null when
 // there is nothing to see or it cannot be read. The empty rest may reach under the ring.
-function place(image: HTMLImageElement): Pick<Logo, 'x' | 'y' | 'size'> | null {
+function place(image: HTMLImageElement): Pick<Logo, 'x' | 'y' | 'size' | 'top' | 'height'> | null {
   try {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = SIDE;
@@ -35,7 +37,8 @@ function place(image: HTMLImageElement): Pick<Logo, 'x' | 'y' | 'size'> | null {
     }
     if (!right) return null;
     const size = SEEN * SIDE / Math.max(right - left, bottom - top);
-    return {size, x: 20 - (left + right) / 2 / SIDE * size, y: 20 - (top + bottom) / 2 / SIDE * size};
+    const tall = (bottom - top) / SIDE * size;
+    return {size, x: 20 - (left + right) / 2 / SIDE * size, y: MIDDLE - (top + bottom) / 2 / SIDE * size, top: MIDDLE - tall / 2, height: tall};
   } catch {return null;}
 }
 
