@@ -40,19 +40,22 @@ function bootIdentity() {
     if (process.platform === 'win32' && process.env.SystemRoot) {
       const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters';
       const result = execFileSync(join(process.env.SystemRoot, 'System32', 'reg.exe'), ['query', key, '/v', 'BootId'],
-        {windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000});
+        {windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000});
       const id = /BootId\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(result);
       if (id) return hash(String(parseInt(id[1], 16)));
     }
   } catch { /* Fall back to PID liveness and manual recovery. */ }
   return '';
 }
-const boot = bootIdentity();
+// Read when a lock first needs it, and again until it is read: on a busy PC reg.exe can take seconds.
+let known = '';
+const bootId = () => known ||= bootIdentity();
 
 // Publish a populated directory atomically. A competing stale-lock collector can
 // only remove the exact owner it saw. Signal zero is a liveness query only.
 function lock(file: string) {
   const dir = file + '.lock', owner = process.pid + '-' + randomUUID(), temp = dir + '.' + owner;
+  const boot = bootId();
   mkdirSync(temp, {recursive: true});
   writeFileSync(join(temp, owner), boot);
   let reason = '한도 장부를 다른 프로그램이 사용 중이거나 잠글 수 없습니다.';

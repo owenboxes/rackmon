@@ -1,7 +1,8 @@
-import {spawnSync} from 'node:child_process';
+import childProcess, {spawnSync} from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {appendFileSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LimitLedger, type Limits} from '../backend/limit-ledger.js';
@@ -249,6 +250,36 @@ test('a live PID from a prior boot does not block recovery', t => {
   writeFileSync(join(dir, process.pid + '-previous'), '0'.repeat(64));
   assert.equal(open().check(1).tokens, 0);
 });
+
+// As on a busy PC: reg.exe does not answer in time. Only Windows reads the boot id through a program.
+for (const failures of [1, 2]) test(`a boot id that could not be read ${failures} time(s) is read again, and until then frees no lock`,
+  {skip: process.platform !== 'win32'}, async t => {
+    const {ledger: l, file} = setup(t);
+    l.close();
+    let reads = 0;
+    const real = childProcess.execFileSync;
+    const mock = t.mock.method(childProcess, 'execFileSync', ((...args: Parameters<typeof real>) => {
+      if (++reads <= failures) throw new Error('timed out');
+      return real(...args);
+    }) as typeof real);
+    syncBuiltinESMExports();
+    t.after(() => {mock.mock.restore(); syncBuiltinESMExports();});
+    // A copy of the module that has read nothing yet.
+    const {LimitLedger: Fresh} = await import(new URL('../backend/limit-ledger.ts?unread-' + failures, import.meta.url).href);
+    const dir = file + '.lock', holder = join(dir, process.pid + '-previous');
+    mkdirSync(dir);
+    writeFileSync(holder, '0'.repeat(64));
+    // While it is unread the live PID keeps the lock.
+    for (let attempt = 0; attempt < failures; attempt++) {
+      assert.throws(() => new Fresh(file, {}, 0), /PID .*확인.*[.]lock.*삭제/);
+      assert.deepEqual(readdirSync(dir), [process.pid + '-previous']);
+    }
+    const ledger = new Fresh(file, {}, 0);
+    assert.equal(ledger.check(1).tokens, 0);
+    // The lock written now carries the id too.
+    assert.match(readFileSync(join(dir, readdirSync(dir)[0]!), 'utf8'), /^[a-f0-9]{64}$/);
+    ledger.close();
+  });
 
 test('clock changes preserve live ownership and give safe PID reuse instructions', t => {
   const {open, file} = setup(t);

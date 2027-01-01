@@ -2,8 +2,9 @@ import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import fsPromises, {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -51,6 +52,16 @@ async function setup(t: TestContext, extra: Partial<LocalChatOptions> = {}) {
   const file = async (id: string) => JSON.parse(await readFile(join(dir, id + '.json'), 'utf8'));
   return {fake, root, dir, models, chat, service, send, done, asked, file};
 }
+/** As when another program holds the chat file: no new text can be put in its place, until allow(). */
+function hold(t: TestContext) {
+  let refused = 0;
+  const mock = t.mock.method(fsPromises, 'rename', async () => {refused++; throw Object.assign(Error('held'), {code: 'EPERM'});});
+  const allow = () => {mock.mock.restore(); syncBuiltinESMExports();};
+  syncBuiltinESMExports();
+  t.after(allow);
+  /** One save is six tries. */
+  return {allow, gaveUp: () => until(() => refused >= 6)};
+}
 const last = (view: LocalChatView) => view.messages.at(-1)!;
 const contents = (body: any) => body.messages.map((m: any) => m.content);
 
@@ -92,6 +103,76 @@ test('a repeated request sends once, and a second message waits for the answer',
   (await asked(0)).say('답');
   (await asked(0)).end();
   await done(id);
+});
+
+test('a timed save that failed is tried again while the model pauses', async t => {
+  const {chat, send, asked, file} = await setup(t);
+  const id = randomUUID();
+  await send(id, '긴 이야기');
+  const stream = await asked(0);
+  stream.say('옛날에');
+  // The file is read only once the answer has started: a save that is refused at the start ends it.
+  await until(async () => last(await chat.get(id)).text);
+  await until(async () => (await file(id)).messages[1].text === '옛날에');
+  const held = hold(t);
+  stream.say(' 호랑이가');
+  await held.gaveUp();
+  held.allow();
+  // Nothing more comes from the model.
+  await until(async () => (await file(id)).messages[1].text === '옛날에 호랑이가');
+});
+
+test('a finished answer that could not be saved stays in the chat and is written later', async t => {
+  const {chat, send, asked, done, file} = await setup(t);
+  const id = randomUUID(), key = randomUUID();
+  await send(id, '질문');
+  (await asked(0)).say('전부');
+  await until(async () => last(await chat.get(id)).text);
+  const held = hold(t);
+  (await asked(0)).end('stop', [5, 2]);
+  await held.gaveUp();
+  const answer = {role: 'assistant', text: '전부', state: 'done', tokens: {input: 5, output: 2}};
+  assert.deepEqual(last(await done(id)), answer);
+  // A send that cannot be saved changes nothing, so that the same request sends it later.
+  await assert.rejects(send(id, '둘', {key}), {code: 'WRITE_FAILED'});
+  await assert.rejects(chat.rename(id, '이름'), {code: 'WRITE_FAILED'});
+  assert.deepEqual([(await chat.get(id)).messages.length, (await chat.get(id)).customName], [2, null]);
+  held.allow();
+  await until(async () => (await file(id)).messages[1].state === 'done');
+  assert.deepEqual((await file(id)).messages[1], answer);
+  assert.equal((await send(id, '둘', {key})).messages.length, 4);
+  (await asked(1)).end();
+  await done(id);
+});
+
+test('closing the app tries once more to save a finished answer', async t => {
+  const {chat, send, asked, file} = await setup(t);
+  const id = randomUUID();
+  await send(id, '질문');
+  (await asked(0)).say('반쯤');
+  await until(async () => last(await chat.get(id)).text);
+  const held = hold(t);
+  await assert.rejects(chat.stop(id), {code: 'WRITE_FAILED'});
+  assert.deepEqual([last(await chat.get(id)).state, last(await chat.get(id)).text], ['stopped', '반쯤']);
+  held.allow();
+  await chat.close();
+  assert.deepEqual((await file(id)).messages[1], {role: 'assistant', text: '반쯤', state: 'stopped'});
+});
+
+test('a chat deleted while its answer waits to be saved stays deleted', async t => {
+  const {chat, send, asked, dir} = await setup(t);
+  const id = randomUUID();
+  await send(id, '질문');
+  (await asked(0)).say('반쯤');
+  await until(async () => last(await chat.get(id)).text);
+  const held = hold(t);
+  await assert.rejects(chat.stop(id), {code: 'WRITE_FAILED'});
+  await chat.remove(id);
+  held.allow();
+  // Longer than the wait before the next try.
+  await delay(1200);
+  assert.deepEqual(await readdir(dir), []);
+  await assert.rejects(chat.get(id), {code: 'NOT_FOUND'});
 });
 
 test('stop keeps the partial answer, marked, and the chat goes on after a restart', async t => {
@@ -217,11 +298,11 @@ test('when the server still finds it too long, more is left out; a message too l
 });
 
 test('a broken, cut or empty answer is never complete', async t => {
-  const {send, asked, done} = await setup(t);
-  const run = async (n: number, act: (stream: Awaited<ReturnType<typeof asked>>) => void) => {
+  const {chat, send, asked, done} = await setup(t);
+  const run = async (n: number, act: (stream: Awaited<ReturnType<typeof asked>>, id: string) => unknown) => {
     const id = randomUUID();
     await send(id, '질문');
-    act(await asked(n));
+    await act(await asked(n), id);
     return last(await done(id));
   };
   assert.deepEqual(await run(0, s => {s.say('반쯤'); s.res.end();}), {role: 'assistant', text: '반쯤', state: 'cut'});
@@ -231,7 +312,8 @@ test('a broken, cut or empty answer is never complete', async t => {
   assert.deepEqual([memory.state, memory.problem, memory.detail], ['cut', 'memory', 'model requires more system memory (9 GiB) than is available (2 GiB)']);
   const other = await run(5, s => {s.send({error: 'failed at C:\\Users\\name\\blob'}); s.res.end();});
   assert.deepEqual([other.state, other.problem, other.detail], ['failed', 'server', undefined]);
-  assert.equal((await run(6, s => {s.say('반'); setTimeout(() => s.res.destroy(), 30);})).state, 'cut');
+  // Cut only after the app has the text: what it has not read is lost with the connection, and that answer is 'failed'.
+  assert.equal((await run(6, async (s, id) => {s.say('반'); await until(async () => last(await chat.get(id)).text); s.res.destroy();})).state, 'cut');
 });
 
 test('Ollama off, a deleted model and too little memory are said in the chat', async t => {

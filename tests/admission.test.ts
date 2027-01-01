@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {Admission} from '../backend/admission.js';
 
 const GB = 2 ** 30;
@@ -36,7 +37,7 @@ if (process.argv[2] === 'takeover') {
       process.send!(result.ok ? tenant : 'wait');
     } catch (error) {
       const {code, syscall} = error as NodeJS.ErrnoException;
-      process.send!('error ' + code + ' ' + syscall);
+      process.send!('error ' + code + ' ' + syscall + ' ' + (error as Error).message);
     }
   });
   process.send!('ready');
@@ -102,6 +103,24 @@ if (process.argv[2] === 'takeover') {
     await assert.rejects(new Admission(dir, async () => 'absent', undefined, 50).reserve(request), /잠금/);
   });
 
+  test('requests of one process queue in memory, and only one of them waits at the folder', async t => {
+    const dir = setup(t);
+    const lock = join(dir, 'admission.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, process.pid + '-other'), '');
+    const host = () => ({freeBytes: 60 * GB, cpus: 64});
+    const make = (timeoutMs: number) => new Admission(dir, async () => 'absent', host, timeoutMs).reserve({...request, teamsRunning: null});
+    const waiting = [1, 2, 3, 4, 5].map(() => make(20_000));
+    await delay(100);
+    // Each request that waits at the folder keeps its own owner folder beside the lock.
+    assert.equal(readdirSync(dir).filter(name => name.startsWith(process.pid + '-')).length, 1);
+    // A queued request still gives up after its own time.
+    await assert.rejects(make(50), /잠금/);
+    rmSync(lock, {recursive: true, force: true});
+    assert.ok((await Promise.all(waiting)).every(result => result.ok));
+    assert.deepEqual(readdirSync(dir), ['admission.json']);
+  });
+
   test('process exits inside the admission lock and another process recovers it', {timeout: 15000}, async t => {
     const dir = setup(t);
     const child = fork(new URL(import.meta.url), ['crash', dir], {execArgv: ['--import', 'tsx'], silent: true});
@@ -160,6 +179,18 @@ if (process.argv[2] === 'takeover') {
     await admission.release(first.name);
     await admission.release(next.name);
     assert.ok((await admission.reserve(request)).ok);
+  });
+
+  test('a refused request leaves the record unwritten, so it holds the lock for no disk flush', async t => {
+    const dir = setup(t);
+    const admission = new Admission(dir, async () => 'absent', () => ({freeBytes: 40 * GB, cpus: 8}));
+    assert.ok((await admission.reserve(request)).ok);
+    // Every write puts a new file in place of the record.
+    const written = () => statSync(join(dir, 'admission.json'), {bigint: true}).ino;
+    const before = written();
+    assert.equal((await admission.reserve({...request, teamsRunning: 1})).ok, false);
+    await admission.release('not-reserved');
+    assert.equal(written(), before);
   });
 
   test('null skips only the tenant cap and CPU is shared', async t => {
