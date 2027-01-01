@@ -1,8 +1,8 @@
 # RackMon
 
-Frontier Rack for Agents, Models & Ops
+**Rack Monster** — a rack for your AI agents
 
-RackMon(랙몬)은 Claude Code, Codex, Antigravity와 내 PC의 오픈 모델을 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
+RackMon(랙몬)은 Rack Monster의 줄임말로, Claude Code, Codex, Antigravity와 내 PC의 오픈 모델을 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
 
 *RackMon is a Windows app that runs Claude Code, Codex, Antigravity and open models on your own PC as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
 
