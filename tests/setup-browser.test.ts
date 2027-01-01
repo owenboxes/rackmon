@@ -142,6 +142,11 @@ for (const [lang, theme, width] of [['ko', 'dark', 390], ['en', 'light', 1280]] 
     await dialog.getByRole('button', {name: word('설치하기', 'Install')}).click();
     await dialog.waitFor({state: 'detached'});
     assert.deepEqual(server.sent, [{action: 'prepare', target: 'ollama', confirmed: true}]);
+
+    server.view = seen(program('sandboxes', 'ready'), program('ollama', 'missing', 'underway'));
+    await group(page).getByRole('button', {name: word('다시 확인', 'Check again'), exact: true}).click();
+    await row(page, 'ollama').getByText(word('이미 설치가 진행 중이에요. 끝나면 다시 확인을 눌러 주세요.',
+      'An installation is already running. When it ends, press Check again.')).waitFor();
   });
 }
 

@@ -245,7 +245,7 @@ test('too long: the installer is left to finish and no second one starts', async
   assert.equal(setup.busy(), true, 'the app still counts it as work');
   await prepare(setup);
   assert.equal(fake.calls.length, 1);
-  assert.equal((await row(setup, 'sandboxes')).problem, 'timeout');
+  assert.deepEqual(await states(setup), {sandboxes: 'missing/underway', ollama: 'missing/underway'}, 'asked again: it says one is at work');
   fake.finishInstall();
   await new Promise(setImmediate);
   assert.equal(setup.busy(), false);
@@ -268,7 +268,7 @@ test('cancel while installing: the installer goes on, the next step does not sta
 test('an installer still running from before the app was opened again: no second one', async () => {
   const fake = pretend({busy: true}), setup = createSetup(fake.system, fast);
   await prepare(setup);
-  assert.deepEqual(await states(setup), {sandboxes: 'missing/timeout', ollama: 'missing/timeout'});
+  assert.deepEqual(await states(setup), {sandboxes: 'missing/underway', ollama: 'missing/underway'});
   assert.deepEqual(fake.calls, []);
 });
 

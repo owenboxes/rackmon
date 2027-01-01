@@ -968,10 +968,12 @@ test('a host team lands a Korean folder whose organisation, plan and files write
 
 test('a landing folder kept out of the repository is the data folder of the platform', () => {
   const inside = (platform: NodeJS.Platform, env: Record<string, string>, home: string) =>
-    landingFolder(process.cwd(), join(process.cwd(), 'data'), platform, env, home);
-  assert.equal(inside('darwin', {XDG_DATA_HOME: '/x'}, '/Users/a'), join('/Users/a/Library/Application Support/agent-world', 'l'));
-  assert.equal(inside('win32', {LOCALAPPDATA: 'C:\\L'}, 'C:\\Users\\a'), join('C:\\L', 'agent-world', 'l'));
-  assert.equal(inside('win32', {}, 'C:\\Users\\a'), join('C:\\Users\\a', 'AppData', 'Local', 'agent-world', 'l'));
-  assert.equal(inside('linux', {XDG_DATA_HOME: '/x'}, '/home/a'), join('/x', 'agent-world', 'l'));
+    landingFolder(process.cwd(), join(process.cwd(), 'data'), platform, env, home).replaceAll('\\', '/');
+  // Another system's folder is put together with that system's separator and this one's: compare with one.
+  const path = (...parts: string[]) => join(...parts).replaceAll('\\', '/');
+  assert.equal(inside('darwin', {XDG_DATA_HOME: '/x'}, '/Users/a'), path('/Users/a/Library/Application Support/agent-world', 'l'));
+  assert.equal(inside('win32', {LOCALAPPDATA: 'C:\\L'}, 'C:\\Users\\a'), path('C:\\L', 'agent-world', 'l'));
+  assert.equal(inside('win32', {}, 'C:\\Users\\a'), path('C:\\Users\\a', 'AppData', 'Local', 'agent-world', 'l'));
+  assert.equal(inside('linux', {XDG_DATA_HOME: '/x'}, '/home/a'), path('/x', 'agent-world', 'l'));
   assert.equal(landingFolder(process.cwd(), tmpdir()), join(tmpdir(), 'l'));
 });
