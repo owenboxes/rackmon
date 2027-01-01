@@ -93,19 +93,24 @@ test('model classification permits only tool-free AI, checks model and effort', 
   }
 });
 
-test('review is gated but still validates identity, result jacks and bounded back edges', () => {
+test('review validates identity, AI, result jacks and bounded back edges', () => {
   const p: any = {version: 1, modules: [{id: 'review:r', kind: 'review', name: '검토', agent: 'claude'}],
-    cables: [{from: 'team:a', to: 'review:r'}, {from: 'review:r', out: 'back', to: 'team:a', limit: 2}]};
-  assert.equal(validatePatch(p, tenant()).length, 1);
-  assert.match(validatePatch(p, tenant())[0].message, /아직 쓸 수 없습니다/);
+    cables: [{from: 'team:a', to: 'review:r'}, {from: 'review:r', out: 'back', to: 'maker', limit: 2}]};
+  assert.deepEqual(validatePatch(p, tenant()), []);
   for (const limit of [undefined, 0, 6, 1.5, '2']) {
-    p.cables[1].limit = limit; assert.ok(paths(p).includes('cables.1.limit'));
+    p.cables[1].limit = limit; assert.ok(paths(p).includes('cables.1.limit'), String(limit));
   }
-  for (const limit of [1, 5]) {p.cables[1].limit = limit; assert.equal(validatePatch(p, tenant()).length, 1);}
-  p.modules[0].agent = 'codex'; assert.ok(paths(p).includes('modules.0.agent'));
-  p.modules[0].model = 'other'; assert.equal(validatePatch(p, tenant()).length, 1);
-  delete p.modules[0].model; p.cables[1].to = 'merge'; assert.ok(paths(p).includes('cables.1.to'));
-  p.cables.pop(); assert.ok(paths(p).includes('modules.0'));
+  for (const limit of [1, 5]) {p.cables[1].limit = limit; assert.deepEqual(validatePatch(p, tenant()), []);}
+  // Only an AI that can answer without tools may review.
+  for (const agent of ['codex', 'copilot']) {p.modules[0].agent = agent; p.modules[0].model = 'other'; assert.ok(paths(p).includes('modules.0.agent'), agent);}
+  p.modules[0] = {id: 'review:r', kind: 'review', name: '검토', agent: 'antigravity'};
+  assert.deepEqual(validatePatch(p, tenant()), []);
+  // The way back goes to whoever made the result, never to a named team, and nothing else goes there.
+  for (const to of ['team:a', 'team:b', 'merge', 'coordinator']) {p.cables[1].to = to; assert.ok(paths(p).includes('cables.1.to'), to);}
+  p.cables[1].to = 'maker'; p.cables[0].to = 'maker'; assert.ok(paths(p).includes('cables.0.to'));
+  p.cables[0].to = 'review:r';
+  assert.ok(paths({...p, cables: [{from: 'goal', to: 'maker'}, ...p.cables]}).includes('cables.0.to'));
+  p.cables.pop(); assert.ok(paths(p).includes('modules.0'), 'a review needs its way back');
 });
 
 test('broken JSON never throws and cannot silently resolve to default wiring', () => {
@@ -147,10 +152,10 @@ test('coordinator output overrides are a subset, while direct routes may omit co
 
 test('review compares every role, either unspecified model, and rejects result paths without merge', () => {
   const p: any = {version: 1, modules: [{id: 'review:r', kind: 'review', name: '검토', agent: 'claude', model: 'sonnet'}],
-    cables: [{from: 'team:a', to: 'review:r'}, {from: 'review:r', out: 'back', to: 'team:a', limit: 1}]};
+    cables: [{from: 'team:a', to: 'review:r'}, {from: 'review:r', out: 'back', to: 'maker', limit: 1}]};
   const t = tenant(); t.teams[0].members.push({id: 'role:advisor', kind: 'advisor', agent: 'claude'});
   assert.ok(paths(p, t).includes('modules.0.agent'));
-  t.teams[0].members[1].model = 'opus'; assert.equal(validatePatch(p, t).length, 1);
+  t.teams[0].members[1].model = 'opus'; assert.deepEqual(validatePatch(p, t), []);
   delete p.modules[0].model; assert.ok(paths(p, t).includes('modules.0.agent'));
   p.modules[0].agent = 'antigravity';
   p.cables.push({from: 'review:r', out: 'pass', to: 'review:r'});

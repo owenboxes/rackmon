@@ -67,12 +67,18 @@ export type AgentView = {role: string; cli: Agent; model: string; effort?: strin
 /** A direct order as it was kept. at is an ISO time; reason says why it was not delivered.
  * It is kept with the task it went to, or with the goal when no task is its place. */
 export type OrderView = Order & {at: string; delivered: boolean; reason: string | null};
+/** One reviewer's answer about one result of a task. round counts that reviewer's answers; 'back' sent the task back. */
+export type ReviewView = {module: string; name: string; agent: Agent; model: string; round: number; decision: 'pass' | 'back'; reason: string};
 export type TaskView = {
   id: string; team: string; title: string; risk: 'low' | 'mid' | 'high'; status: TaskStatus; after: string[];
   reason: string | null; startedAt: string | null; endedAt: string | null;
   agents: AgentView[]; orders: OrderView[];
   hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
-} & {container: boolean; approval: ApprovalView | null};
+} & {container: boolean; approval: ApprovalView | null;
+  /** Absent without a review on the task's way, oldest first. */
+  reviews?: ReviewView[];
+  /** parent: the task this one was split from. parts: the tasks this one was split into; it does not run itself. */
+  parent?: string; parts?: string[]};
 export type GoalView = {
   wiring?: ResolvedPatch;
   route?: {module: string; name: string; branch: string; branchName: string; to: string; reason: string}[];
