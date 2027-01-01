@@ -349,24 +349,25 @@ async function setCheck(run, project, check) {
   const answer = await api(run, 'PATCH', route(project), {check});
   if (!answer.ok) throw Error('검사 명령을 저장하지 못했습니다.');
 }
+/** The team screen has two tabs, and with saved teams it opens on the flow map. */
+const openTab = (page, name) => page.getByRole('tab', {name}).click();
+const TEAM_TAB = /^(팀|Team)$/, FLOW_TAB = /^(흐름|Flow)$/;
 /** Builds teams on the team screen from the empty preset. */
 async function buildTeams(run, project, {top = HAIKU, teams}) {
   const page = run.page;
   await go(run, 'build', project);
+  await openTab(page, TEAM_TAB);
   await page.locator('.tm-presets button', {hasText: '직접 구성'}).click();
   const choose = async (node, role) => {
     const selects = node.locator('select');
     await selects.nth(0).selectOption(role.agent);
     await selects.nth(1).selectOption(role.model);
-    const more = node.getByRole('button', {name: /^세부 설정/});
-    if (role.effort && await more.count()) {
-      await more.click();
-      await selects.nth(2).selectOption(role.effort);
-    }
+    // Found by its name: an effort that cannot be set fails the test instead of being left out.
+    if (role.effort) await node.getByLabel(/ 노력$/).selectOption(role.effort);
   };
   await choose(page.locator('.tm-topnode'), top);
   for (const [i, team] of teams.entries()) {
-    if (i) await page.getByRole('button', {name: '+ 팀'}).click();
+    if (i) await page.getByRole('button', {name: '팀 꽂기'}).click();
     const box = page.locator('.tm-box').nth(i);
     await box.getByLabel('팀 이름', {exact: true}).fill(team.name);
     await box.getByRole('button', {name: '담당 폴더 편집'}).click();
@@ -574,8 +575,10 @@ tests['U-2'] = async (run, t) => {
   const read = async () => (await api(run, 'GET', route(project) + '/org')).body;
   const saved = await read();
   t.check('저장됨 안내와 팀 2개', saved.org?.tenants[0].teams.length === 2);
+  t.check('고른 노력 단계가 저장됨', saved.org?.tenants[0].teams[0].members.some(m => m.effort === SOL.effort));
   page = await restart(run);
   await go(run, 'build', project);
+  await openTab(page, TEAM_TAB);
   await page.locator('.tm-box').nth(1).waitFor();
   const screen = await page.locator('.tm-box').evaluateAll(boxes => boxes.map(box => ({name: box.querySelector('.tm-head input').value,
     container: box.querySelector('input[role=switch]').checked,
@@ -1165,8 +1168,9 @@ tests['U-10'] = async (run, t) => {
       await go(run, 'project', project);
       await run.page.locator('h1.prj-title').waitFor();
     }],
-    ['team', async () => {await go(run, 'build', project); await run.page.locator('.tm-box').first().waitFor();}],
-    ['settings', async () => {await go(run, 'settings'); await run.page.locator('.list').first().waitFor();}]];
+    ['flow', async () => {await go(run, 'build', project); await openTab(run.page, FLOW_TAB); await run.page.locator('.fl-map').waitFor();}],
+    ['team', async () => {await go(run, 'build', project); await openTab(run.page, TEAM_TAB); await run.page.locator('.tm-box').first().waitFor();}],
+    ['settings', async () => {await go(run, 'settings'); await run.page.locator('[data-screen=settings] .st-card').first().waitFor();}]];
   for (const lang of ['en', 'ko']) {
     await switchLang(run, lang);
     for (const width of [1280, 780]) {

@@ -116,7 +116,9 @@ export function FlowTab({draft, disabled, issues, models, onChange, onTop, openT
             <span role="alert">{explain(issue, wiring, lang, id => teams.find(x => x.key === id)?.name)}</span></button>;
         })}</div>}
     </div>
-    {(selection || !phone) && <aside ref={panel} className="fl-panel" aria-label={t.panel} onKeyDown={event => {if (event.key === 'Escape') close();}}>
+    {/* From an option, Escape belongs to the open dropdown: it closes that, not the panel. */}
+    {(selection || !phone) && <aside ref={panel} className="fl-panel" aria-label={t.panel}
+      onKeyDown={event => {if (event.key === 'Escape' && !(event.target instanceof HTMLOptionElement)) close();}}>
       {selection ? <div className="fl-fields" key={selection.via ?? selection.node}>
         <FlowPanel draft={draft} selection={selection} models={models} onChange={onChange} onTop={onTop} onGone={() => setChosen(null)} openTeam={openTeam}
           onClose={phone ? close : undefined} />
