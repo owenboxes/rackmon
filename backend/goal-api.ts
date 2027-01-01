@@ -157,6 +157,7 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
       patch: (id, hash) => runner().patch(id, hash),
       apply: (id, hash) => runner().apply(id, hash),
       checkApplied: task => runner().checkApplied(task),
+      changes: id => runner().changes(id),
       recordAudit: (id, decision) => runner().recordAudit(id, decision),
       order: async (id, role, text) => runner().order(id, role, text),
       model: (id, role, model, options) => runner().model(id, role, model, options),
@@ -203,12 +204,25 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
         queued: t.queued ?? (t.wait ? {code: t.wait.code, message: t.wait.reason, goal: null, task: null, files: []} : null)};
       const {approval} = t;
       return {...base, container: t.container, approval: approval
-        ? {status: approval.status, level: approval.level, by: approval.by, reason: approval.reason} : null};
+        ? {status: approval.status, level: approval.level, by: approval.by, reason: approval.reason} : null,
+        ...(t.reviews ? {reviews: t.reviews as TaskView['reviews']} : {}),
+        ...(t.parent ? {parent: t.parent} : {}), ...(t.parts ? {parts: t.parts} : {})};
     });
+    // A task that was split did not run: its state is what its parts say, and none of its agents worked on it.
+    const split = (task: TaskView) => !!task.parts;
+    for (const task of tasks.filter(split)) {
+      const parts = tasks.filter(t => task.parts!.includes(t.id)).map(t => t.status);
+      const any = (...states: TaskStatus[]) => parts.some(s => states.includes(s));
+      const all = (...states: TaskStatus[]) => parts.every(s => states.includes(s));
+      task.status = any('running', 'needs-user', 'paused', 'landing', 'waiting') ? 'running' : any('failed') ? 'failed'
+        : any('blocked') ? 'blocked' : any('stopped') ? 'stopped' : all('applied') ? 'applied' : all('unchecked') ? 'unchecked'
+        : all('applied', 'checked', 'unchecked') ? 'checked' : any('applied', 'checked', 'unchecked') ? 'running' : 'pending';
+      task.agents = [];
+    }
     // A finished goal still writes its lessons and summary; until then it counts as running.
     let status: GoalStatus = busy && ['done', 'unchecked', 'failed'].includes(goal.status) ? 'running' : goal.status;
     if (status === 'running') {
-      const going = tasks.filter(t => t.status === 'running' || t.status === 'waiting');
+      const going = tasks.filter(t => !split(t) && (t.status === 'running' || t.status === 'waiting'));
       status = goal.landing ? 'landing' : !goal.tasks.length ? 'planning' : going.length && going.every(t => t.status === 'waiting') ? 'waiting'
         : !going.length && tasks.some(t => t.status === 'queued') ? 'queued' : status;
     }

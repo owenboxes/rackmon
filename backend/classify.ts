@@ -8,7 +8,8 @@ import type {Ask} from './top-agent.js';
 export type Choice = {branch: string; reason: string};
 type Branches = Classify['branches'];
 
-const FILE_CHARS = 1500, REASON_CHARS = 200, ANSWER_TOKENS = 300;
+// A classification is one short line. A review and a plan of a team's work need more room.
+const FILE_CHARS = 1500, REASON_CHARS = 200, ANSWER_TOKENS = 300, LONG_ANSWER_TOKENS = 4000;
 const unknown = (reason: string): Choice => ({branch: 'unknown', reason});
 
 export function classifyPrompt({text, answers, branches, files}:
@@ -101,7 +102,8 @@ export function createLocalAsk({prepare, acquire = acquireLocalTurn, signal = ne
       const thinks = !!(await post('/api/show', {model: name})).capabilities?.includes('thinking');
       // truncate and shift off: the server must refuse, not silently leave out a part of the goal.
       const said = await post('/api/chat', {model: name, stream: false, truncate: false, shift: false, ...(thinks ? {think: false} : {}),
-        format: schema, options: {temperature: 0, num_predict: ANSWER_TOKENS}, messages: [{role: 'user', content: prompt}]});
+        format: schema, options: {temperature: 0,
+          num_predict: 'branch' in ((schema as {properties?: object}).properties ?? {}) ? ANSWER_TOKENS : LONG_ANSWER_TOKENS}, messages: [{role: 'user', content: prompt}]});
       if (said.done_reason !== 'stop') throw Error();
       return {ok: true, value: JSON.parse(said.message.content),
         usage: {input: said.prompt_eval_count, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: said.eval_count}};

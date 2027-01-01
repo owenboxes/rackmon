@@ -286,6 +286,8 @@ export function createHostRunner(deps:Deps){
     const all=[...task.agents,...task.coordinator?[task.coordinator]:[]];
     if(previous&&(previous.agents.length!==all.length||previous.agents.some((m,i)=>m.role!==all[i].role||m.cli!==all[i].cli||m.model!==all[i].model)))throw Error('저장된 세션의 에이전트 구성이 다릅니다.');
     const state:HostState=previous??{host:true,status:'running',agents:all.map(({role,cli,model})=>({role,cli,model})),cursor:0,phase:task.coordinator?'assign':'members',usage:{tokens:0,usd:0,knownUsd:0}};
+    // Running a passed task again redoes it. Rewind now: every save below, including a wait or a limit stop, must keep the turns to do.
+    if(previous?.status==='pass'&&state.phase==='done'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
     const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
     const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
     let started=Date.now(),release:(()=>void)|undefined;let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
@@ -316,7 +318,6 @@ export function createHostRunner(deps:Deps){
         delete state.reason;started=Date.now();
         const taskMs=task.limits?.taskMs===null?null:task.limits?.taskMs??3600000;if(taskMs!==null){deadline=started+taskMs;timer=setTimeout(()=>expire('과제 시간 한도에 도달해 정지했습니다.'),taskMs);}
         state.status='running';const ownerStart=snapshot.get(process.pid)?.start;if(ownerStart)state.owner={pid:process.pid,start:ownerStart};delete state.reason;state.sessionContinued=!!previous&&state.agents.some(a=>!!a.session);
-        if(state.phase==='done'&&previous?.status==='pass'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
         const folder=await unlessStopped(j,typeof deps.folder==='function'?deps.folder(task):task.folder??deps.folder);if(j.stopped)return state;folders.set(task.id,folder);save(task.id,state);
         const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
         if(j.stopped)return state;
