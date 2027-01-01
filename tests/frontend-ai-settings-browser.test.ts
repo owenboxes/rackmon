@@ -30,6 +30,9 @@ test('AI settings stages, commits once, cancels, retains failures and shares res
  assert.equal(posts.length,1);assert.equal(posts[0]!.body.model,'claude-sonnet-5-6');assert.equal(posts[0]!.body.effort,'high');
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await open();
+  const style=await dialog.evaluate(e=>({outline:getComputedStyle(e).outlineStyle,shadow:getComputedStyle(e).boxShadow,focused:e===document.activeElement}));
+  assert.equal(style.outline,'none');assert.equal(style.focused,true);
+  assert.ok(style.shadow.startsWith('rgba(0, 0, 0,'),style.shadow);
   await page.screenshot({path:join(shots,`chat-box-${theme}.png`)});await dialog.press('Escape');
  }
  await open();await dialog.getByRole('button',{name:'모델',exact:true}).click();
