@@ -22,8 +22,10 @@ test('data folders: Windows keeps LOCALAPPDATA, a mac uses Application Support',
 });
 test('a mac app opened by its icon also looks in the usual install folders, after its own PATH',()=>{
  assert.equal(toolPath('/usr/bin:/bin:/opt/homebrew/bin','/Users/a'),
-  '/usr/bin:/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/Users/a/.local/bin');
- assert.equal(toolPath(undefined,'/Users/a').split(':')[0],'/opt/homebrew/bin');
+  '/usr/bin:/bin:/opt/homebrew/bin:/Users/a/.local/bin:/usr/local/bin:/Users/a/.opencode/bin:/Users/a/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/opt/homebrew/sbin');
+ // Without a PATH the system folders come first, as in the backend.
+ assert.equal(toolPath(undefined,'/Users/a').split(':')[0],'/usr/bin');
+ assert.ok(toolPath(undefined,'/Users/a').split(':').includes('/opt/homebrew/bin'));
 });
 test('the backend is started through the guard of the platform; the Windows command is unchanged',()=>{
  assert.deepEqual(guardCommand('win32','C:\\app\\runtime',42,['C:\\data','C:\\app\\runtime','sandbox-ready']),{

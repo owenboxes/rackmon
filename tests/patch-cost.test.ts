@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
+import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {aggregate, schedule, runOne, report, type RunSpec} from '../scripts/patch-cost.mjs';
@@ -34,6 +35,37 @@ test('20 percent boundary passes; incomplete or uncounted measurements stay unve
 
 test('product workspace cannot be selected as measurement storage', async () => {
   await assert.rejects(runOne(process.cwd(),{key:'unsafe',phase:'pilot',goal:'e1',classified:true}),/system temp/);
+});
+
+const spec0: RunSpec = {key:'unused',phase:'pilot',goal:'none',classified:true};
+const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+test('a temporary folder that is itself reached through a link is accepted, as /var on macOS', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-cost-link-')), link = join(dir, 'link');
+  mkdirSync(join(dir, 'real'));
+  symlinkSync(join(dir, 'real'), link, linkType);
+  const names = ['TMPDIR', 'TEMP', 'TMP'], before = names.map(name => process.env[name]);
+  t.after(() => {
+    names.forEach((name, i) => {if (before[i] === undefined) delete process.env[name]; else process.env[name] = before[i];});
+    unlinkSync(link); rmSync(dir, {recursive: true, force: true});
+  });
+  for (const name of names) process.env[name] = link;
+  assert.equal(tmpdir(), link);
+  // The unknown goal is looked at after the storage has been accepted.
+  await assert.rejects(runOne(join(link, 'out'), spec0), /Unknown goal/);
+});
+
+test('a link under the temporary folder that leads outside is refused before anything is made', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-cost-out-'));
+  const links: string[] = [];
+  t.after(() => {for (const link of links) unlinkSync(link); rmSync(dir, {recursive: true, force: true});});
+  for (const [i, target] of [process.cwd(), homedir()].entries()) {
+    const link = join(dir, 'link' + i), name = 'aw-cost-refused-' + randomUUID();
+    symlinkSync(target, link, linkType);
+    links.push(link);
+    await assert.rejects(runOne(join(link, name), spec0), /system temp/);
+    assert.equal(existsSync(join(target, name)), false);
+  }
 });
 
 test('real goal API and host runner with fake models: direct route, hidden checks, metering, no repeat', {timeout: 120000}, async () => {
