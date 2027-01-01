@@ -123,9 +123,11 @@ function uses({files, folders, names, script: node}: Match, row: ProcessRow) {
   return folders.some(folder => command.includes(normal(folder) + '/'));
 }
 const shells = /^(node|cmd|powershell|pwsh|conhost|openconsole|bash|sh|codex|claude|agy|opencode|copilot)(\.exe)?$/i;
-/** Names of the processes that use the program, as "node.exe (Orca.exe)". outside leaves out the app's own
- * processes. A list that lacks this process is not complete and throws. */
-export function holders(program: {match: Match}, rows: ProcessRow[], outside = false): string[] {
+/** Whose processes are looked for: those the app did not start, those it did, or both. */
+export type Scope = 'all' | 'outside' | 'own';
+/** Names of the processes that use the program, as "node.exe (Orca.exe)". A list that lacks this process is not
+ * complete and throws. */
+export function holders(program: {match: Match}, rows: ProcessRow[], scope: Scope = 'all'): string[] {
   const byPid = new Map(rows.map(row => [row.pid, row]));
   if (!byPid.has(process.pid)) throw Error('incomplete process list');
   function* ancestors(row: ProcessRow) {
@@ -134,7 +136,7 @@ export function holders(program: {match: Match}, rows: ProcessRow[], outside = f
   const found = new Set<string>();
   for (const row of rows) {
     if (row.pid === process.pid || !uses(program.match, row)) continue;
-    if (outside && [...ancestors(row)].some(at => at.pid === process.pid)) continue;
+    if (scope !== 'all' && [...ancestors(row)].some(at => at.pid === process.pid) !== (scope === 'own')) continue;
     const by = [...ancestors(row)].find(at => !shells.test(at.name));
     found.add(by ? `${row.name} (${by.name})` : row.name);
   }
@@ -151,6 +153,8 @@ export type Program = {
   manual: string;
   /** true: the update replaces files a running copy uses. false: the new version goes beside them. */
   inPlace: boolean;
+  /** The user may ask for the update while programs outside the app use it. Only where that was seen to work. */
+  replaceOpen?: boolean;
   match: Match;
   /** npm package whose latest version is asked. Without it the update command itself is the daily check. */
   lookup?: string;
@@ -183,6 +187,7 @@ export async function installedPrograms(): Promise<Program[]> {
     const node = nodeProgram();
     found.push({id: 'codex', name: PROGRAM_NAMES.codex, version: ['--version'], update: ['update'], manual: 'codex update',
       start: npm ? {file: node, args: [entry], env: electron(node)} : {file: native!, args: []}, inPlace: true, lookup: '@openai/codex',
+      ...(npm ? {replaceOpen: true} : {}),
       // The desktop app and editor extensions carry their own codex and do not count.
       match: npm ? {files: [], folders: [join(packages, 'codex'), join(packages, `codex-win32-${process.arch}`)], names: ['codex'], script: true}
         : {files: [native!], folders: [], names: ['codex']}});
@@ -191,6 +196,10 @@ export async function installedPrograms(): Promise<Program[]> {
   if (agy) found.push({id: 'antigravity', name: PROGRAM_NAMES.antigravity, start: {file: agy, args: []}, version: ['--version'],
     update: ['update'], manual: 'agy update', inPlace: true,
     match: {files: [agy], folders: basename(dirname(dirname(agy))).toLowerCase() === 'agy' ? [dirname(dirname(agy))] : [], names: ['agy']}});
+  const {findAgent} = await import('./agents.js');
+  const opencode = findAgent('opencode'), copilot = findAgent('copilot');
+  if (opencode) found.push(opencodeProgram(opencode));
+  if (copilot) found.push(copilotProgram(copilot));
   return found;
 }
 /** For the ACP finder of backend/agents.ts: {file: node, args: [npm-loader.js, ...ACP arguments]}. */
@@ -250,7 +259,8 @@ type Entry = {automatic?: boolean; status?: AgentProgramStatus; reason?: AgentPr
 type Saved = {consent: boolean | null; programs: Partial<Record<AgentProgramId, Entry>>};
 /** An update that is due. target undefined: not looked up yet; null: the command itself finds out. */
 type Pending = {manual: boolean; target?: string | null; next: number; looked?: number; running?: boolean;
-  reason?: AgentProgramReason; holders?: string[]};
+  /** The user asked to update it while outside programs use it. */
+  open?: boolean; reason?: AgentProgramReason; holders?: string[]};
 type Blocked = [AgentProgramReason, string[]];
 
 function killTree(child: ChildProcess) {
@@ -370,11 +380,11 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     return value;
   }
 
-  /** null: nothing is in the way. */
-  async function look(program: Program, outside: boolean): Promise<Blocked | null> {
+  /** null: nothing is in the way. A process of the app's own that no lease covers may stay for long. */
+  async function look(program: Program, scope: Scope): Promise<Blocked | null> {
     try {
-      const found = holders(program, await processes(), outside);
-      return found.length ? ['outside', found] : null;
+      const found = holders(program, await processes(), scope);
+      return found.length ? [scope === 'own' ? 'app-session' : 'outside', found] : null;
     } catch {return ['process-list', []];}
   }
   function wait(id: AgentProgramId, item: Pending, [reason, found]: Blocked) {
@@ -390,7 +400,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   async function apply(program: Program, item: Pending) {
     const {id} = program, before = await version(program, true);
     // Read again right before the start.
-    const blocked = program.inPlace ? await look(program, false) : null;
+    const blocked = program.inPlace ? await look(program, item.open && program.replaceOpen ? 'own' : 'all') : null;
     if (blocked) return wait(id, item, blocked);
     if (busy(id) === 'session') return wait(id, item, ['app-session', []]);
     if (closed) return;
@@ -420,8 +430,8 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     }
     if (item.target === undefined) item.target = program.lookup ? await latest(program.lookup) : null;
     // A program outside the app may never close: look for it before holding any task back.
-    if (program.inPlace && (gate.state(id) !== 'draining' || Date.now() - (item.looked ?? 0) >= outsideMs)) {
-      const blocked = await look(program, true);
+    if (program.inPlace && !(item.open && program.replaceOpen) && (gate.state(id) !== 'draining' || Date.now() - (item.looked ?? 0) >= outsideMs)) {
+      const blocked = await look(program, 'outside');
       item.looked = Date.now();
       // Switched off or closed while looking: nothing may be held for it any more.
       if (closed || pending.get(id) !== item) return;
@@ -505,6 +515,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
           status: item ? item.running ? 'updating' as const : 'waiting' as const : state.status ?? 'unchecked',
           reason: item ? item.running ? null : item.reason ?? null : state.reason ?? null,
           holders: item && !item.running ? item.holders ?? [] : [], automatic: state.automatic !== false,
+          openUpdate: !!(program.replaceOpen && item && !item.running && item.reason === 'outside'),
           untested: !!(program.tested && current && current !== program.tested), manual: program.manual};
       }))};
     },
@@ -520,14 +531,17 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
       const item = pending.get(id);
       if (!automatic && item && !item.manual && !item.running) {pending.delete(id); gate.open(id);}
     },
-    /** "지금 업데이트": no consent is needed, and the same waiting applies. */
-    update(id: AgentProgramId): Promise<void> {
+    /** "지금 업데이트": no consent is needed, and the same waiting applies. open: "켜진 채로 업데이트", which does not
+     * wait for programs outside the app and still waits for the app's own work. */
+    update(id: AgentProgramId, open = false): Promise<void> {
       if (closed) return Promise.resolve();
-      const item = pending.get(id);
-      if (item) Object.assign(item, {manual: true, next: 0});
-      else pending.set(id, {manual: true, next: 0});
+      const item = pending.get(id), asked = {manual: true, next: 0, ...(open ? {open} : {})};
+      if (item) Object.assign(item, asked);
+      else pending.set(id, asked);
       return pump();
     },
+    /** Whether "켜진 채로 업데이트" exists for this program at all. */
+    replaceable: async (id: AgentProgramId) => (await programs()).some(program => program.id === id && !!program.replaceOpen),
     start() {
       if (closed || every) return;
       first = setTimeout(() => void check(), firstMs);
@@ -636,6 +650,7 @@ export async function agentUpdatesRequest(req: IncomingMessage, res: ServerRespo
     else if (keys === 'action,automatic,id' && body.action === 'auto' && typeof body.automatic === 'boolean' && await known()) {
       await updates.automatic(body.id, body.automatic);
     } else if (keys === 'action,id' && body.action === 'update' && await known()) void updates.update(body.id);
+    else if (keys === 'action,id' && body.action === 'update-open' && await updates.replaceable(body.id)) void updates.update(body.id, true);
     else return refuse(400, 'INVALID', '요청을 확인하세요.');
     return reply(200, await updates.view());
   } catch {

@@ -158,8 +158,9 @@ type Input = {params: Record<string, string>; body: unknown; query: URLSearchPar
 type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => ApiResponse<K>};
 
 /** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1}:
-  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number}) {
+/** askAgents: the question about automatic agent updates is still open. */
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false}:
+  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
   const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
@@ -452,11 +453,12 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   }
 
   // ---- Agent programs, shaped like backend/agent-updates.ts. One of them waits for a program outside the app.
-  let consent: boolean | null = null;
+  let consent: boolean | null = askAgents ? null : false;
   const programs: AgentUpdatesView['programs'] = ([['claude', 'Claude Code', '2.1.358', 'claude update'],
     ['codex', 'Codex', '0.179.0', 'codex update'], ['antigravity', 'Antigravity', '1.6.7', 'agy update']] as const).map(([id, name, version, manual]) =>
     ({id, name, version, available: id === 'codex' ? '0.180.0' : null, checkedAt: since, status: id === 'codex' ? 'waiting' : 'latest',
-      reason: id === 'codex' ? 'outside' : null, holders: id === 'codex' ? ['codex.exe (Code.exe)'] : [], automatic: true, untested: false, manual}));
+      reason: id === 'codex' ? 'outside' : null, holders: id === 'codex' ? ['codex.exe (Code.exe)'] : [], automatic: true, untested: false, manual,
+      openUpdate: id === 'codex'}));
   const agentUpdates = (): AgentUpdatesView => structuredClone({consent, programs});
   const handlers: Handlers = {
     'GET /api/agents': () => ({agents: []}),
@@ -734,8 +736,8 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       const input = (body ?? {}) as Record<string, unknown>, program = programs.find(p => p.id === input.id);
       if (input.action === 'consent' && typeof input.automatic === 'boolean') consent = input.automatic;
       else if (input.action === 'auto' && program && typeof input.automatic === 'boolean') program.automatic = input.automatic;
-      else if (input.action === 'update' && program) {
-        Object.assign(program, {status: 'updated', version: program.available ?? program.version, available: null, reason: null, holders: []});
+      else if (input.action === 'update' && program || input.action === 'update-open' && program?.openUpdate) {
+        Object.assign(program, {status: 'updated', version: program.available ?? program.version, available: null, reason: null, holders: [], openUpdate: false});
       } else fail(400, 'INVALID', '요청을 확인하세요.');
       return agentUpdates();
     },

@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
 import {agentUpdatesRequest, cliGate, createAgentUpdates, createGate, guardRuntime, holders, latestVersion, listProcesses,
-  copilotProgram, opencodeProgram, type Options, type ProcessRow, type Program} from '../backend/agent-updates.js';
+  copilotProgram, installedPrograms, opencodeProgram, type Options, type ProcessRow, type Program} from '../backend/agent-updates.js';
 import {createAsk} from '../backend/top-agent.js';
 
 const fake = `const fs=require('fs'),path=require('path');
@@ -197,7 +197,7 @@ test('the real process list finds a program in a folder with a Korean name', asy
   await new Promise(r => child.once('spawn', r));
   const rows = await listProcesses();
   assert.equal(holders(f.one.program, rows).length, 1);
-  assert.equal(holders(f.one.program, rows, true).length, 0, 'our own child is not an outside program');
+  assert.equal(holders(f.one.program, rows, 'outside').length, 0, 'our own child is not an outside program');
 });
 
 test('an open app terminal keeps the update waiting but does not hold new tasks', async t => {
@@ -497,4 +497,90 @@ test('OpenCode and Copilot are updated by their own commands, without a channel'
   const winget = opencodeProgram({file: 'C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anomaly.OpenCode_x\\opencode.exe', args: ['acp']});
   assert.deepEqual([winget.update, winget.manual, winget.inPlace, winget.lookup], [['upgrade', '--method', 'winget'], 'opencode upgrade --method winget', true, undefined]);
   assert.deepEqual(opencodeProgram({file: 'C:\\tools\\opencode.exe', args: ['acp']}).update, ['upgrade']);
+});
+
+// ---- "켜진 채로 업데이트": only the npm Codex, only when asked
+const ownChild = (pkg: string): ProcessRow => ({pid: 900003, parent: process.pid, name: 'node.exe', path: 'C:\\nodejs\\node.exe',
+  command: `node "${join(pkg, 'bin', 'codex.js')}" app-server`});
+
+test('asked to, an open npm Codex is updated while other programs use it; by itself it keeps waiting', async t => {
+  const f = fixture(t);
+  f.one.program.replaceOpen = true;
+  f.world.rows = outside(f.one.pkg);
+  await f.updates.consent(true);
+  await f.updates.check();
+  assert.deepEqual([(await f.row()).reason, (await f.row()).openUpdate], ['outside', true]);
+  await f.updates.check();
+  assert.deepEqual(f.one.log(), []);
+  await f.updates.update('codex', true);
+  assert.deepEqual(f.one.log(), ['start one', 'end one']);
+  assert.deepEqual([(await f.row()).status, (await f.row()).openUpdate], ['updated', false]);
+});
+
+test('updating an open Codex still waits for the app’s own tasks and processes, and for a readable list', async t => {
+  const f = fixture(t);
+  f.one.program.replaceOpen = true;
+  const running = await f.gate.task(['codex']);
+  f.world.rows = outside(f.one.pkg);
+  await f.updates.update('codex', true);
+  assert.deepEqual([(await f.row()).reason, f.one.log()], ['app-task', []]);
+  assert.equal(f.gate.tryTask('codex'), null);
+
+  f.world.rows = [...outside(f.one.pkg), ownChild(f.one.pkg)];
+  running();
+  await until(async () => (await f.row()).reason === 'app-session', 'own process found');
+  assert.deepEqual(f.one.log(), []);
+  f.gate.tryTask('codex')!();
+
+  f.world.unreadable = true;
+  await until(async () => (await f.row()).reason === 'process-list', 'unreadable');
+  assert.deepEqual(f.one.log(), []);
+
+  f.world.unreadable = false;
+  f.world.rows = outside(f.one.pkg);
+  await until(() => f.one.log().length === 2, 'updated once nothing of the app is left');
+});
+
+test('no other program can be updated while it is open', async t => {
+  const f = fixture(t);
+  f.world.rows = outside(f.one.pkg);
+  await f.updates.update('codex', true);
+  assert.deepEqual([(await f.row()).reason, (await f.row()).openUpdate, f.one.log()], ['outside', false, []]);
+  const claude = copilotProgram({file: 'node.exe', args: ['C:\\x\\npm-loader.js']});
+  assert.equal(claude.replaceOpen, undefined);
+  assert.equal(opencodeProgram({file: 'C:\\tools\\opencode.exe', args: ['acp']}).replaceOpen, undefined);
+});
+
+test('the route accepts the open update only for a program that offers it', async t => {
+  const f = fixture(t);
+  const other = f.make('two', {id: 'antigravity', name: 'Antigravity'});
+  f.one.program.replaceOpen = true;
+  f.world.programs = [f.one.program, other.program];
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => void agentUpdatesRequest(req, res, 'secret', f.updates));
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => {server.closeAllConnections(); server.close();});
+  const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+  const post = (body: unknown) => fetch(base + '/api/workplace/agent-updates', {method: 'POST',
+    headers: {'x-agent-world-token': 'secret', origin: base, 'content-type': 'application/json'}, body: JSON.stringify(body)});
+  assert.equal((await post({action: 'update-open', id: 'antigravity'})).status, 400);
+  assert.equal((await post({action: 'update-open', id: 'codex', automatic: true})).status, 400);
+  assert.equal((await post({action: 'update-open', id: 'codex'})).status, 200);
+  await until(() => f.one.log().length === 2);
+  assert.deepEqual(other.log(), []);
+});
+
+test('OpenCode and Copilot are listed when the finder of agents.ts finds them, and absent when not', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'aw-find-'));
+  const saved = {APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA, PATH: process.env.PATH};
+  t.after(() => {Object.assign(process.env, saved); rmSync(root, {recursive: true, force: true});});
+  const appData = join(root, 'appdata'), local = join(root, 'local');
+  Object.assign(process.env, {APPDATA: appData, LOCALAPPDATA: local, PATH: ''});
+  const ids = async () => (await installedPrograms()).map(program => program.id).filter(id => id === 'opencode' || id === 'copilot');
+  assert.deepEqual(await ids(), []);
+  const copilot = join(appData, 'npm', 'node_modules', '@github', 'copilot'), opencode = join(local, 'Microsoft', 'WinGet', 'Packages', 'Anomaly.OpenCode_test');
+  mkdirSync(copilot, {recursive: true});
+  mkdirSync(opencode, {recursive: true});
+  writeFileSync(join(copilot, 'npm-loader.js'), '');
+  writeFileSync(join(opencode, 'opencode.exe'), '');
+  assert.deepEqual(await ids(), process.platform === 'win32' ? ['opencode', 'copilot'] : ['copilot']);
 });

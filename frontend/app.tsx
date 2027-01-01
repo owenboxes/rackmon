@@ -19,6 +19,7 @@ import {dict} from './i18n/dict.js';
 import {ProjectPage} from './project/project-page.js';
 import {ModelsPage} from './models/models-page.js';
 import {RunPage} from './run/run-page.js';
+import {AgentUpdateAsk} from './settings/agent-update-card.js';
 import {Settings} from './settings/settings.js';
 import {UpdateNotice} from './settings/updates.js';
 import {TeamPage} from './team/team-page.js';
@@ -263,7 +264,10 @@ export function Root() {
       <main ref={mainRef} className="main" onClick={handleMainClick}>
         {!connected && <div role="status" className="note sm">{words.reconnecting}</div>}
         {/* Chat stays mounted so what was typed and the open run are kept while other screens show. */}
-        <div className="aw-chat-wrap" hidden={route.view !== 'chat'}><Chat key={thread.turn} conversation={thread.conversation} /></div>
+        <div className="aw-chat-wrap" hidden={route.view !== 'chat'}>
+          {route.view === 'chat' && <AgentUpdateAsk />}
+          <Chat key={thread.turn} conversation={thread.conversation} />
+        </div>
         {route.view === 'models' && <ModelsPage />}
         {route.view === 'settings' && <Settings />}
         {route.view === 'work' && <WorkHome />}

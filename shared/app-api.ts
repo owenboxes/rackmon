@@ -127,14 +127,15 @@ export type AgentProgramStatus = 'unchecked' | 'latest' | 'waiting' | 'updating'
 /** Why it waits, or why it failed or ended unknown. */
 export type AgentProgramReason = 'app-task' | 'app-session' | 'outside' | 'process-list'
   | 'exit' | 'version' | 'connect' | 'start' | 'timeout' | 'closed' | 'restart';
-/** available: the newer version that waits. holders: names of the outside programs that use it. */
+/** available: the newer version that waits. holders: names of the outside programs that use it. openUpdate: it can be
+ * updated now although they use it. */
 export type AgentProgramView = {id: AgentProgramId; name: string; version: string | null; available: string | null;
   checkedAt: string | null; status: AgentProgramStatus; reason: AgentProgramReason | null; holders: string[];
-  automatic: boolean; untested: boolean; manual: string};
+  automatic: boolean; untested: boolean; manual: string; openUpdate: boolean};
 /** consent null: not asked yet, so nothing happens by itself. */
 export type AgentUpdatesView = {consent: boolean | null; programs: AgentProgramView[]};
 export type AgentUpdatesAction = {action: 'consent'; automatic: boolean}
-  | {action: 'auto'; id: AgentProgramId; automatic: boolean} | {action: 'update'; id: AgentProgramId};
+  | {action: 'auto'; id: AgentProgramId; automatic: boolean} | {action: 'update' | 'update-open'; id: AgentProgramId};
 
 // ---- Errors. Upper case like the conversation API, whose codes are included.
 export const ERROR_CODES = [

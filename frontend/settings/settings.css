@@ -8,6 +8,7 @@
 .st-row,.st-card .row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;min-width:0}
 .st-row.wrap{flex-wrap:wrap}
 .st-row .st-text{flex:1 1 220px;min-width:0}
+.st-ask{width:100%;max-width:720px;margin:0 auto 12px;flex:none}.st-ask a{color:inherit}
 .st-limits .row .grow{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap}
 @media(hover:hover){.st-limits>div>.row:hover{background:var(--hover)}}
 .st-card .edit{padding:4px 12px 12px;display:grid;gap:10px}

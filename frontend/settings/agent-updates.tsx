@@ -4,7 +4,7 @@ import type {AgentProgramView, AgentUpdatesAction} from '../../shared/app-api.js
 import {useApp, useLoad, useWords} from '../core/context.js';
 import type {StatusKind} from '../core/format.js';
 import {common} from '../i18n/common.js';
-import {Button, Failed, Status, Switch, Time} from '../ui/index.js';
+import {Button, Confirm, Failed, Status, Switch, Time} from '../ui/index.js';
 import {agentUpdateWords} from './agent-update-words.js';
 
 const KINDS: Record<AgentProgramView['status'], StatusKind> =
@@ -14,6 +14,7 @@ export function AgentUpdateSettings() {
   const {api} = useApp(), t = useWords(agentUpdateWords), shared = useWords(common);
   const list = useLoad('agent-updates', () => api.call('GET /api/workplace/agent-updates'));
   const [error, setError] = useState<unknown>();
+  const [opening, setOpening] = useState<AgentProgramView>();
   const moving = list.data?.programs.some(p => p.status === 'waiting' || p.status === 'updating');
   useEffect(() => {
     if (!moving) return;
@@ -61,7 +62,11 @@ export function AgentUpdateSettings() {
           onChange={automatic => void send({action: 'auto', id: p.id, automatic})} />}
         <Button kind="sec" disabled={p.status === 'updating'} aria-label={`${p.name} ${t.now}`}
           onClick={() => void send({action: 'update', id: p.id})}>{t.now}</Button>
+        {p.openUpdate && <Button kind="sec" onClick={() => setOpening(p)}>{t.openNow}</Button>}
       </div>)}
     </div>}
+    {opening && <Confirm title={t.openNow} body={t.openBody(opening.holders.join(', '))} action={t.openAction}
+      run={async () => {await api.call('POST /api/workplace/agent-updates', {request: {action: 'update-open', id: opening.id}}); await list.reload();}}
+      onClose={() => setOpening(undefined)} />}
   </div>;
 }
