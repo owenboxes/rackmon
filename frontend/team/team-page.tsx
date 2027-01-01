@@ -11,15 +11,15 @@ import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
 import {FlowCard, type AddMenu} from '../patch/flow-card.js';
-import {readWay, wayId, type FlowBox} from '../patch/flow-layout.js';
+import {layoutFlow, readWay, wayId, type FlowBox} from '../patch/flow-layout.js';
 import {PHONE_MEDIA, useMedia} from '../patch/flow-map.js';
 import {FlowPanel} from '../patch/flow-panel.js';
-import {DIFFICULTY, removeModule, splitByDifficulty, teamCables, withoutTeams, type Wiring} from '../patch/logic.js';
+import {addReview, DIFFICULTY, lowerOf, removeModule, splitByDifficulty, teamCables, withoutTeams, type Wiring} from '../patch/logic.js';
 import {cableName, explain, words as patchWords} from '../patch/words.js';
 import {Button, Confirm, Failed} from '../ui/index.js';
 import type {AgentEntry} from './ai-choice.js';
-import {addMember, addTeam, addTeamCoordinator, AGENT_NAMES, applyDraft, canUseExtraAgent, check, EXTRA_AGENTS, isAdvisor, isExtraAgent, memoryGB,
-  parseFolders, patchIssues, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, type Draft, type DraftTeam, type Issue, type Member,
+import {addMember, addTeam, addTeamBelow, addTeamCoordinator, AGENT_NAMES, applyDraft, canUseExtraAgent, check, defaultLocalModel, EXTRA_AGENTS, isAdvisor,
+  isExtraAgent, memoryGB, parseFolders, patchIssues, pickableLocalModels, pickReviewer, presetDraft, PRESETS, readDraft, rebase, upperRefusal, type Draft, type DraftTeam, type Issue, type Member,
   type Preset} from './logic.js';
 import {Menu, MenuItem} from './menu.js';
 import {memberName, TeamPanel, TopPanel, type Ais} from './team-panel.js';
@@ -47,7 +47,8 @@ function issueNode(issue: PatchIssue, wiring: Wiring): string | undefined {
     return branch ? wayId(module!.id, branch.id) : module?.id;
   }
   const cable = n === undefined ? undefined : wiring.cables[Number(n)];
-  if (cable) return cable.out ? wayId(cable.from, cable.out) : cable.from;
+  // A branch has a box of its own; the way down to a team below and a review's outputs are their team's and review's.
+  if (cable) return cable.out && wiring.modules.some(m => m.id === cable.from && m.kind === 'classify') ? wayId(cable.from, cable.out) : cable.from;
   return wiring.modules.find(m => issue.message.startsWith(m.id))?.id;
 }
 
@@ -91,7 +92,10 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
   setEditor(next: Editor): void; leave(): void; limits: OrgView['limits'] | undefined; head: Head}) {
   const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common), p = useWords(patchWords);
   const phone = useMedia(PHONE_MEDIA);
-  const {draft} = editor, wiring = draft.patch, issues = check(draft), wiringIssues = patchIssues(draft), toFix = issues.length + wiringIssues.length;
+  const {draft} = editor, wiring = draft.patch, issues = check(draft);
+  // One rule broken for several teams reads the same each time, so it is said and counted once.
+  const wiringIssues = patchIssues(draft).filter((x, i, all) => all.findIndex(y => y.path === x.path && y.message === x.message) === i);
+  const toFix = issues.length + wiringIssues.length;
   const [asking, setAsking] = useState<{preset: Preset} | {off: string} | {remove: string} | {leave: true} | null>(null);
   const [saving, setSaving] = useState(false), [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<'saved' | 'conflict' | null>(null);
@@ -186,7 +190,20 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
   const editTeam = (next: DraftTeam) => edit({...draft, teams: draft.teams.map(x => x.key === next.key ? next : x)});
   const editWiring = (patch: Wiring) => edit({...draft, patch});
 
-  const direct = draft.teams.find(x => parseFolders(x.folders).length > 0);
+  // Who takes the easy work directly: a team work can come to, with a folder of its own or of a team below it.
+  const lower = lowerOf(wiring), keys = draft.teams.map(x => x.key);
+  const direct = draft.teams.find(x => !lower.has(x.key)
+    && draft.teams.some(y => (y.key === x.key || lower.get(y.key) === x.key) && parseFolders(y.folders).length > 0));
+
+  // A review of the chosen team, or of every team work comes to; its AI is another than theirs.
+  const unreached = new Set(layoutFlow(wiring, draft.teams.map(x => ({key: x.key, agents: x.members.length}))).unreached);
+  const working = keys.filter(key => !unreached.has(key));
+  const reviewed = team ? [team.key] : working.length ? working : keys;
+  const reviewers = (['antigravity', 'claude'] as const).map(agent => ({agent: agent as Agent, model: ''}))
+    .concat([defaultLocalModel(pickableLocal), ...pickableLocal.map(row => row.id)].filter(Boolean).map(model => ({agent: 'opencode' as Agent, model})),
+      models.filter(c => (c.provider === 'claude' || c.provider === 'antigravity') && c.modelId !== 'cli').map(c => ({agent: c.provider as Agent, model: c.modelId})))
+    .filter(candidate => !isMissingAgent(candidate.agent));
+  const reviewer = draft.teams.length && wiring.modules.length < 8 ? pickReviewer(draft, reviewed, reviewers) : null;
   // A saved sorting by difficulty only needs the goal again; a new one needs a team for the easy work.
   const sorted = wiring.cables.some(c => c.from === 'goal' && wiring.modules.some(m => m.id === c.to));
   const saved = wiring.modules.some(m => m.id === DIFFICULTY);
@@ -197,6 +214,11 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
       return lead ? [[x.key, memberName(lead, lang)] as const] : [];
     })),
     noSplit: sorted ? p.alreadySplit : !saved && wiring.modules.length >= 8 ? p.modulesFull : !saved && !direct ? p.needsFolder : undefined,
+    noBelow(key) {
+      const refused = upperRefusal(draft, key);
+      return refused === 'depth' ? p.tooDeep : refused === 'lead' ? p.needsClaude(draft.teams.find(x => x.key === key)!.name.trim() || p.team) : undefined;
+    },
+    noReview: !draft.teams.length ? p.needsTeam : wiring.modules.length >= 8 ? p.modulesFull : reviewer ? undefined : p.noReviewer,
     addTeam() {
       const next = addTeam(draft, lang);
       edit(next);
@@ -212,6 +234,19 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
       editTeam(addTeamCoordinator(draft.teams.find(x => x.key === key)!, draft.teams));
       from.current = '';
       select(key, 'firstAgent');
+    },
+    addBelow(key) {
+      const next = addTeamBelow(draft, key, lang);
+      edit(next);
+      from.current = '';
+      select(next.teams.at(-1)!.key, 'first');
+    },
+    review() {
+      const {agent, model} = reviewer!;
+      const {wiring: next, id} = addReview(wiring, keys, reviewed, {name: p.review, agent, ...(model ? {model} : {})});
+      editWiring(next);
+      from.current = '';
+      select(id, 'first');
     },
     split() {
       const next = splitByDifficulty(wiring, direct?.key ?? '', lang);
@@ -238,12 +273,14 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
     setEntered({focus: 'heading'});
   };
   const removeTeam = (key: string) => {if (teamCables(wiring, [key]).length) setAsking({remove: key}); else drop(key);};
-  /** The cables that go with these teams, by name. */
+  /** The cables that go with these teams, by name, and the reviews only they led to. */
   function lost(keys: string[]) {
     const cables = teamCables(wiring, keys), name = (id: string) => draft.teams.find(x => x.key === id)?.name;
+    const kept = withoutTeams(wiring, keys).modules, gone = wiring.modules.filter(m => !kept.includes(m));
     return cables.length > 0 && <>
       <span>{p.loseBody}</span>
       {cables.map((cable, i) => <span key={i} className="tm-lost">{cableName(wiring, cable, lang, name)}</span>)}
+      {gone.length > 0 && <span>{p.loseReviews(gone.map(m => m.name).join(', '))}</span>}
       {cables.some(c => c.from.startsWith('classify:')) && <span>{p.loseBranch}</span>}
     </>;
   }
@@ -299,13 +336,15 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
     agents: x.members.map(m => ({key: m.key, name: memberName(m, lang), coord: m.coord}))}));
   function sorter(id: string) {
     const module = wiring.modules.find(m => m.id === id);
-    if (module?.kind !== 'classify') return '';
-    if (module.by.type === 'rule') return p.byWords;
-    const {agent, model} = module.by, entry = models.find(c => c.provider === agent && c.modelId === model);
+    if (!module) return '';
+    if (module.kind === 'classify' && module.by.type === 'rule') return p.byWords;
+    const {agent, model} = module.kind === 'review' ? module : module.by as Extract<typeof module.by, {type: 'model'}>;
+    const entry = models.find(c => c.provider === agent && c.modelId === model);
     return entry ? modelLabel(entry, '', lang) : model?.replace(/^claude-/, '') ?? AGENT_NAMES[agent];
   }
   const chosenModule = wiring.modules.find(m => m.id === selected);
-  const sorting = chosenModule?.kind === 'classify' && chosenModule.by.type === 'model' ? chosenModule.by.agent : 'claude';
+  const sorting = chosenModule?.kind === 'review' ? chosenModule.agent
+    : chosenModule?.kind === 'classify' && chosenModule.by.type === 'model' ? chosenModule.by.agent : 'claude';
 
   const limit = editor.org?.tenants[0]?.limits?.teamsRunning;
   const containers = draft.teams.filter(x => x.container).length, together = Math.min(containers, limit === null ? containers : limit ?? 2);
@@ -337,8 +376,8 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
           backToMap();
         }}>
         <fieldset key={selected} disabled={saving}>
-          {team ? <TeamPanel team={team} teams={draft.teams} root={root} limits={team.id ? limits?.[team.id] : undefined} ais={ais}
-              agents={member => memberAgents(team, member)} errors={errors} saving={saving} onChange={editTeam}
+          {team ? <TeamPanel team={team} draft={draft} root={root} limits={team.id ? limits?.[team.id] : undefined} ais={ais}
+              agents={member => memberAgents(team, member)} errors={errors} saving={saving} onChange={editTeam} onWiring={editWiring}
               onContainer={on => toggleContainer(team, on)} onRemove={() => removeTeam(team.key)} openModels={openModels} openProject={openProject} />
             : selected === 'coordinator' ? <TopPanel top={draft.top} teams={draft.teams} wiring={wiring}
               agents={entries(draft.top.agent, ['claude', 'antigravity'], t.extraOnlyHostWorker)} ais={ais} errors={errors} saving={saving}

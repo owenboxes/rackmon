@@ -10,6 +10,11 @@
 .fl-map svg{position:absolute;left:0;top:0;overflow:visible}
 .fl-line{stroke:var(--mute);stroke-width:1.5}
 .fl-line.passed{stroke:var(--ink);stroke-width:3}
+/* The way a review sends work back. */
+.fl-line.back{stroke-dasharray:4 3}
+.fl-words{position:absolute;font-size:10.5px;line-height:14px;color:var(--mute);text-align:center;white-space:nowrap;pointer-events:none}
+/* Going down they stand on the dashed line, which stops at them. */
+.fl-words>span{padding:0 3px;background:var(--bg)}
 .fl-group{fill:none;stroke:var(--mute);stroke-dasharray:4 4}
 .fl-map .fl-box{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;margin:0;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--card);text-align:center;line-height:1.25}
 .fl-map button.fl-box:hover,.fl-map .fl-box.card:hover{background:var(--hover)}

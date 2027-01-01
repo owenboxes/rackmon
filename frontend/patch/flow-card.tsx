@@ -17,7 +17,11 @@ export type AddMenu = {
   coordinators: ReadonlyMap<string, string>;
   /** Why the work cannot be split by difficulty; without it, it can. */
   noSplit: string | undefined;
-  addTeam(): void; addAgent(team: string): void; addCoordinator(team: string): void; split(): void;
+  /** Why a team cannot have a team below it; undefined when it can. */
+  noBelow(team: string): string | undefined;
+  /** Why no review can be added; undefined when one can. */
+  noReview: string | undefined;
+  addTeam(): void; addAgent(team: string): void; addCoordinator(team: string): void; addBelow(team: string): void; split(): void; review(): void;
 };
 
 export function FlowCard({wiring, teams, selected, bad, sorter, disabled, add, onSelect, onRemoveModule}: {
@@ -79,13 +83,14 @@ export function FlowCard({wiring, teams, selected, bad, sorter, disabled, add, o
 /** What can be added. A module kind that cannot be used yet is not listed. */
 function AddItems({add, teams, close}: {add: AddMenu; teams: FlowTeam[]; close(): void}) {
   const t = useWords(words);
-  // Set while it is asked which team an agent or a coordinator goes to.
-  const [asking, setAsking] = useState<'agent' | 'coordinator' | null>(null);
+  // Set while it is asked which team an agent, a coordinator or a team below goes to.
+  const [asking, setAsking] = useState<'agent' | 'coordinator' | 'below' | null>(null);
   const first = useRef<HTMLDivElement>(null);
-  useEffect(() => {if (asking) first.current?.querySelector('button')?.focus();}, [asking]);
+  useEffect(() => {if (asking) first.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();}, [asking]);
   const nameOf = (key: string) => teams.find(x => x.key === key)?.name.trim() || t.team;
   const done = (action: () => void) => () => {close(); action();};
-  const to = (kind: 'agent' | 'coordinator', team: string) => done(() => (kind === 'agent' ? add.addAgent : add.addCoordinator)(team));
+  const to = (kind: 'agent' | 'coordinator' | 'below', team: string) =>
+    done(() => (kind === 'agent' ? add.addAgent : kind === 'below' ? add.addBelow : add.addCoordinator)(team));
   const lead = (team: string) => {
     const now = add.coordinators.get(team);
     return now === undefined ? undefined : t.takesOver(now);
@@ -93,10 +98,17 @@ function AddItems({add, teams, close}: {add: AddMenu; teams: FlowTeam[]; close()
 
   if (asking) return <div ref={first}>
     <span className="tb-ask">{t.pickTeam}</span>
-    {teams.map(team => <MenuItem key={team.key} title={nameOf(team.key)} text={asking === 'coordinator' ? lead(team.key) : undefined} onClick={to(asking, team.key)} />)}
+    {teams.map(team => {
+      const why = asking === 'below' ? add.noBelow(team.key) : undefined;
+      return <MenuItem key={team.key} title={nameOf(team.key)} text={asking === 'coordinator' ? lead(team.key) : why} disabled={!!why}
+        onClick={to(asking, team.key)} />;
+    })}
   </div>;
 
   const {team} = add, none = !teams.length;
+  // With no team chosen, a team below can be added as long as some team can have one.
+  const noBelow = none ? t.needsTeam : team ? add.noBelow(team)
+    : teams.every(x => add.noBelow(x.key) !== undefined) ? add.noBelow(teams[0]!.key) : undefined;
   return <>
     <MenuItem title={t.addTeam} text={t.addTeamText} onClick={done(add.addTeam)} />
     <MenuItem title={t.addAgentItem} disabled={none} text={none ? t.needsTeam : team ? t.addAgentText(nameOf(team)) : t.asksTeam}
@@ -104,6 +116,9 @@ function AddItems({add, teams, close}: {add: AddMenu; teams: FlowTeam[]; close()
     <MenuItem title={t.addLead} disabled={none}
       text={none ? t.needsTeam : team ? [t.addLeadText(nameOf(team)), lead(team)].filter(Boolean).join(' ') : t.asksTeam}
       onClick={team ? to('coordinator', team) : () => setAsking('coordinator')} />
+    <MenuItem title={t.addBelow} disabled={noBelow !== undefined} text={noBelow ?? (team ? t.addBelowText(nameOf(team)) : t.asksTeam)}
+      onClick={team ? to('below', team) : () => setAsking('below')} />
     <MenuItem title={t.split} disabled={!!add.noSplit} text={add.noSplit ?? t.splitWhy} onClick={done(add.split)} />
+    <MenuItem title={t.addReview} disabled={!!add.noReview} text={add.noReview ?? t.addReviewText} onClick={done(add.review)} />
   </>;
 }

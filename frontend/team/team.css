@@ -37,7 +37,7 @@
 .tb-ask{padding:6px 10px;font-weight:600}
 /* One height, so that choosing another box leaves the map where it is. It stays on screen while the map is scrolled,
    so that a box pressed far down shows its settings. */
-[data-screen=team]{--tb-top:clamp(250px,38vh,330px)}
+[data-screen=team]{--tb-top:clamp(220px,34vh,250px)}
 .tb-top{position:sticky;top:0;z-index:2;container-type:inline-size;height:var(--tb-top);overflow:auto;min-width:0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
 .tb-top fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-content:start;min-width:0;margin:0;padding:0;border:0}
 .tb-top h2{min-width:0;margin:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -54,6 +54,9 @@
 .tb-row{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;justify-items:start;gap:10px;min-width:0}
 .tb-row>:first-child{color:var(--mute);font-size:12.5px;font-weight:500}
 .tb-row>:is(input,textarea,select){justify-self:stretch;max-width:420px}
+.tb-upper{display:flex;align-items:center;gap:8px;min-width:0}
+.tb-upper>:first-child{flex:none}
+.tb-upper>select{flex:1;min-width:0}
 .tb-checks{display:flex;flex-wrap:wrap;gap:6px 14px;min-width:0}
 .tb-check{display:flex;align-items:center;gap:6px}
 .tb-remove{justify-self:start}
@@ -66,7 +69,7 @@
   /* One above the other, the team's own fields go side by side, so that its agents are still in sight. */
   .tb-col{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
   .tb-col>input.tm-name{flex:1 1 140px;width:auto}
-  .tb-col>:is(textarea,.tm-head,.note,.err,.mute,.tm-limits){flex:1 1 100%}
+  .tb-col>:is(textarea,.tm-head,.note,.err,.mute,.tm-limits,.tb-upper){flex:1 1 100%}
   .tb-row{grid-template-columns:minmax(0,1fr);gap:3px}
 }
 @media(max-width:779px),(max-height:500px){

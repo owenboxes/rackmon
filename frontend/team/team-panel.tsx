@@ -7,12 +7,12 @@ import type {ModelSettingsView} from '../../shared/workplace.js';
 import {useApp, useWords} from '../core/context.js';
 import {common} from '../i18n/common.js';
 import {failedMostCoding} from '../models/logic.js';
-import {coordinatorTargets, setCoordinatorTeam, type Wiring} from '../patch/logic.js';
+import {coordinatorTargets, lowerOf, setCoordinatorTeam, setUpper, topTeams, type Wiring} from '../patch/logic.js';
 import {words as patchWords} from '../patch/words.js';
-import {Button, Failed, FolderButton, Switch} from '../ui/index.js';
+import {Button, Failed, FolderButton, Select, Switch} from '../ui/index.js';
 import {AiChoice, type AgentEntry} from './ai-choice.js';
 import {addFolder, addMember, AGENT_NAMES, DEFAULT_GOAL_MODELS, isCodingTeam, isExtraAgent, localModelRow, parseFolders, pickedFolder, roleLabel,
-  setAgent, setCoordinator, type DraftTeam, type Issue, type Member, type TopDraft} from './logic.js';
+  setAgent, setCoordinator, upperRefusal, type Draft, type DraftTeam, type Issue, type Member, type TopDraft} from './logic.js';
 import {words} from './words.js';
 
 export type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => ReactNode;
@@ -27,11 +27,11 @@ const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
 export const memberName = (member: Member, lang: 'ko' | 'en') => member.name.trim() || roleLabel(member.id ?? 'role:' + member.slug, lang);
 
-export function TeamPanel({team, teams, root, limits, ais, agents, errors, saving, onChange, onContainer, onRemove, openModels, openProject}: {
-  team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: OrgView['limits'][string] | undefined; ais: Ais;
+export function TeamPanel({team, draft, root, limits, ais, agents, errors, saving, onChange, onWiring, onContainer, onRemove, openModels, openProject}: {
+  team: DraftTeam; draft: Draft; root: string | undefined; limits: OrgView['limits'][string] | undefined; ais: Ais;
   /** The AIs one member may run. */
   agents(member: Member): AgentEntry[];
-  errors: Errors; saving: boolean; onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void;
+  errors: Errors; saving: boolean; onChange(next: DraftTeam): void; onWiring(next: Wiring): void; onContainer(on: boolean): void; onRemove(): void;
   openModels(): void; openProject(): void;
 }) {
   const {lang} = useApp(), t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false), [more, setMore] = useState(false);
@@ -42,6 +42,7 @@ export function TeamPanel({team, teams, root, limits, ais, agents, errors, savin
     if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
   }
   const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)) : [];
+  const {teams} = draft;
 
   return <>
     <h2 tabIndex={-1}>{team.name.trim() || t.teamName}</h2>
@@ -65,6 +66,7 @@ export function TeamPanel({team, teams, root, limits, ais, agents, errors, savin
           <span className="mute sm">{t.foldersHint}</span>
         </>}
         {errors(team.key, FOLDER_CODES)}
+        <UpperTeam team={team} draft={draft} onWiring={onWiring} />
         <div className="bar">
           <Button kind="sec" className="sm" aria-expanded={more} onClick={() => setMore(!more)}>{t.more}</Button>
           <Button className="sm mute" aria-label={t.removeTeam(team.name)} onClick={onRemove}>{t.deleteTeam}</Button>
@@ -82,6 +84,27 @@ export function TeamPanel({team, teams, root, limits, ais, agents, errors, savin
         <Button kind="sec" className="tm-add" onClick={() => onChange(addMember(team, teams))}>{t.addAgent}</Button>
       </div>
     </div>
+  </>;
+}
+
+/** Which team this one stands below, and the teams below it. */
+function UpperTeam({team, draft, onWiring}: {team: DraftTeam; draft: Draft; onWiring(next: Wiring): void}) {
+  const t = useWords(words), p = useWords(patchWords);
+  const {teams, patch} = draft, lower = lowerOf(patch), upper = lower.get(team.key);
+  const name = (key: string) => teams.find(x => x.key === key)?.name.trim() || p.team;
+  const below = teams.filter(x => lower.get(x.key) === team.key).map(x => name(x.key));
+  if (teams.length < 2 && upper === undefined) return null;
+  const options = [{value: '', label: t.noUpper, disabled: false}, ...teams.filter(x => x.key !== team.key).map(x => {
+    const refused = x.key === upper ? null : upperRefusal(draft, x.key, team.key);
+    return {value: x.key, disabled: refused !== null,
+      label: refused === 'lead' ? t.upperNoLead(name(x.key)) : refused === 'depth' && lower.has(x.key) ? t.upperIsLower(name(x.key)) : name(x.key)};
+  })];
+  return <>
+    <div className="tb-upper"><span className="mute sm">{t.upperTeam}</span>
+      <Select label={t.upperTeam} value={upper ?? ''} options={options} disabled={below.length > 0}
+        onChange={to => onWiring(setUpper(patch, teams.map(x => x.key), team.key, to || null))} /></div>
+    {upper !== undefined && <span className="mute sm">{t.fromUpper(name(upper))}</span>}
+    {below.length > 0 && <><span className="mute sm">{t.lowerTeams(below.join(', '))}</span><span className="mute sm">{t.hasLower}</span></>}
   </>;
 }
 
@@ -168,7 +191,7 @@ export function TopPanel({top, teams, wiring, agents, ais, errors, saving, teams
   onTop(next: TopDraft): void; onWiring(next: Wiring): void; openProject(): void;
 }) {
   const t = useWords(words), p = useWords(patchWords);
-  const keys = teams.map(x => x.key), chosen = coordinatorTargets(wiring, keys);
+  const keys = teams.map(x => x.key), chosen = coordinatorTargets(wiring, keys), reachable = topTeams(wiring, keys);
   return <>
     <h2 tabIndex={-1}>{p.coordinator}</h2>
     <p className="mute sm">{t.coordinatorText}</p>
@@ -185,7 +208,7 @@ export function TopPanel({top, teams, wiring, agents, ais, errors, saving, teams
     <div className="tb-row"><b>{t.totalLimits}</b><Button kind="sec" className="sm" onClick={openProject}>{t.setOnProject}</Button></div>
     {teams.length > 0 && <div className="tb-row"><b id="tb-split">{p.splitTeams}</b>
       <span className="tb-checks" role="group" aria-labelledby="tb-split">
-        {teams.map(team => {
+        {teams.filter(team => reachable.includes(team.key)).map(team => {
           const on = chosen.includes(team.key), last = on && chosen.length === 1;
           return <label key={team.key} className="tb-check" title={last ? p.lastTeam : undefined}>
             <input type="checkbox" checked={on} disabled={last}
