@@ -18,6 +18,7 @@ import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-r
 import {readHistory, type History} from './agent-runner-history.js';
 import {usageStore, type UsageStore} from './account-usage.js';
 import {AccountBlocks, accountName, blockEnd, decideAccount, readingBlock, registeredAccounts, type Block, type Reading} from './account-switch.js';
+import {comparable} from './plan.js';
 
 // effort belongs to the configured model: an agent moved to the other company runs with that CLI's own default.
 type Agent = {role: string; cli: Cli; model: string; effort?: Effort; prompt: string; account?: string; handoff?: string};
@@ -1016,7 +1017,7 @@ export async function configuredTask(repo: string, task: Task, data=join(repo,'d
   // A team without a container may have no coordinator.
   if (!team || team.coordinator && team.coordinator.id !== task.agents[0].role ||
       !task.agents.every(a => [...team.coordinator ? [team.coordinator] : [], ...team.members].some(r => r.id === a.role && r.agent === a.cli && r.kind !== 'advisor')) ||
-      !task.owns.every(path => team.owns.some(root => path === root || path.startsWith(root.replace(/\/$/, '')+'/'))))
+      !task.owns.map(comparable).every(path => team.owns.map(comparable).some(root => path === root || path.startsWith(root.replace(/\/$/, '')+'/'))))
     throw Error('팀 설정과 담당 범위를 확인하세요.');
   const rules = effectiveLimits(org, team.id);
   if (task.agents.length-1>(rules.agents.value ?? 4)) throw Error('팀의 에이전트 수 한도를 넘습니다.');

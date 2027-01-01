@@ -266,3 +266,14 @@ test('the chosen models are asked and written to the approval log', async () => 
   } finally {rmSync(dir, {recursive: true, force: true});}
 });
 
+test('a file under a Korean folder is in scope however its name and case were written', async () => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  assert.notEqual(composed, decomposed);
+  for (const [owned, written] of [[composed, decomposed], [decomposed, composed]]) {
+    const path = 'src/web/' + written + '/[id].tsx';
+    const value = input({diff: patch(path, '-red', '+blue'), files: [path]}, {owns: ['SRC/web/' + owned + '/']});
+    assert.equal((await run(value)).status, 'approved');
+    const outside = 'src/web/' + written + '-other/a.ts';
+    assert.match((await run(input({diff: patch(outside, '-red', '+blue'), files: [outside]}, {owns: ['src/web/' + owned]}))).reason, /담당 범위/);
+  }
+});

@@ -43,6 +43,10 @@ function isLevel(v: unknown): v is Level {
   return v === 'low' || v === 'mid' || v === 'high';
 }
 
+/** The one form paths are compared in: Windows and macOS ignore case, and macOS may report a Korean name decomposed.
+ *  For comparing only; a file is opened by the path as it was written. */
+export const comparable = (path: string) => path.normalize('NFC').toLowerCase();
+
 // Normalizes a validated relative path into lowercase segments for Windows-safe comparison.
 function parsePath(raw: unknown): string[] | null {
   if (typeof raw !== 'string' || raw.trim().length === 0) return null;
@@ -54,7 +58,7 @@ function parsePath(raw: unknown): string[] | null {
   const out: string[] = [];
   for (const part of parts) {
     if (part === '' || part === '.' || part === '..') return null;
-    out.push(part.normalize('NFC').toLowerCase());
+    out.push(comparable(part));
   }
   return out;
 }

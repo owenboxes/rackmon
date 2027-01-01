@@ -8,7 +8,7 @@ import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {TeamRunner} from '../backend/agent-runner.js';
-import {createCoordinator, type Approve, type GoalTask, type HostRunner, type RunState} from '../backend/coordinator.js';
+import {landingFolder, narrowedCheck, createCoordinator, type Approve, type GoalTask, type HostRunner, type RunState} from '../backend/coordinator.js';
 import {GOAL_MODELS, roleModel} from '../backend/top-agent.js';
 import {fakeRunner, tempRepo, type Script, type Verify, type Writes} from './fakes/goal-repo.js';
 import {readOrg} from '../backend/org-store.js';
@@ -940,4 +940,37 @@ test('a team without a container runs a narrower check only when it was accepted
   assert.equal(view.status, 'done', String(view.reason));
   assert.match(env.top.prompts[1]!, /과제의 check는 목표의 검사 명령 뒤에/);
   assert.deepEqual(check.ran, [FULL, FULL], 'the refused check never ran; the task got the whole one');
+});
+
+test('a task check may name a Korean file however its owned folder was written', () => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD'), base = ['npm', 'test'];
+  for (const [owned, written] of [[composed, decomposed], [decomposed, composed]]) {
+    const check = [...base, 'src/web/' + written + '/a.test.ts'];
+    assert.deepEqual(narrowedCheck(check, base, [], ['SRC/web/' + owned]), check);
+    assert.throws(() => narrowedCheck([...base, 'src/web/' + written + '-other/a.test.ts'], base, [], ['src/web/' + owned]), /파일 경로/);
+  }
+});
+
+test('a host team lands a Korean folder whose organisation, plan and files write the name differently', async t => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  const org = hostOrg();
+  org.tenants[0]!.teams[0]!.owns = ['src/web/' + composed];
+  const host = writingHost(task => {
+    mkdirSync(join(task.folder!, 'src/web/' + composed), {recursive: true});
+    writeFileSync(join(task.folder!, 'src/web/' + composed + '/a.ts'), 'made\n');
+  });
+  const env = setup(t, {org, host, command: async () => true, plans: [plan(work('korean', 'web', [], decomposed + '/a'))]});
+  const result = await env.co.start(goal);
+  assert.equal(result.status, 'done', String(result.reason));
+  assert.equal(env.read('src/web/' + composed + '/a.ts'), 'made\n');
+});
+
+test('a landing folder kept out of the repository is the data folder of the platform', () => {
+  const inside = (platform: NodeJS.Platform, env: Record<string, string>, home: string) =>
+    landingFolder(process.cwd(), join(process.cwd(), 'data'), platform, env, home);
+  assert.equal(inside('darwin', {XDG_DATA_HOME: '/x'}, '/Users/a'), join('/Users/a/Library/Application Support/agent-world', 'l'));
+  assert.equal(inside('win32', {LOCALAPPDATA: 'C:\\L'}, 'C:\\Users\\a'), join('C:\\L', 'agent-world', 'l'));
+  assert.equal(inside('win32', {}, 'C:\\Users\\a'), join('C:\\Users\\a', 'AppData', 'Local', 'agent-world', 'l'));
+  assert.equal(inside('linux', {XDG_DATA_HOME: '/x'}, '/home/a'), join('/x', 'agent-world', 'l'));
+  assert.equal(landingFolder(process.cwd(), tmpdir()), join(tmpdir(), 'l'));
 });

@@ -1,6 +1,7 @@
 import type {Ask} from './top-agent.js';
 import type {Activity} from './agent-runner-cli.js';
 import {activityPath} from './agent-runner-cli.js';
+import {comparable} from './plan.js';
 
 export type AuditEntry = {severity: 'stop'|'pause'|'note'; kind: 'waste'|'unnecessary'|'forbidden'; reason: string; at: string; decision?: string;
   agent?: string; rule?: string; nudged?: boolean; delivered?: boolean; running?: boolean; paused?: boolean; decidedBy?: string; fallback?: string;
@@ -43,7 +44,8 @@ function singleAuditor({ask, who, now = Date.now, onPause, onStop, onNote}: Opti
     const nudges = new Set(task.history?.filter(e => e.nudged && e.rule).map(e => e.rule!));
     const owns = task.owns.map(p => p.replace(/\\/g, '/').replace(/\/+$/, '')).map(p => p === '.' ? '.' : activityPath(p))
       .filter((p): p is string => !!p);
-    const owned = (file: string) => owns.some(own => own === '.' || file === own || file.startsWith(own+'/'));
+    const ownedForms = owns.map(comparable);
+    const owned = (file: string) => {const path = comparable(file); return ownedForms.some(own => own === '.' || path === own || path.startsWith(own+'/'));};
     const note = (severity: AuditEntry['severity'], kind: AuditEntry['kind'], reason: string, rule?: string, metrics?: AuditEntry['metrics']) => {
       const first = severity === 'pause' && !!rule && !nudges.has(rule);
       const entry: AuditEntry = {severity, kind, reason: clean(reason), at: new Date(clock()).toISOString(),

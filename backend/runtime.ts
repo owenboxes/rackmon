@@ -1,4 +1,6 @@
+import {spawnSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
+import type {processList} from './host-runner.js';
 import {storedProject,projectFields,ProjectError,type StoredProject} from './project-store.js';
 import type {ProjectPatch} from '../shared/app-api.js';
 import {watchFile,unwatchFile,openSync,readSync,closeSync,fstatSync,constants} from 'node:fs';
@@ -43,18 +45,50 @@ export function idleChatSeat(rows:readonly {id:string;deskId:number;kind?:string
   return rows.filter(row=>row.kind==='chat'&&row.state==='running'&&row.activity==='idle'&&!excluded.includes(row.deskId)).sort((a,b)=>Date.parse(a.activityAt??a.createdAt)-Date.parse(b.activityAt??b.createdAt))[0]?.id;
 }
 export function hasFullAccess(args:readonly string[]):boolean{return args.includes('--dangerously-bypass-approvals-and-sandbox')||args.includes('--dangerously-skip-permissions');}
-/** A CLI or terminal this app started, as far as ending it goes. */
-export type Started={pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null;kill():unknown};
-/** Off Windows a kill reaches only the first process, so its tree is read first and ended after it. One that never
- *  started, or has gone and may have left its number to another program, is only killed. */
-export async function endStarted(child:Started,end?:(pty:{pid?:number;kill():void})=>Promise<void>):Promise<void>{
+/** A CLI or terminal this app started, as far as ending it goes. unheld: Node holds nothing on its process (a pseudo
+ *  terminal), so its number may have passed to another program and is checked against the process list. */
+export type Started={pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null;unheld?:boolean;kill():unknown};
+// A stop does not wait long on a busy PC, and the desktop app gives up on quitting after 15 seconds.
+const stopLimit=5000;
+/** The command endTrees runs on Windows. It follows the children of a running process, and passes over an older
+ *  process left with the same parent number. */
+function taskkillTree(pid:number){
+  const done=spawnSync(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:stopLimit});
+  if(done.status!==0)throw Error('프로세스 트리를 끄지 못했습니다.');
+}
+/** A pseudo terminal on Windows. Its console closes only while its first process still runs, and that one may leave as
+ *  soon as a child of it is ended. So everything it started is noted, it is killed as before, and then the rest is
+ *  ended. */
+async function endUnheld(child:Started,list?:typeof processList){
+  const host=await import('./host-runner.js'),read=list??host.processList,capped=()=>read(stopLimit);
+  let rows:Awaited<ReturnType<typeof capped>>;
+  try{rows=await capped();}catch{child.kill();throw Error('프로세스 목록을 읽지 못해 첫 프로세스만 껐습니다.');}
+  if(child.exitCode!=null)throw Error('목록을 읽는 사이에 먼저 끝나, 남긴 프로세스를 찾지 못했습니다.');
+  const root=rows.find(p=>p.pid===child.pid);
+  if(root?.parent!==process.pid)throw Error('이 앱이 띄운 프로세스가 아니어서 끄지 않았습니다.');
+  // All of them now: once the middle ones are gone a grandchild no longer shows who started it.
+  const started=new Map([[root.pid,root]]);
+  for(let found=true;found;){found=false;for(const p of rows)if(!started.has(p.pid)&&Number(p.start)>=Number(started.get(p.parent)?.start??Infinity)){started.set(p.pid,p);found=true;}}
+  started.delete(root.pid);
+  child.kill();
+  // endTrees reads the list again, so one that the closing console took is left alone with whatever has its number now.
+  await host.endTrees(capped,[...started.values()],undefined,[],{platform:'win32'});
+}
+type Ways={platform?:NodeJS.Platform;end?:(pty:{pid?:number;kill():void})=>Promise<void>;tree?:(pid:number)=>void;list?:typeof processList};
+/** A kill reaches only the first process, so its tree is ended with it. One that never started, or has gone and may
+ *  have left its number to another program, is only killed. */
+export async function endStarted(child:Started,{platform=process.platform,end,tree=taskkillTree,list}:Ways={}):Promise<void>{
   const kill=()=>{child.kill();};
   if(child.pid===undefined||child.exitCode!=null||child.signalCode!=null){kill();return;}
+  if(platform==='win32'){
+    if(child.unheld)return endUnheld(child,list);
+    // Synchronous: no exit is handled meanwhile, so Node still holds the process and its number is still ours.
+    try{tree(child.pid);}finally{kill();}
+    return;
+  }
   try{await (end??(await import('./host-runner.js')).endTerminal)({pid:child.pid,kill});}
   catch(error){kill();throw error;}
 }
-/** On Windows, and with a test's own spawner, the plain kill stays as it was. */
-export const treeEnder=(platform:NodeJS.Platform,injected:boolean)=>platform==='win32'||injected?undefined:endStarted;
 export interface RuntimeOptions {rotationFile?:string;defaultCwd?:string;layoutFile?:string;layoutStore?:'app-data'|'project';modelSettingsFile?:string;providers?:Provider[];hookScript?:string;agySettingsFile?:string;claudeSettingsFile?:string;spawn?:(file:string,args:string[],options:any)=>PtyHandle;chatSpawn?:ChatSpawn;
   usageLimits?:{spawn?:UsageLimitsSpawn;now?:()=>number};
   onboarding?:{gate?:boolean;spawn?:AuthSpawn;connectTimeoutMs?:number;maxLifetimeMs?:number};
@@ -195,7 +229,7 @@ class AuthTerminal {
   private readonly connectTimer:ReturnType<typeof setTimeout>;
   private readonly lifetimeTimer:ReturnType<typeof setTimeout>;
   private readonly subscriptions:{dispose():void}[]=[];
-  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000,private end?:(pty:PtyHandle)=>void){
+  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000,private end?:(child:Started)=>void){
     this.connectTimer=setTimeout(()=>this.stop(),connectTimeoutMs);
     this.lifetimeTimer=setTimeout(()=>this.stop(),maxLifetimeMs);
     this.subscriptions.push(pty.onData(data=>{
@@ -218,7 +252,11 @@ class AuthTerminal {
   stop(){
     if(this.ended||this.stopping)return;
     this.stopping=true;this.output=Buffer.alloc(0);clearTimeout(this.connectTimer);clearTimeout(this.lifetimeTimer);
-    try{if(this.end)this.end(this.pty);else this.pty.kill();}catch{/* Keep ownership until the process exits. */}
+    try{
+      // A pseudo terminal tells of its end late, and Node holds nothing on its process.
+      if(this.end){const terminal=this;this.end({pid:this.pty.pid,unheld:true,get exitCode(){return terminal.ended?0:null;},kill:()=>terminal.pty.kill()});}
+      else this.pty.kill();
+    }catch{/* Keep ownership until the process exits. */}
   }
   claim(){
     if(this.attached||this.ended||this.stopping)return null;
@@ -695,7 +733,8 @@ export class RuntimeManager {
   }
   /** Kept in cleanups, so that shutting down waits until the tree is gone. */
   private childEnd(injected:boolean){
-    const end=this.options.endTree??treeEnder(process.platform,injected);
+    // With a test's own spawner the plain kill stays.
+    const end=this.options.endTree??(injected?undefined:endStarted);
     return end&&((child:Started)=>{this.cleanups.push(end(child).catch(error=>{this.options.errorLog?.('runtime.stop-tree',errorClass(error));}));});
   }
   constructor(private options:RuntimeOptions){
