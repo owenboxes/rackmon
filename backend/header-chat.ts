@@ -11,7 +11,7 @@ import type {TokenTotals} from './token-totals.js';
 import {errorClass,type ErrorLog} from './crash-log.js';
 import {readHandoff,readQueueDetails,readRotationLanes,nextHandoffItem,queueItemDetail,workTypeOf,rotationInstruction,rotationFirstMessage,type RotationOptions} from './header-rotation.js';
 
-interface ChatProcess extends EventEmitter {stdout:EventEmitter;stderr:EventEmitter;stdin:{write(line:string):boolean};kill():boolean}
+interface ChatProcess extends EventEmitter {stdout:EventEmitter;stderr:EventEmitter;stdin:{write(line:string):boolean};kill():boolean;pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null}
 export type ChatSpawn=(file:string,args:string[],options:{cwd:string;env:Record<string,string>;shell:false;stdio:['pipe','pipe','pipe'];windowsHide:true})=>ChatProcess;
 type ModelSettingsOptions={policy:object;reload?:()=>Promise<object>;workType?:string;taskKey?:string};
 type ChatSession=Required<Pick<Desk,'claudeSessionId'|'previousClaudeSessionIds'>>;
@@ -67,7 +67,7 @@ export class HeaderChat {
  private resumeTimer?:ReturnType<typeof setTimeout>;
  private personalProcessExited=false;
  private failure?:ChatSnapshot['failure'];
- constructor(private options:{file:string;args:string[];cwd:string;desk:Desk;sessionId:string;personal?:true;persistSession?:boolean;resume?:boolean;settings?:string;env:Record<string,string>;spawn?:ChatSpawn;rotation?:ChatRotationOptions;usageFile?:string;sessionLimits?:{calls?:number;contextTokens?:number};modelSettings?:ModelSettingsOptions;tokenTotals?:Pick<TokenTotals,'record'|'close'>;errorLog?:ErrorLog}){
+ constructor(private options:{file:string;args:string[];cwd:string;desk:Desk;sessionId:string;personal?:true;persistSession?:boolean;resume?:boolean;settings?:string;env:Record<string,string>;spawn?:ChatSpawn;end?:(child:ChatProcess)=>void;rotation?:ChatRotationOptions;usageFile?:string;sessionLimits?:{calls?:number;contextTokens?:number};modelSettings?:ModelSettingsOptions;tokenTotals?:Pick<TokenTotals,'record'|'close'>;errorLog?:ErrorLog}){
   if(options.desk.provider!=='claude-code'||(options.desk.header===true)===!!options.personal)throw Error(options.personal?'Claude 개인 책상만 대화할 수 있어요.':'헤더 Claude 책상만 대화할 수 있어요.');
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(options.sessionId))throw Error('올바른 Claude 세션 ID가 필요해요.');
   if(options.modelSettings){
@@ -109,7 +109,7 @@ export class HeaderChat {
   if(!this.resumeTimer)this.resumeTimer=setTimeout(()=>{
    if(generation!==this.generation||this.exitedState||!this.personalResumePending)return;
    this.finishPersonalResume('RESUME_FAILED');
-   if(!this.personalProcessExited)try{child.kill();}catch{}
+   if(!this.personalProcessExited)this.endChild(child);
   },5000);
   this.change('busy');
  }
@@ -140,7 +140,8 @@ export class HeaderChat {
    catch{modelArg=null;effortArg=null;fallbackReason='Claude 모델·effort 실행 인자를 만들 수 없어요';}
    launch={workType,taskKey,modelArg,effortArg,source,fallbackReason,at:new Date().toISOString()};
   }
-  this.child=(options.spawn||((file,args,opts)=>spawn(file,args,opts) as ChatProcess))(options.file,args,{cwd:options.cwd,env:options.env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
+  // Off Windows the real CLI leads a group of its own, so that what it started can be ended with it.
+  this.child=(options.spawn||((file,args,opts)=>spawn(file,args,{...opts,detached:process.platform!=='win32'}) as ChatProcess))(options.file,args,{cwd:options.cwd,env:options.env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
   this.currentSessionId=sessionId;
   if(options.tokenTotals)this.tokenProcessKey??=randomUUID();
   this.lastLaunch=launch;
@@ -156,7 +157,7 @@ export class HeaderChat {
   const end=(reason:string,kill=false)=>{
    if(generation!==this.generation)return;
    if(this.restartInterrupted)this.restartInterrupted();else this.exited(reason);
-   if(kill)try{child.kill();}catch{}
+   if(kill)this.endChild(child);
    if(options.personal&&!(child instanceof ChildProcess))this.processEnded();
   };
   if(options.personal&&resume){
@@ -290,8 +291,10 @@ export class HeaderChat {
    throw Error('전송 여부를 확인할 수 없어요.');
   }
  }
+ /** A stop, a timeout or a close. A switch of session or model keeps its plain kill: it is not one of those. */
+ private endChild(child:ChatProcess){try{if(this.options.end)this.options.end(child);else child.kill();}catch{}}
  private kill(){
-  try{this.child.kill();}catch{}
+  this.endChild(this.child);
   if(this.options.personal&&!(this.child instanceof ChildProcess)&&(!this.personalResumePending||this.exitedState))this.processEnded();
  }
  stop(){if(this.state==='exited')return;this.failure=undefined;this.personalStderr='';this.exited('사용자가 중지했어요');if(!this.processStopped)this.kill();}
@@ -325,7 +328,7 @@ export class HeaderChat {
   if(pending){try{this.sendUser(pending.text,pending.key,pending.hash);}catch{/* sendUser already reports the failure. */}return;}
   const notice=this.notices.shift();if(!notice)return;
   this.sentNotices.add(notice.text);
-  try{this.autoSend(notice.text,!notice.shown);}catch{this.exited('대화 입력 연결 종료');try{this.child.kill();}catch{}}
+  try{this.autoSend(notice.text,!notice.shown);}catch{this.exited('대화 입력 연결 종료');this.endChild(this.child);}
  }
  private autoSend(text:string,show=true){
   this.hasTurn=true;
@@ -343,7 +346,7 @@ export class HeaderChat {
    this.phase='handoff';this.autoSend(rotationInstruction);
   }catch(e){
    if(generation!==this.generation)return;
-   if(this.phase==='handoff'){this.exited('세션 교체 입력 실패');try{this.child.kill();}catch{}}
+   if(this.phase==='handoff'){this.exited('세션 교체 입력 실패');this.endChild(this.child);}
    else this.stopRotation(e instanceof Error&&e.message==='HANDOFF 크기 제한 초과'?e.message:'HANDOFF 읽기 실패');
   }
  }
@@ -387,7 +390,7 @@ export class HeaderChat {
     if(this.phase!=='restarting')return;
     this.restartInterrupted=undefined;
     this.generation++;this.closeTokenProcess();this.resetUsage();this.currentSessionId=previousId;
-    if(!this.processStopped)try{this.child.kill();}catch{}
+    if(!this.processStopped)this.endChild(this.child);
     this.processStopped=true;
     this.events.emit('process-restart-failed');
     continue;
@@ -454,7 +457,7 @@ export class HeaderChat {
   }catch(e){
    if(this.state==='exited')return;
    const reason=e instanceof Error&&['HANDOFF 크기 제한 초과','자동 세션 교체 꺼짐'].includes(e.message)?e.message:this.phase==='starting'?'세션 교체 시작 실패':'HANDOFF 읽기 또는 교체 저장 실패';
-   if(this.phase==='starting'){this.exited(reason);try{this.child.kill();}catch{}}
+   if(this.phase==='starting'){this.exited(reason);this.endChild(this.child);}
    else this.stopRotation(reason);
   }
  }

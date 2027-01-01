@@ -9,7 +9,7 @@ type StateResult={ok:true;state:OnboardingState|null}|{ok:false;error:'corrupt'|
 type AuthOperation='status'|'login'|'logout';
 type AuthStatus={status:'authenticated'|'loggedOut'|'unknown'|'unavailable';expiresAt?:string;error?:'timeout'};
 type AuthResult=({ok:true;provider:ProviderId;action?:'guide'|'terminal';guide?:'agy-logout-manual'}&AuthStatus)|{ok:false;error:'busy'};
-interface AuthProcess extends EventEmitter {stdout:EventEmitter;stderr:EventEmitter;kill():boolean}
+interface AuthProcess extends EventEmitter {stdout:EventEmitter;stderr:EventEmitter;kill():boolean;pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null}
 export type AuthSpawn=(file:string,args:string[],options:{env:Record<string,string>;shell:false;windowsHide:true;stdio:['ignore','pipe','pipe']})=>AuthProcess;
 interface OnboardingOptions {
  gate?:boolean;
@@ -17,9 +17,12 @@ interface OnboardingOptions {
  provider:(id:ProviderId)=>{file:string|null;args?:string[]}|undefined;
  environment?:()=>Record<string,string>;
  spawn?:AuthSpawn;
+ end?:(child:AuthProcess)=>void;
  terminalLogin?:()=>Promise<void>;
  terminalBusy?:()=>boolean;
 }
+// Off Windows the real CLI leads a group of its own, so that what it started can be ended with it.
+const startCli:AuthSpawn=(file,args,options)=>spawn(file,args,{...options,detached:process.platform!=='win32'});
 const commands={
  'claude-code':{status:['auth','status'],login:['auth','login'],logout:['auth','logout']},
  codex:{status:['login','status'],login:['login'],logout:['logout']},
@@ -117,11 +120,11 @@ export class Onboarding {
   const args=provider==='antigravity'?commands.antigravity.status:commands[provider][operation];
   return new Promise(resolve=>{
    let child:AuthProcess;
-   try{child=(this.options.spawn??spawn)(file,[...args],{env:this.options.environment?.()??{},shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']});}
+   try{child=(this.options.spawn??startCli)(file,[...args],{env:this.options.environment?.()??{},shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']});}
    catch(error){resolve({status:(error as NodeJS.ErrnoException).code==='ENOENT'?'unavailable':'unknown'});return;}
    let settled=false,bytes=0;let chunks:Buffer[]=[];
    const finish=(result:AuthStatus)=>{if(settled)return;settled=true;clearTimeout(timer);chunks=[];resolve(result);};
-   const stop=(result:AuthStatus)=>{finish(result);try{child.kill();}catch{}};
+   const stop=(result:AuthStatus)=>{finish(result);try{if(this.options.end)this.options.end(child);else child.kill();}catch{}};
    const timer=setTimeout(()=>stop({status:'unknown',error:'timeout'}),deadlines[operation]);
    let closed!:()=>void;
    const active={stop:()=>stop({status:'unknown'}),closed:new Promise<void>(resolve=>{closed=resolve;})};

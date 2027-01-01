@@ -17,7 +17,11 @@ const changedIdText='대화 ID가 달라져 이어갈 수 없어요. 대화를 �
 const missingIdText='현재 대화 ID를 확인할 수 없어 이어갈 수 없어요.';
 /** args: the access arguments of the chat. They stay apart from the model ones, which change.
  *  rule: an instruction sent ahead of the typed text, for a CLI with no argument for one. */
-type TurnOptions={file:string;cwd:string;env:Record<string,string>;spawn?:ChatSpawn;args?:readonly string[];rule?:string;modelArgs?:string[];sessionId?:string};
+type TurnOptions={file:string;cwd:string;env:Record<string,string>;spawn?:ChatSpawn;end?:(child:ChatProcess)=>void;args?:readonly string[];rule?:string;modelArgs?:string[];sessionId?:string};
+
+// Off Windows the real CLI leads a group of its own, so that what it started can be ended with it.
+const startCli:ChatSpawn=(file,args,options)=>spawn(file,args,{...options,detached:process.platform!=='win32'}) as ReturnType<ChatSpawn>;
+const endCli=(options:TurnOptions,child:ChatProcess)=>{try{if(options.end)options.end(child);else child.kill();}catch{}};
 
 class DeskModel {
   private pending?:ResolvedSettings;
@@ -144,7 +148,7 @@ export class CodexDeskTurn {
     const args=threadId?['exec','resume','--json',...access,...modelArgs,threadId,'-']:['exec','--json',...access,...modelArgs,'-'];
     let child:ChatProcess;
     try{
-      child=(this.options.spawn??spawn)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
+      child=(this.options.spawn??startCli)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
     }catch{
       this.fail('Codex 프로세스를 시작할 수 없어요.');
       return;
@@ -285,9 +289,7 @@ export class CodexDeskTurn {
     if(!this.exitedState)this.change('idle');
   }
 
-  private kill(child:ChatProcess){
-    try{child.kill();}catch{}
-  }
+  private kill(child:ChatProcess){endCli(this.options,child);}
 
   stop(){
     if(this.exitedState)return;
@@ -382,7 +384,7 @@ export class AgyDeskTurn {
       ...(this.options.args??[]),...(this.options.modelArgs??[]),...(conversationId?['--conversation',conversationId]:[]),'-p='];
     let child:ChatProcess;
     try{
-      child=(this.options.spawn??spawn)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
+      child=(this.options.spawn??startCli)(file,args,{cwd,env,shell:false,stdio:['pipe','pipe','pipe'],windowsHide:true});
     }catch{this.fail('AGY 프로세스를 시작할 수 없어요.');return;}
     this.child=child;
     this.resumed=conversationId!==undefined;
@@ -396,7 +398,7 @@ export class AgyDeskTurn {
       if(!this.resumeTimer)this.resumeTimer=setTimeout(()=>{
         if(!active())return;
         this.failure='RESUME_FAILED';fail('',false,true);
-        if(!exited)try{child.kill();}catch{}
+        if(!exited)endCli(this.options,child);
       },5000);
       this.change('busy');
     };
@@ -407,7 +409,7 @@ export class AgyDeskTurn {
       }
       this.child=undefined;
       this.clearResumeTimer();stderr='';
-      if(kill)try{child.kill();}catch{}
+      if(kill)endCli(this.options,child);
       this.fail(reason);
     };
     let assistant:{role:'assistant';text:string}|undefined;
@@ -525,7 +527,7 @@ export class AgyDeskTurn {
     this.clearStderr?.();this.clearStderr=undefined;
     this.clearResumeTimer();this.failure=undefined;this.reason='사용자가 중지했어요';
     this.change('exited');
-    if(child)try{child.kill();}catch{}
+    if(child)endCli(this.options,child);
     this.events.emit('process-ended');
   }
 }

@@ -43,10 +43,24 @@ export function idleChatSeat(rows:readonly {id:string;deskId:number;kind?:string
   return rows.filter(row=>row.kind==='chat'&&row.state==='running'&&row.activity==='idle'&&!excluded.includes(row.deskId)).sort((a,b)=>Date.parse(a.activityAt??a.createdAt)-Date.parse(b.activityAt??b.createdAt))[0]?.id;
 }
 export function hasFullAccess(args:readonly string[]):boolean{return args.includes('--dangerously-bypass-approvals-and-sandbox')||args.includes('--dangerously-skip-permissions');}
+/** A CLI or terminal this app started, as far as ending it goes. */
+export type Started={pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null;kill():unknown};
+/** Off Windows a kill reaches only the first process, so its tree is read first and ended after it. One that never
+ *  started, or has gone and may have left its number to another program, is only killed. */
+export async function endStarted(child:Started,end?:(pty:{pid?:number;kill():void})=>Promise<void>):Promise<void>{
+  const kill=()=>{child.kill();};
+  if(child.pid===undefined||child.exitCode!=null||child.signalCode!=null){kill();return;}
+  try{await (end??(await import('./host-runner.js')).endTerminal)({pid:child.pid,kill});}
+  catch(error){kill();throw error;}
+}
+/** On Windows, and with a test's own spawner, the plain kill stays as it was. */
+export const treeEnder=(platform:NodeJS.Platform,injected:boolean)=>platform==='win32'||injected?undefined:endStarted;
 export interface RuntimeOptions {rotationFile?:string;defaultCwd?:string;layoutFile?:string;layoutStore?:'app-data'|'project';modelSettingsFile?:string;providers?:Provider[];hookScript?:string;agySettingsFile?:string;claudeSettingsFile?:string;spawn?:(file:string,args:string[],options:any)=>PtyHandle;chatSpawn?:ChatSpawn;
   usageLimits?:{spawn?:UsageLimitsSpawn;now?:()=>number};
   onboarding?:{gate?:boolean;spawn?:AuthSpawn;connectTimeoutMs?:number;maxLifetimeMs?:number};
   errorLog?:ErrorLog;
+  /** Ends what a chat or a sign-in started, in place of the choice by platform. */
+  endTree?:(child:Started)=>Promise<void>;
 }
 const ownIdentityKeys=/^(?:CODEX_THREAD_ID|CODEX_SESSION_ID|CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_CODE_ENTRYPOINT|CLAUDE_PID|CLAUDE_CODE_PARENT_SESSION_ID|CLAUDE_CODE_CHILD_SESSION|GEMINI_SESSION_ID|GEMINI_CLI|REASON_NETWORK_AGENT|REASON_NETWORK_SESSION|REASON_AGENT|REASON_SESSION|COPILOT_AGENT_SESSION_ID|CURSOR_AGENT)$/i;
 export function childEnvironment(parent:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):Record<string,string>{
@@ -181,7 +195,7 @@ class AuthTerminal {
   private readonly connectTimer:ReturnType<typeof setTimeout>;
   private readonly lifetimeTimer:ReturnType<typeof setTimeout>;
   private readonly subscriptions:{dispose():void}[]=[];
-  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000){
+  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000,private end?:(pty:PtyHandle)=>void){
     this.connectTimer=setTimeout(()=>this.stop(),connectTimeoutMs);
     this.lifetimeTimer=setTimeout(()=>this.stop(),maxLifetimeMs);
     this.subscriptions.push(pty.onData(data=>{
@@ -204,7 +218,7 @@ class AuthTerminal {
   stop(){
     if(this.ended||this.stopping)return;
     this.stopping=true;this.output=Buffer.alloc(0);clearTimeout(this.connectTimer);clearTimeout(this.lifetimeTimer);
-    try{this.pty.kill();}catch{/* Keep ownership until the process exits. */}
+    try{if(this.end)this.end(this.pty);else this.pty.kill();}catch{/* Keep ownership until the process exits. */}
   }
   claim(){
     if(this.attached||this.ended||this.stopping)return null;
@@ -676,13 +690,18 @@ export class RuntimeManager {
       const spawn=this.options.spawn??(await import('node-pty')).spawn;
       if(this.closed)throw Error();
       const pty=spawn(provider.file,[],{name:'xterm-256color',cols:100,rows:28,cwd:this.defaultCwd,env:childEnvironment(),useConpty:true});
-      this.authenticationTerminal=new AuthTerminal(pty,()=>{this.authenticationTerminal=undefined;},this.options.onboarding?.connectTimeoutMs,this.options.onboarding?.maxLifetimeMs);
+      this.authenticationTerminal=new AuthTerminal(pty,()=>{this.authenticationTerminal=undefined;},this.options.onboarding?.connectTimeoutMs,this.options.onboarding?.maxLifetimeMs,this.childEnd(!!this.options.spawn));
     }catch{throw Error('인증 터미널을 시작할 수 없어요.');}
+  }
+  /** Kept in cleanups, so that shutting down waits until the tree is gone. */
+  private childEnd(injected:boolean){
+    const end=this.options.endTree??treeEnder(process.platform,injected);
+    return end&&((child:Started)=>{this.cleanups.push(end(child).catch(error=>{this.options.errorLog?.('runtime.stop-tree',errorClass(error));}));});
   }
   constructor(private options:RuntimeOptions){
     this.defaultCwd=options.defaultCwd||process.cwd();
     if(options.layoutFile)this.headerConversations=new HeaderConversations(join(dirname(options.layoutFile),'conversations.json'),{readOnly:()=>this.layoutReadOnly,errorLog:options.errorLog,onChange:()=>this.changed()});
-    this.onboarding=new Onboarding({layoutFile:options.layoutFile,provider:id=>this.providers.find(provider=>provider.id===id),environment:()=>childEnvironment(),spawn:options.onboarding?.spawn,gate:options.onboarding?.gate??options.providers===undefined,
+    this.onboarding=new Onboarding({layoutFile:options.layoutFile,provider:id=>this.providers.find(provider=>provider.id===id),environment:()=>childEnvironment(),spawn:options.onboarding?.spawn,end:this.childEnd(!!options.onboarding?.spawn),gate:options.onboarding?.gate??options.providers===undefined,
       terminalLogin:()=>this.startAuthTerminal(),terminalBusy:()=>!!this.authenticationTerminal||[...this.entries.values()].some(entry=>entry.info.provider==='antigravity'&&entry.info.state==='running'&&(entry.info.activity==='busy'||entry.deskChat?.snapshot().state==='busy'))});
     this.events.setMaxListeners(40);
     this.rotationFile=options.rotationFile||(options.layoutFile?join(dirname(options.layoutFile),'header-rotation.json'):undefined);
@@ -1122,10 +1141,10 @@ export class RuntimeManager {
         // HeaderChat supplies a work type; personal chats must use only the agent's effort.
         const modelSettings={policy:{...policy,headerClaude:{mode:'fixed'}}};
         chat=provider.id==='codex'
-          ?new CodexDeskTurn({file:provider.file,cwd,env,args,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
+          ?new CodexDeskTurn({file:provider.file,cwd,env,args,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),modelArgs,sessionId:input.resumeSessionId})
           :provider.id==='antigravity'
-          ?new AgyDeskTurn({file:provider.file,cwd,env,args,rule:CHAT_RULE,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
-          :new HeaderChat({file:provider.file,args,cwd,desk:personalDesk,sessionId:claudeSessionId!,env,spawn:this.options.chatSpawn,personal:true,persistSession:!!this.headerConversations&&input.persistPersonal===true,resume:!!input.resumeSessionId,modelSettings});
+          ?new AgyDeskTurn({file:provider.file,cwd,env,args,rule:CHAT_RULE,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),modelArgs,sessionId:input.resumeSessionId})
+          :new HeaderChat({file:provider.file,args,cwd,desk:personalDesk,sessionId:claudeSessionId!,env,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),personal:true,persistSession:!!this.headerConversations&&input.persistPersonal===true,resume:!!input.resumeSessionId,modelSettings});
       }else if(input.chat){
         const modelSettings=policyFile?{
           policy:(await loadPolicy(policyFile)).policy,
@@ -1147,7 +1166,7 @@ export class RuntimeManager {
         const canRestart=()=>!this.closed&&this.desks.some(d=>d.id===desk.id&&d.header&&d.terminalId===id&&(d.projectId??null)===projectId);
         const rotationEnabled=()=>canRestart()&&rotation.snapshot().enabled;
         const usageFile=this.rotationFile?join(dirname(this.rotationFile),...(projectId?['projects',projectId]:[]),'header-usage.jsonl'):undefined;
-        chat=new HeaderChat({file:provider.file,args:provider.args,cwd,desk,sessionId:claudeSessionId!,resume:!!input.resumeSessionId,settings:approvalSupported?args.at(-1):undefined,env,spawn:this.options.chatSpawn,tokenTotals:this.tokens,errorLog:this.options.errorLog,...(modelSettings?{modelSettings}:{}),...(usageFile?{usageFile}:{}),rotation:{
+        chat=new HeaderChat({file:provider.file,args:provider.args,cwd,desk,sessionId:claudeSessionId!,resume:!!input.resumeSessionId,settings:approvalSupported?args.at(-1):undefined,env,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),tokenTotals:this.tokens,errorLog:this.options.errorLog,...(modelSettings?{modelSettings}:{}),...(usageFile?{usageFile}:{}),rotation:{
           enabled:rotationEnabled,
           canRestart,
           pendingDecisions:()=>this.pendingDecisions?.(projectId)??Promise.resolve(false),
