@@ -2,17 +2,17 @@
 
 **Rack Monster** — a rack for your AI agents
 
-RackMon(랙몬)은 Rack Monster의 줄임말로, Claude Code, Codex, Antigravity와 내 PC의 오픈 모델을 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
+RackMon(랙몬)은 Rack Monster의 줄임말로, Claude Code, Codex, Antigravity와 내 PC의 오픈 모델을 **한 조직처럼 일하게 하는 Windows·Mac 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
 
-*RackMon is a Windows app that runs Claude Code, Codex, Antigravity and open models on your own PC as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
+*RackMon is an app for Windows and Mac that runs Claude Code, Codex, Antigravity and open models on your own computer as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
 
 ![Work 첫 화면: 확인할 일과 최근 작업](docs/images/work-home.png)
 
 ![프로젝트 화면: 맡긴 일과 확인이 필요한 일](docs/images/project.png)
 
-| 팀 구성하기 | 진행 화면 |
+| 팀 구성 | 작업 화면 |
 |---|---|
-| ![팀 구성 화면](docs/images/team-builder.png) | ![진행 화면](docs/images/work-graph.png) |
+| ![팀 구성 화면](docs/images/team-builder.png) | ![작업 화면](docs/images/work-graph.png) |
 
 화면은 시험용 예시 데이터입니다.
 
@@ -22,9 +22,12 @@ RackMon(랙몬)은 Rack Monster의 줄임말로, Claude Code, Codex, Antigravity
 |---|---|
 | Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다. 내 PC의 모델과 나눈 대화는 PC 밖으로 나가지 않습니다 |
 | Work | 프로젝트마다 목표를 맡깁니다. 여러 작업을 동시에 실행하고, 겹치는 작업은 기다리게 합니다 |
-| 팀 구성하기 | 프리셋에서 시작해 팀, 에이전트, 모델, 컨테이너 사용 여부를 정합니다 |
-| 진행 화면 | 랙이나 그래프로 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+| 팀 구성 | 한 화면에서 일이 지나가는 흐름을 정합니다. 팀, 에이전트, 코디네이터, 아래 팀, 검토를 더하고, 칸을 누르면 모델과 추론 단계까지 바꿉니다. 흐름은 가로와 세로로 볼 수 있습니다 |
+| 난이도로 나누기 | 쉬운 일은 에이전트 한 명이 바로, 어려운 일은 코디네이터가 나눠 맡깁니다. 작은 예제 한 벌에서 토큰을 42% 덜 썼습니다(쉬운 일 64%, 어려운 일 2%) |
+| 검토 | 팀의 결과를 만든 쪽과 다른 AI나 모델이 보고, 모자라면 정한 횟수만큼 돌려보냅니다 |
+| 작업 화면 | 같은 흐름에서 누가 무엇을 하는지, 어느 길로 왜 갔는지 보고, 원하는 에이전트에게 바로 지시합니다 |
 | 오픈 모델 | 내 PC에 맞는 모델을 추천받아 Ollama로 받고, 팀 작업자나 Chat에서 씁니다 |
+| 필요한 프로그램 | Docker Sandboxes와 Ollama가 있는지 확인하고, 없으면 버튼 하나로 설치하고 켭니다. Docker 로그인은 브라우저에서 직접 합니다 |
 | 남은 사용량 | AI와 계정마다 5시간·주간 한도가 얼마나 남았는지 보여 줍니다 |
 | 업데이트 | 새 버전이 나오면 알리고, 누르면 앱 안에서 받아 설치합니다. 에이전트 CLI는 동의하면 작업이 끝난 뒤 자동으로 업데이트합니다 |
 
@@ -51,14 +54,15 @@ RackMon(랙몬)은 Rack Monster의 줄임말로, Claude Code, Codex, Antigravity
 - **컨테이너 없는 팀은 AI CLI를 권한 확인을 건너뛰는 옵션으로 실행합니다**(`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`). AI가 사용자 계정 권한으로 파일과 명령을 다룹니다. 중요한 파일이 있는 PC에서는 컨테이너 팀을 쓰세요.
 - OpenCode와 Copilot, 로컬 모델은 컨테이너 없는 팀의 작업자로만 쓸 수 있고 비용 한도가 적용되지 않습니다. 작은 모델은 답과 코드가 자주 틀립니다.
 - Chat에서 파일 쓰기는 막지만, Codex는 PC의 파일을 읽을 수 있습니다.
-- Windows에서만 개발하고 시험했습니다. 설치 파일에는 서명이 없어 처음 실행할 때 Windows가 경고할 수 있습니다. 업데이트 파일은 해시로만 확인합니다.
+- Windows에서 개발했습니다. Mac 앱은 GitHub의 Mac 서버에서 빌드, 실행, 시험을 확인했지만, 실제 Mac에서 AI CLI와 컨테이너 팀을 돌려 본 적은 아직 없습니다(미검증).
+- 설치 파일에는 서명이 없어 처음 실행할 때 경고가 나올 수 있습니다. Mac에서는 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누릅니다. Mac은 새 버전을 알려 주기만 하고, 설치는 직접 합니다. 업데이트 파일은 해시로만 확인합니다.
 - CLI 자동 업데이트에 동의하면 npm과 Docker Hub 등에서 새 버전을 확인하고, 각 CLI의 업데이트 명령을 실행합니다. 오픈 모델 화면을 열면 Hugging Face에서 좋아요 수를 읽습니다.
 - 앱은 하루에 한 번 GitHub에서 새 버전이 있는지 확인합니다. 설정에서 끌 수 있고, 사용자나 PC를 구별하는 값은 보내지 않습니다.
 - 알려진 약점은 [`docs/BUGS.md`](docs/BUGS.md)에 모두 적어 두었습니다.
 
 ## 시작하기
 
-필요한 것: Windows 11, git, 로그인한 AI CLI(Claude Code, Codex, Antigravity 가운데 하나 이상). 오픈 모델을 쓰려면 Ollama가, 팀에서 쓰려면 OpenCode도 필요합니다. 컨테이너 팀을 쓰려면 Docker Sandboxes(`sbx`)와 빈 메모리 약 10GB(두 팀이면 약 14GB)가 더 필요합니다. 소스에서 실행하려면 Node.js 22.12 이상이 필요합니다.
+필요한 것: Windows 11 또는 macOS 14 이상, git, 로그인한 AI CLI(Claude Code, Codex, Antigravity 가운데 하나 이상). 오픈 모델을 쓰려면 Ollama가, 팀에서 쓰려면 OpenCode도 필요합니다. 컨테이너 팀을 쓰려면 Docker Sandboxes(`sbx`)와 빈 메모리 약 10GB(두 팀이면 약 14GB)가 더 필요합니다. 소스에서 실행하려면 Node.js 22.12 이상이 필요합니다.
 
 ```bash
 npm ci
@@ -66,12 +70,12 @@ npm run build        # 화면 만들기
 npm start            # http://127.0.0.1:4310
 ```
 
-설치 파일은 [Releases](https://github.com/owenboxes/rackmon/releases)에서 받거나 직접 만들 수 있습니다. 관리자 권한 없이 설치되고, Node.js를 따로 설치하지 않아도 앱이 실행됩니다. 다만 Node.js가 없으면 AI의 5시간·주간 사용량은 표시되지 않습니다.
+설치 파일은 [Releases](https://github.com/owenboxes/rackmon/releases)에서 받거나 직접 만들 수 있습니다. Windows에서는 관리자 권한 없이 설치되고, Node.js를 따로 설치하지 않아도 앱이 실행됩니다. 다만 Node.js가 없으면 AI의 5시간·주간 사용량은 표시되지 않습니다.
 
 ```bash
 cd desktop
 npm ci
-npm run package      # release/RackMon-<버전>-Setup.exe
+npm run package      # Windows: Setup.exe, Mac: dmg (그 시스템에서 실행)
 ```
 
 시험:
