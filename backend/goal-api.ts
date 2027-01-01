@@ -190,7 +190,9 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
         return {role: a.role, cli: a.cli, model: live?.pending?.model ?? live?.model ?? a.model,
           status: works ? 'working' as const : idle[status], doing: works ? live.doing ?? '작업하고 있습니다.' : null};
       });
-      const base = {id: t.id, team: t.team, title: t.title, risk: t.risk, status, after: t.after, reason: t.reason,
+      // A running task keeps no saved reason; a team without a container says here what it is waiting for.
+      const liveReason=status==='running'&&t.container===false&&run?.reason?redact(run.reason).replace(/\p{Cc}+/gu,' ').trim().slice(0,500):null;
+      const base = {id: t.id, team: t.team, title: t.title, risk: t.risk, status, after: t.after, reason: liveReason||t.reason,
         startedAt: t.startedAt, endedAt: t.endedAt, agents, orders: t.orders, hash: run?.hash ?? t.approval?.hash ?? t.commit,
         audits: (run?.audits ?? []).map(a => ({severity: a.severity, reason: a.reason, decision: a.decision ?? null,
           agent: a.agent ?? null, at: a.at ?? null, nudged: !!a.nudged, delivered: a.delivered ?? null, running: a.running ?? null,
@@ -212,7 +214,7 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
     const limit = resets.length ? {resetsAt: resets.filter((at): at is number => at !== null).sort((a, b) => a - b)[0] ?? null}
       : status === 'stopped' && tasks.some(t => t.status === 'stopped' && /한도/.test(t.reason ?? '')) ? {resetsAt: null} : null;
     return {id: goal.id, status, text: goal.text, question: tasks.some(t => t.status === 'needs-user') ? null : goal.question,
-      summary: goal.summary, reason: goal.reason, cost: {usd: Number(usd.toFixed(12)), tokens, partial}, tasks,
+      summary: goal.summary, reason: goal.reason??(status==='running'?tasks.find(t=>t.status==='running'&&t.reason)?.reason??null:null), cost: {usd: Number(usd.toFixed(12)), tokens, partial}, tasks,
       queued: status === 'queued' ? tasks.find(t => t.queued)?.queued ?? null : null, hold: goal.hold, orders: goal.orders, limit};
   }
 

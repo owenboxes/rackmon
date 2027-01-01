@@ -4,6 +4,8 @@ import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createLocalModels} from './local-models.js';
 import {createLocalChat} from './local-chat.js';
+import type {AcpEvent} from './acp-agent.js';
+import type {createGoalApi} from './goal-api.js';
 import {createProjectApi,projectData} from './project-api.js';
 import {createTeamApi,type TeamApi} from './team-api.js';
 import { WorldStore } from './store.js';
@@ -17,6 +19,10 @@ export interface StartOptions {
   onboarding?:RuntimeOptions['onboarding'];
   devMiddleware?:Options['devMiddleware'];
   errorLog?:(kind:string,detail:unknown)=>void;
+  /** Checks only: tool kinds and names of a local agent's permission requests, never their content. */
+  acpEvent?:(event:AcpEvent)=>void;
+  /** Checks only: a goal API with its own planner, so that no paid model is asked. */
+  goals?:typeof createGoalApi;
 }
 export async function countActivity(terminals:readonly {state:string}[],projects:{activityCount?:()=>number},fallback:()=>Promise<number>){
   return terminals.filter(t=>t.state==='running').length+(projects.activityCount?projects.activityCount():await fallback());
@@ -37,10 +43,10 @@ export async function startWorld(options:StartOptions){
   await runtime.initialize();
   if(options.projectRoot&&!runtime.projectList().some(p=>resolve(p.rootCwd)===resolve(options.projectRoot!)))await runtime.addProject({name:'프로젝트',rootCwd:resolve(options.projectRoot)});
   const liveTeams=new Set<TeamApi>();
-  const projects=createProjectApi(runtime,appData,options=>{
-    const api=createTeamApi(options),close=api.close.bind(api);liveTeams.add(api);
+  const projects=createProjectApi(runtime,appData,team=>{
+    const api=createTeamApi(options.goals?{...team,goals:options.goals}:team),close=api.close.bind(api);liveTeams.add(api);
     api.close=()=>{liveTeams.delete(api);return close();};return api;
-  });
+  },model=>models.prepareModel(model),options.acpEvent);
   const teams=options.projectRoot?projects.forProject(runtime.projectList().find(p=>resolve(p.rootCwd)===resolve(options.projectRoot!))!):undefined;
   // Nothing is asked of a model server until the screen or a team needs it.
   const models=createLocalModels({data:join(appData,'models'),busy:()=>projects.activityCount()+localChat.active(),organisations:()=>runtime.projectList().map(project=>{
