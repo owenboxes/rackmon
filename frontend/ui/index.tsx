@@ -41,12 +41,11 @@ export function FolderButton({start, picked, failed: broke, kind = 'sec'}:
   </div>;
 }
 export type Option = {value: string; label: string; disabled?: boolean; title?: string};
-export function Select({label, value, options, onChange, disabled, title, children, prefix}:
-  {label: string; value: string; options: Option[]; onChange(value: string): void; disabled?: boolean; title?: string; children?: ReactNode; prefix?: string}) {
-  const select = <select aria-label={label} title={title} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
+export function Select({label, value, options, onChange, disabled, title, children}:
+  {label: string; value: string; options: Option[]; onChange(value: string): void; disabled?: boolean; title?: string; children?: ReactNode}) {
+  return <select aria-label={label} title={title} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
     <button type="button" className="select-face">{createElement('selectedcontent')}</button>
     {options.map(o => <option key={o.value} value={o.value} title={o.title} disabled={o.disabled}>{o.label}</option>)}{children}</select>;
-  return prefix ? <label className="select-prefix" data-disabled={disabled || undefined}><span className="select-prefix-name" aria-hidden="true">{prefix}</span>{select}</label> : select;
 }
 /** A row whose body opens in place. */
 export function EditRow({label, summary, action, children}: {label: ReactNode; summary?: ReactNode; action?: string; children: ReactNode}) {

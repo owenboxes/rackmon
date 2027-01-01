@@ -85,6 +85,8 @@ const fitsNoSideScroll = (page: Page) => page.evaluate(() => {
 const checkTouchAndInputs = (page: Page) => page.evaluate(() => {
   const bad: string[] = [];
   for (const el of document.querySelectorAll<HTMLElement>('button, summary, label.sw, label.choice')) {
+    // Customizable select's inner face is inert; the select itself is measured below.
+    if (el.closest('select')) continue;
     const st = getComputedStyle(el);
     if (st.display === 'none' || st.visibility === 'hidden') continue;
     const r = el.getBoundingClientRect();

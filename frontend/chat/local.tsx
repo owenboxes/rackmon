@@ -2,34 +2,17 @@
 // again every moment while it runs.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {LocalChatView, LocalMessage, LocalModelChoices, LocalProblem} from '../../shared/conversations.js';
-import type {ProviderId} from '../../shared/workplace.js';
-import {AI_NAMES} from '../core/auth.js';
 import {errorText} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
 import {writePref} from '../core/prefs.js';
-import {Button, Failed, Select} from '../ui/index.js';
+import {Button, Failed} from '../ui/index.js';
 import {common} from '../i18n/common.js';
-import {blockedBy, drafts} from './logic.js';
+import {drafts} from './logic.js';
 import {Messages} from './messages.js';
 import {words} from './words.js';
+import {ChatAiSettings} from './ai-choice.js';
 
 const POLL = 300;
-const HERE = 'local:';
-
-/** The model list, with the models of this PC in a group of their own. */
-export function ModelSelect({value, title, cloud = [], cloudDisabled, local, disabled, onCloud, onLocal}: {value: string; title?: string;
-  cloud?: {value: string; label: string}[]; cloudDisabled?: boolean; local: string[]; disabled?: boolean;
-  onCloud?(value: string): void; onLocal(model: string): void}) {
-  const t = useWords(words);
-  return <Select label={t.model} title={title} value={value} disabled={disabled || cloudDisabled && !local.length}
-    options={cloud.map(o => ({...o, disabled: cloudDisabled}))} onChange={next => {
-      if (next.startsWith(HERE)) onLocal(next.slice(HERE.length)); else onCloud?.(next);
-    }}>
-    {local.length > 0 && <optgroup label={t.localModels}>
-      {local.map(name => <option key={name} value={HERE + name}>{name}</option>)}</optgroup>}
-  </Select>;
-}
-
 const PROBLEMS = {off: 'off', deleted: 'deleted', memory: 'memory', prepare: 'prepare', 'too-long': 'tooLong', server: 'serverError',
   empty: 'emptyAnswer', save: 'saveFailed'} as const satisfies Record<LocalProblem, string>;
 
@@ -47,7 +30,7 @@ function Answer({message}: {message: LocalMessage}) {
 
 export function LocalChat({conversation, choices, model: chosen, onModel}: {conversation: string | undefined;
   choices: {data: LocalModelChoices | undefined; error: unknown; reload(): Promise<void>}; model: string; onModel(model: string): void}) {
-  const {api, lang, snapshot, auth, chats, adoptChat, navigate} = useApp(), t = useWords(words), shared = useWords(common);
+  const {api, lang, chats, adoptChat, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const [opened] = useState(conversation);
   const [fresh] = useState(() => crypto.randomUUID());
   const id = conversation ?? fresh, draftKey = opened ?? 'new';
@@ -133,7 +116,6 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
     onModel('');
   }
 
-  const providers = snapshot?.providers ?? [];
   const empty = !opened && !view;
   return <div ref={root} className={empty ? 'chat' : 'chat talking'}>
     {empty && <h1>{t.greeting}</h1>}
@@ -158,13 +140,9 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
           }} />
         <div className="bar">
           <div className="two">
-            <Select label={t.ai} value="local" disabled={!!conversation || sending} title={conversation ? t.fixedAi : undefined}
-              onChange={chooseAi} options={[{value: 'local', label: t.thisPc}, ...providers.map(p => {
-                const why = blockedBy(p, auth.status[p.id]);
-                return {value: p.id as ProviderId, label: AI_NAMES[p.id] + (why ? ` (${t[why]})` : ''), disabled: !!why};
-              })]} />
-            <ModelSelect value={HERE + model} local={installed.includes(model) ? installed : [model, ...installed].filter(Boolean)}
-              disabled={sending || busy} onLocal={name => {setPicked(name); if (!conversation) onModel(name);}} />
+            <ChatAiSettings localModel={model} localModels={installed.includes(model)?installed:[model,...installed].filter(Boolean)} disabled={sending}
+              agentLocked={conversation?t.fixedAi:undefined} modelLocked={busy?t.answering:undefined} onProvider={chooseAi}
+              onLocal={name=>{setPicked(name);if(!conversation)onModel(name);}} />
           </div>
           <span className="sp" />
           {busy ? <Button kind="sec" onClick={() => void stop()}>{t.stop}</Button>

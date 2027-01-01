@@ -59,14 +59,19 @@ test('chat without a project: unusable AIs say why, a chat is kept, resumed, ren
   const {page, start} = await open(t, 'empty', {replyMs: 800});
   await start();
   await sees(page, '무엇을 도와드릴까요?');
-  const ai = page.getByLabel('AI', {exact: true});
+  const ai = page.getByRole('button', {name: 'AI 설정', exact: true});
   await sees(page, 'Codex: 로그인해야 쓸 수 있습니다.');
   await sees(page, 'Antigravity: 이 PC에 설치되어 있지 않아 고를 수 없습니다.');
-  assert.deepEqual(await ai.locator('option:disabled').allTextContents(), ['Codex (로그인 필요)', 'Antigravity (설치되지 않음)']);
+  await ai.click();await page.getByRole('dialog').getByRole('button',{name:'에이전트',exact:true}).click();
+  assert.deepEqual(await page.getByRole('dialog').locator('.ai-setting-options button:disabled').allTextContents(), ['Codex로그인 필요', 'Antigravity설치되지 않음']);
+  await page.getByRole('dialog').press('Escape');
   await shot(page, '01-chat-new-ko-dark');
 
-  await page.getByLabel('모델').selectOption('claude-haiku-5-5');
-  await page.waitForFunction(() => (document.querySelector('select[aria-label="모델"]') as HTMLSelectElement).value === 'claude-haiku-5-5');
+  await page.locator('.chat').getByRole('button',{name:'AI 설정',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'모델',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Haiku 5.5',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'완료',exact:true}).click();
+  await page.getByRole('dialog').waitFor({state:'detached'});
   await say(page, '첫 질문');
   await page.getByRole('button', {name: '중지'}).waitFor();
   await sees(page, '응답 중…');
@@ -74,14 +79,14 @@ test('chat without a project: unusable AIs say why, a chat is kept, resumed, ren
   await page.waitForURL(/#chat\/[0-9a-f-]+$/);
   assert.equal(await page.locator('textarea').inputValue(), '');
   await page.locator('.side .item', {hasText: '첫 질문'}).waitFor();
-  assert.ok(await ai.isDisabled(), 'a chat keeps its AI');
+  await ai.click();assert.ok(await page.getByRole('dialog').getByRole('button',{name:'에이전트',exact:true}).isDisabled());await page.getByRole('dialog').press('Escape');
   await shot(page, '02-chat-reply-ko-dark');
 
   // Reload: history and the open run overlap, and each line shows once. The model choice was saved.
   await page.reload();
   await sees(page, '가짜 서버의 답입니다.');
   assert.deepEqual([await count(page, '첫 질문'), await count(page, '가짜 서버의 답입니다.')], [1, 1]);
-  assert.equal(await page.getByLabel('모델').inputValue(), 'claude-haiku-5-5');
+  assert.ok((await ai.textContent())!.includes('Haiku 5.5'));
 
   await say(page, '둘째 질문');
   await page.getByRole('button', {name: '중지'}).click();
@@ -145,7 +150,7 @@ test('a failed send keeps the text, and typed text survives another screen', {sk
   await sees(page, '보낼 수 없는 내용이에요.');
   assert.equal(await page.locator('textarea').inputValue(), 'keep me');
   await shot(page, '04-chat-failed-en-light');
-  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
   await page.getByRole('heading', {name: 'Settings'}).waitFor();
   await page.goBack();
   assert.equal(await page.locator('textarea').inputValue(), 'keep me');
@@ -289,7 +294,7 @@ test('the Work list: new project, pin, rename, works, reload and back, at 780px'
   await sees(page, '무엇을 도와드릴까요?');
   assert.ok(await fits(page));
   await shot(page, '12-chat-ko-light-780');
-  await page.getByRole('button', {name: '설정'}).click();
+  await page.getByRole('button', {name: '설정', exact: true}).click();
   await page.getByRole('heading', {name: '설정'}).waitFor();
   assert.ok(await fits(page));
 });
@@ -308,7 +313,7 @@ test('English at 780px: chat, Work and settings fit', {skip}, async t => {
   await page.locator('.side .nest').first().waitFor();
   assert.ok(await fits(page));
   await shot(page, '14-work-en-dark-780');
-  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
   await page.getByRole('button', {name: 'View'}).first().click();
   await sees(page, /5-hour 82% left/);
   assert.ok(await fits(page));
@@ -333,5 +338,5 @@ test('the keyboard reaches the frame and the chat input', {skip}, async t => {
     }));
   }
   assert.deepEqual(seen.filter(x => x.startsWith('no outline')), []);
-  for (const name of ['Chat', 'Work', '+ New chat', 'Settings', 'Message', 'AI', 'Model']) assert.ok(seen.includes(name), `${name}: ${seen.join(' | ')}`);
+  for (const name of ['Chat', 'Work', '+ New chat', 'Settings', 'Message', 'AI settings']) assert.ok(seen.includes(name), `${name}: ${seen.join(' | ')}`);
 });

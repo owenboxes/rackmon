@@ -7,7 +7,7 @@ import {ApiFailure, errorText} from '../core/client.js';
 import {useApp, useLoad, useWords} from '../core/context.js';
 import {readPref, writePref} from '../core/prefs.js';
 import {SignIn} from '../settings/sign-in.js';
-import {Button, Failed, Select} from '../ui/index.js';
+import {Button, Failed} from '../ui/index.js';
 import type {LocalModelChoices} from '../../shared/conversations.js';
 import {common} from '../i18n/common.js';
 import {ApprovalCard} from './approval.js';
@@ -15,10 +15,9 @@ import {LocalChat} from './local.js';
 import {blockedBy, ChatProblem, createSender, drafts, droppedFront, historyItems, sessionDesk, trimOverlap, type Session} from './logic.js';
 import {Messages} from './messages.js';
 import {words} from './words.js';
-import {ModelEffort, type Choice} from '../ui/model-effort.js';
+import {ChatAiSettings} from './ai-choice.js';
 
 type Past = {items: ChatItem[]; cursor: string | null; state: 'ok' | 'loading' | 'unsupported' | 'unreadable'; error?: unknown};
-const MODEL_AGENT = {'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity'} as const;
 
 export function Chat({conversation: id}: {conversation: string | undefined}) {
   const {api, chats, route} = useApp(), shared = useWords(common);
@@ -128,16 +127,6 @@ function CliChat({conversation: id, choices, onLocal}:
   const provider: ProviderId = fixed ?? (picked && usable.includes(picked) ? picked : usable[0] ?? picked ?? 'claude-code');
   const chosenUsable = usable.includes(provider);
 
-  const settings = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
-  const agent = MODEL_AGENT[provider];
-  const model = settings.data?.policy.agents?.[agent]?.model ?? settings.data?.next[agent].model ?? 'cli';
-  async function chooseModel(value: Choice) {
-    setProblem(null);
-    try {await api.call('POST /api/workplace/model-settings', {request: {kind: 'agent', agent, model: value.model, effort: (value.effort || 'cli') as 'cli'}});}
-    catch (error) {setProblem(errorText(error, lang));}
-    await settings.reload();
-  }
-
   const type = (value: string) => {drafts.set(id ?? 'new', value); setDraft(value);};
   const waiting = !!id && !conversation;
   const gone = waiting && chats.items !== undefined && !session;
@@ -199,30 +188,14 @@ function CliChat({conversation: id, choices, onLocal}:
           }} />
         <div className="bar">
           <div className="two">
-            <Select label={t.ai} value={provider} disabled={!!fixed || sending} title={fixed ? t.fixedAi : undefined}
-              onChange={value => {setPicked(value as ProviderId); writePref('provider', value);}}
-              options={providers.map(p => {
-                const why = blocked(p);
-                return {value: p.id, label: AI_NAMES[p.id] + (why ? ` (${t[why]})` : ''), disabled: !!why};
-              })} />
-            <ModelEffort label={t.model} agent={agent} model={model}
-              defaultModel={settings.data?.next[agent].model}
-              defaultEffort={settings.data?.policy.agents?.[agent]?.effort === undefined ? settings.data?.next[agent].effortArg ?? undefined : undefined}
-              effort={settings.data?.policy.agents?.[agent]?.effort ?? ''} catalog={settings.data?.catalog ?? []}
-              disabled={sending} cloudDisabled={!settings.data?.available} title={t.modelHint} onChange={value => {
-                if (value.model.startsWith('local:')) onLocal(value.model.slice(6)); else void chooseModel(value);
-              }}>
-              {!id && !session && !sending && !!choices?.models.length && <optgroup label={t.localModels}>
-                {choices.models.map(name => <option key={name} value={'local:'+name}>{name}</option>)}
-              </optgroup>}
-            </ModelEffort>
+            <ChatAiSettings provider={provider} localModels={choices?.models??[]} disabled={sending} agentLocked={fixed?t.fixedAi:undefined}
+              onProvider={value=>{setPicked(value);writePref('provider',value);}} onLocal={onLocal} />
           </div>
           <span className="sp" />
           {answering ? <Button kind="sec" onClick={() => void stop()}>{t.stop}</Button>
             : <Button kind="pri" disabled={!canSend} onClick={() => void send()}>{sending ? t.sending : t.send}</Button>}
         </div>
       </div>
-      {settings.error !== undefined && <Failed error={settings.error} retry={() => void settings.reload()} />}
       {!id && !session && choices?.models.length === 0 && <div className="mute sm">
         <a href="#models" onClick={event => {event.preventDefault(); navigate({view: 'models'});}}>{t.getModels}</a></div>}
       {providers.map(p => {
