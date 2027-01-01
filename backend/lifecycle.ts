@@ -3,6 +3,7 @@ import { resolve,join,dirname } from 'node:path';
 import {mkdir,readFile,writeFile,stat,realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createLocalModels} from './local-models.js';
+import {createSetup,realSystem,type SetupSystem} from './setup.js';
 import {createLocalChat} from './local-chat.js';
 import type {AcpEvent} from './acp-agent.js';
 import type {createGoalApi} from './goal-api.js';
@@ -20,6 +21,8 @@ export interface StartOptions {
   onboarding?:RuntimeOptions['onboarding'];
   devMiddleware?:Options['devMiddleware'];
   errorLog?:(kind:string,detail:unknown)=>void;
+  /** Checks only: what stands for the PC when programs are looked for and installed. */
+  setupSystem?:SetupSystem;
   /** Checks only: tool kinds and names of a local agent's permission requests, never their content. */
   acpEvent?:(event:AcpEvent)=>void;
   /** Checks only: a goal API with its own planner, so that no paid model is asked. */
@@ -73,7 +76,10 @@ export async function startWorld(options:StartOptions){
     return {project:project.name,file:legacy?old:own};
   })});
   const localChat=createLocalChat({dir:join(appData,'local-chats'),models});
-  const server=createWorldServer({store,runtime,teams,projects,models,localChat,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
+  // Only looks for the two programs here, and adds their folders to PATH. Installing waits for the user.
+  const setup=createSetup(options.setupSystem??realSystem());
+  setup.refreshPath();
+  const server=createWorldServer({store,runtime,teams,projects,models,localChat,setup,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
   await server.supervisorReady();
   let closing:Promise<void>|undefined;
   try{await new Promise<void>((accept,reject)=>{server.once('error',reject);server.listen(options.port,'127.0.0.1',()=>{server.removeListener('error',reject);accept();});});}
@@ -84,8 +90,9 @@ export async function startWorld(options:StartOptions){
   const activityCount=async()=>{
     const source=projects as typeof projects&{activityCount?:()=>number};
     const work=localChat.active()+await countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
+    // So is a program being installed: the desktop app ends everything it started when it quits.
     // A CLI that is being updated is activity too. Read last, so that it matches what the caller reads next.
-    return work+(server.agentUpdates?.running().length??0);
+    return work+(setup.busy()?1:0)+(server.agentUpdates?.running().length??0);
   };
   return{store,runtime,server,url,activityCount,agentUpdates:server.agentUpdates,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close(),stoppedModels=models.close(),stoppedChat=localChat.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;await stoppedModels;await stoppedChat;}})();}};
 }

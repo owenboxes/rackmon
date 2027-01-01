@@ -29,6 +29,24 @@ export function searchFolders(env: Env = process.env, platform: NodeJS.Platform 
   return path.split(platform === 'win32' ? ';' : ':').filter(Boolean);
 }
 
+/** Where the installers of Docker Sandboxes and Ollama put them. A running app does not see what an installer added
+ * to PATH, so these are looked in too. */
+export function setupFolders(platform: NodeJS.Platform = process.platform, env: Env = process.env, home = homedir()) {
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA ?? win32.join(home, 'AppData', 'Local');
+    return {sandboxes: [win32.join(local, 'DockerSandboxes', 'bin')], ollama: [win32.join(local, 'Programs', 'Ollama')]};
+  }
+  const brew = platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : [];
+  return {sandboxes: brew, ollama: brew};
+}
+
+/** PATH with the folder at its end, so that it never hides a program found before. */
+export function withFolder(path: string | undefined, folder: string, platform: NodeJS.Platform = process.platform) {
+  const mark = platform === 'win32' ? ';' : ':', folders = (path ?? '').split(mark).filter(Boolean);
+  const plain = (value: string) => platform === 'win32' ? value.replace(/\\$/, '').toLowerCase() : value;
+  return folders.some(other => plain(other) === plain(folder)) ? path! : [...folders, folder].join(mark);
+}
+
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const started = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+[A-Z][a-z]{2} ([A-Z][a-z]{2})\s+(\d{1,2}) (\d\d):(\d\d):(\d\d) (\d{4})\s*$/;
 

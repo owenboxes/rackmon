@@ -750,6 +750,9 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     'POST /api/workplace/auth/login': ({body}) => auth('login', body),
     'POST /api/workplace/auth/logout': ({body}) => auth('logout', body),
     'GET /api/workplace/usage-limits': usageLimits,
+    // Setting up programs is not part of the fake: setup-browser.test.ts answers these itself.
+    'GET /api/workplace/setup': () => fail(404, 'NOT_FOUND', '프로그램 준비를 사용할 수 없어요.'),
+    'POST /api/workplace/setup': () => fail(404, 'NOT_FOUND', '프로그램 준비를 사용할 수 없어요.'),
     'GET /api/workplace/agent-updates': agentUpdates,
     'POST /api/workplace/agent-updates': ({body}) => {
       const input = (body ?? {}) as Record<string, unknown>, program = programs.find(p => p.id === input.id);

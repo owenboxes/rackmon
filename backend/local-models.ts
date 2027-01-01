@@ -1,5 +1,6 @@
 // Local open models through Ollama (and LM Studio, read only): what is installed, what fits, download, delete, test
-// (docs/specs/more-agents.md 2.2, 2.3). The app never installs or starts a server, and only talks to 127.0.0.1.
+// (docs/specs/more-agents.md 2.2, 2.3). Nothing here installs or starts a server: setup.ts does, and only when the user
+// asks for it (docs/specs/setup.md). Only 127.0.0.1 is talked to for the models.
 import {execFile} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';

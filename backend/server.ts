@@ -27,6 +27,7 @@ import { writeUsageSnapshot } from './usage-snapshot.js';
 import { aiUsage, keepPcReadings, usageStore } from './account-usage.js';
 import { readLogos } from './logos.js';
 import {agentUpdatesRequest,appSessions,createAgentUpdates,createContainerClis,guardRuntime,type AgentUpdates} from './agent-updates.js';
+import {setupRequest,type Setup} from './setup.js';
 import { projectData } from './project-api.js';
 import type { SessionHistoryAgent } from '../shared/session-history.js';
 import type { Desk } from '../shared/workplace.js';
@@ -56,6 +57,8 @@ export interface Options extends Partial<SupervisorActionsOptions> { store: Worl
   runtime?:RuntimeManager; staticRoot?:string; supervisorRequestsFile?:string; userApproval?:UserApproval; approvalDataRoot?:string; approvalEndpointRoot?:string; devMiddleware?: (req: any, res: any, next: () => void) => void;
   sessionHistoryRoots?: {claude?: string; codex?: string};
   agentUpdates?: AgentUpdates;
+  /** Installs and starts programs. Without it the route answers that it is not available. */
+  setup?: Setup;
   /** Replaced in tests only. */
   agents?: typeof listAgents;
 }
@@ -70,7 +73,7 @@ function scopedFile(file:string,projectId:string|null){
   if(!validProjectId(projectId))throw Error('Invalid project');
   return join(dirname(file),'projects',projectId,basename(file));
 }
-export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,localChat,agentUpdates,agents=listAgents }: Options): WorldServer {
+export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,localChat,agentUpdates,setup,agents=listAgents }: Options): WorldServer {
   const token = randomBytes(32).toString('hex');
   const configuredRoots = sessionHistoryRoots ?? {claude: claudeTokenRoot(process.env), codex: codexTokenRoot(process.env)};
   const historyRoots = {claude: configuredRoots.claude, codex: configuredRoots.codex};
@@ -490,6 +493,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
       }
       // Also before runtimeRequest.
       if(supervisorPath==='/api/workplace/agent-updates'){await agentUpdatesRequest(req,res,token,updates);return;}
+      if(supervisorPath==='/api/workplace/setup'){await setupRequest(req,res,token,setup);return;}
       let runtimePath=path;
       if(supervisorPath==='/api/supervisor/usage'||supervisorPath==='/api/workplace/usage-limits'){
         if(!tokenEquals(req.headers['x-agent-world-token'],token))return json(403,{error:'전달 연결을 다시 확인해 주세요.'});
@@ -565,7 +569,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   const shutdown=()=>{
     closed=true;runtime?.events.off('change',onRuntimeChange);runtime?.events.off('change',keepUsage);void teams?.close();void projects?.close();void models?.close();void localChat?.close();
     for(const resource of resources.values()){resource.actions.close();stopSupervisorPoll(resource);}
-    stopUsageSnapshot();updates?.close();eventClients.clear();
+    stopUsageSnapshot();updates?.close();setup?.close();eventClients.clear();
   };
   server.close=function(callback) {shutdown();return close.call(this,callback);};
   server.on('close',shutdown);

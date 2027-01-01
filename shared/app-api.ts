@@ -160,6 +160,23 @@ export type ApiError = {error: string; code: ErrorCode};
 /** Existing workplace routes mostly send the sentence only. Show it when there is no known code. */
 export type WorkplaceError = {error: string; code?: ErrorCode};
 
+// ---- The programs the app can set up (docs/specs/setup.md). No paths, account names or program output are sent.
+export type SetupProgramId = 'sandboxes' | 'ollama';
+/** unknown: found or answering, but its state could not be read. Nothing is installed then. */
+export type SetupState = 'missing' | 'off' | 'signin' | 'ready' | 'unsupported' | 'unknown';
+/** What stands in the way, or what went wrong the last time. */
+export type SetupProblem = 'page' | 'winget' | 'cancelled' | 'failed' | 'network' | 'timeout' | 'busy' | 'notfound'
+  | 'restart' | 'virtualization' | 'start' | 'signin' | 'policy';
+export type SetupStep = 'check' | 'install' | 'start' | 'policy' | 'signin';
+export type SetupProgram = {id: SetupProgramId; state: SetupState; version: string | null; problem: SetupProblem | null;
+  /** How the app would install it. page: the user installs it from the official page. */
+  installer: 'winget' | 'brew' | 'page'};
+export type SetupView = {os: 'windows' | 'mac' | 'other'; programs: SetupProgram[];
+  job: {program: SetupProgramId; step: SetupStep} | null;
+  /** While sbx waits for the sign-in in the browser. Kept in memory only. */
+  signIn: {url: string | null; code: string | null} | null};
+export type SetupAction = {action: 'prepare'; target: 'all' | SetupProgramId; confirmed: true} | {action: 'cancel'};
+
 // ---- Events. GET /api/events is server-sent and has no token (EventSource sends no headers),
 // so an app event carries ids and statuses only. Read the data again after one.
 export const APP_EVENT = 'app';
@@ -220,6 +237,9 @@ export interface ApiMap {
   'POST /api/models/delete': Route<{model: string; confirmed?: boolean}, {ok: true}>;
   'GET /api/workplace/agent-updates': Route<null, AgentUpdatesView>;
   'POST /api/workplace/agent-updates': Route<AgentUpdatesAction, AgentUpdatesView>;
+  'GET /api/workplace/setup': Route<null, SetupView>;
+  /** Nothing is installed or started without confirmed. 409 BUSY while an earlier request is at work. */
+  'POST /api/workplace/setup': Route<SetupAction, SetupView>;
   // Chat with a model on this PC. Nothing here leaves it.
   'GET /api/local-chat-models': Route<null, LocalModelChoices>;
   'GET /api/local-chats': Route<null, LocalChatList>;
@@ -254,6 +274,7 @@ const routes: Record<ApiRoute, true> = {
   'GET /api/models': true, 'POST /api/models/download': true, 'POST /api/models/download/stop': true,
   'POST /api/models/test': true, 'POST /api/models/delete': true,
   'GET /api/workplace/agent-updates': true, 'POST /api/workplace/agent-updates': true,
+  'GET /api/workplace/setup': true, 'POST /api/workplace/setup': true,
   'GET /api/local-chat-models': true, 'GET /api/local-chats': true, 'GET /api/local-chats/:id': true,
   'POST /api/local-chats/:id/send': true, 'POST /api/local-chats/:id/stop': true, 'POST /api/local-chats/:id/name': true,
   'POST /api/local-chats/:id/delete': true,
