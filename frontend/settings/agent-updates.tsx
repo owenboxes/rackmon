@@ -1,6 +1,6 @@
 // The CLIs on this PC, their versions and their updates.
 import {useEffect, useState} from 'react';
-import type {AgentProgramView, AgentUpdatesAction} from '../../shared/app-api.js';
+import type {AgentProgramView, AgentUpdatesAction, ContainerClisView} from '../../shared/app-api.js';
 import {useApp, useLoad, useWords} from '../core/context.js';
 import type {StatusKind} from '../core/format.js';
 import {common} from '../i18n/common.js';
@@ -10,12 +10,16 @@ import {agentUpdateWords} from './agent-update-words.js';
 const KINDS: Record<AgentProgramView['status'], StatusKind> =
   {unchecked: 'idle', latest: 'done', waiting: 'wait', updating: 'work', updated: 'done', failed: 'fail', unknown: 'wait'};
 
+const CONTAINER_REASONS = {team: 'containerTeam', disk: 'containerDisk', memory: 'containerMemory', nothing: 'containerNothing',
+  failed: 'containerFailed'} as const satisfies Record<NonNullable<ContainerClisView['reason']>, string>;
+
 export function AgentUpdateSettings() {
   const {api} = useApp(), t = useWords(agentUpdateWords), shared = useWords(common);
   const list = useLoad('agent-updates', () => api.call('GET /api/workplace/agent-updates'));
   const [error, setError] = useState<unknown>();
   const [opening, setOpening] = useState<AgentProgramView>();
-  const moving = list.data?.programs.some(p => p.status === 'waiting' || p.status === 'updating');
+  const containers = list.data?.containers;
+  const moving = containers?.status === 'updating' || list.data?.programs.some(p => p.status === 'waiting' || p.status === 'updating');
   useEffect(() => {
     if (!moving) return;
     const timer = setInterval(() => void list.reload(), 3000);
@@ -64,6 +68,15 @@ export function AgentUpdateSettings() {
           onClick={() => void send({action: 'update', id: p.id})}>{t.now}</Button>}
         {p.openUpdate && <Button kind="sec" onClick={() => setOpening(p)}>{t.openNow}</Button>}
       </div>)}
+      {containers && <div className="st-row wrap" data-containers>
+        <div className="grow st-text">
+          <div>{t.containers} <span className="mute sm">Claude {containers.claude ?? '–'} · Codex {containers.codex ?? '–'}</span></div>
+          <div className="mute sm">{t.containerNote}</div>
+          {containers.checkedAt && <div className="mute sm">{t.checked} <Time at={containers.checkedAt} /></div>}
+          {containers.reason && <div className="mute sm" role="status">{t[CONTAINER_REASONS[containers.reason]]}</div>}
+        </div>
+        <Status kind={KINDS[containers.status]}>{t[containers.status]}</Status>
+      </div>}
     </div>}
     {opening && <Confirm title={t.openNow} body={t.openBody(opening.holders.join(', '))} action={t.openAction}
       run={async () => {await api.call('POST /api/workplace/agent-updates', {request: {action: 'update-open', id: opening.id}}); await list.reload();}}

@@ -7,7 +7,7 @@ import {createServer, type IncomingMessage, type ServerResponse} from 'node:http
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
-import {agentUpdatesRequest, cliGate, createAgentUpdates, createGate, guardRuntime, holders, latestVersion, listProcesses,
+import {agentUpdatesRequest, cliGate, createAgentUpdates, createGate, guardRuntime, holders, inUse, latestVersion, listProcesses,
   copilotProgram, installedPrograms, opencodeProgram, type Options, type ProcessRow, type Program} from '../backend/agent-updates.js';
 import {createAsk} from '../backend/top-agent.js';
 
@@ -64,7 +64,7 @@ function fixture(t: TestContext, over: Partial<Options> = {}, folder = 'programs
     const updates = createAgentUpdates({file, gate, spawn, programs: async () => world.programs,
       processes: async () => {if (world.unreadable) throw Error('no'); return [self(), ...world.rows];},
       latest: async () => {world.lookups++; return world.latest;}, busy: () => world.app, now: () => world.now,
-      appMs: 10, outsideMs: 20, everyMs: 3600000, firstMs: 3600000, ...over, ...more});
+      appMs: 10, outsideMs: 20, recheckMs: 10, everyMs: 3600000, firstMs: 3600000, ...over, ...more});
     closers.push(() => updates.close());
     return updates;
   };
@@ -195,9 +195,63 @@ test('the real process list finds a program in a folder with a Korean name', asy
   const child = spawn(process.execPath, [f.one.cli, 'idle'], {stdio: 'ignore', windowsHide: true});
   t.after(async () => {if (child.exitCode === null) {child.kill(); await new Promise(r => child.once('close', r));}});
   await new Promise(r => child.once('spawn', r));
-  const rows = await listProcesses();
-  assert.equal(holders(f.one.program, rows).length, 1);
-  assert.equal(holders(f.one.program, rows, 'outside').length, 0, 'our own child is not an outside program');
+  assert.equal((await inUse(f.one.program, listProcesses)).length, 1);
+  assert.equal((await inUse(f.one.program, listProcesses, 'outside')).length, 0, 'our own child is not an outside program');
+});
+
+// ---- A node process that is just ending is listed for a moment with neither path nor command
+const hidden = (pid: number): ProcessRow => ({pid, parent: 1, name: 'node.exe', path: null, command: null});
+/** A list with another ending process every time. */
+const ending = () => {let pid = 910000; return async () => [self(), hidden(++pid)];};
+
+test('an ending process does not delay the update, neither at the first look nor right before the start', async t => {
+  const f = fixture(t, {processes: ending(), outsideMs: 60000});
+  await f.updates.consent(true);
+  await f.updates.check();
+  assert.deepEqual([(await f.row()).status, f.one.log()], ['updated', ['start one', 'end one']]);
+});
+
+test('an unreadable process that stays keeps the update waiting', async t => {
+  const f = fixture(t, {outsideMs: 60000});
+  f.world.rows = [hidden(910001)];
+  await f.updates.consent(true);
+  await f.updates.check();
+  assert.deepEqual([(await f.row()).reason, (await f.row()).holders, f.one.log()], ['outside', ['node.exe'], []]);
+});
+
+test('what a row shows clearly counts at once; an unreadable one is read again and judged on what it then shows', async t => {
+  const f = fixture(t), program = f.one.program;
+  const clear = outside(f.one.pkg);
+  let reads = 0;
+  const lists = (...all: ProcessRow[][]) => {reads = 0; return async () => [self(), ...all[Math.min(reads++, all.length - 1)]!];};
+  assert.deepEqual([await inUse(program, lists(clear), 'all', 1), reads], [['node.exe (Orca.exe)'], 1]);
+  // A command that matches is clear although the path is hidden.
+  assert.deepEqual([(await inUse(program, lists([{...clear[1]!, path: null}]), 'all', 1)).length, reads], [1, 1]);
+  assert.deepEqual([await inUse(program, lists([]), 'all', 1), reads], [[], 1]);
+  assert.deepEqual([await inUse(program, lists([hidden(7)], [{...clear[1]!, pid: 7}]), 'all', 1), reads], [['node.exe'], 2]);
+  // A program that showed up in the meantime counts too.
+  assert.deepEqual(await inUse(program, lists([hidden(7)], clear), 'all', 1), ['node.exe (Orca.exe)']);
+  assert.deepEqual(await inUse(program, lists([hidden(7)], []), 'all', 1), []);
+  assert.deepEqual(await inUse(program, lists([hidden(7)], [hidden(8)]), 'all', 1), []);
+});
+
+test('a second list that cannot be read counts as in use', async t => {
+  let reads = 0;
+  const f = fixture(t, {outsideMs: 60000, processes: async () => {if (reads++) throw Error('no'); return [self(), hidden(910001)];}});
+  await f.updates.consent(true);
+  await f.updates.check();
+  assert.deepEqual([(await f.row()).reason, f.one.log()], ['process-list', []]);
+});
+
+test('closing during the pause starts nothing', async t => {
+  let reads = 0;
+  const f = fixture(t, {recheckMs: 200, processes: async () => {reads++; return [self(), hidden(910001)];}});
+  await f.updates.consent(true);
+  const checking = f.updates.check();
+  await until(() => reads === 1, 'first list read');
+  f.updates.close();
+  await checking;
+  assert.deepEqual([reads, f.one.log()], [1, []]);
 });
 
 test('an open app terminal keeps the update waiting but does not hold new tasks', async t => {
@@ -659,6 +713,16 @@ test('the check after a cut off update needs no consent', async t => {
   const updates = f.open();
   updates.start();
   await until(() => JSON.parse(readFileSync(f.file, 'utf8')).programs.codex.status === 'failed', 'checked at the start');
+});
+
+test('after a cut off update, ending processes do not keep the check waiting, and one that stays does', async t => {
+  const f = fixture(t, {processes: ending()});
+  f.one.set({broken: true});
+  interrupted(f.file);
+  assert.deepEqual([(await f.row('codex', f.open())).status, (await f.row('codex', f.open())).reason], ['failed', 'version']);
+  interrupted(f.file);
+  const stays = f.open({processes: async () => [self(), hidden(910001)]});
+  assert.deepEqual([(await f.row('codex', stays)).status, (await f.row('codex', stays)).reason], ['unknown', 'restart']);
 });
 
 test('a program that a cut off update removed still has its row', async t => {

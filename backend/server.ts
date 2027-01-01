@@ -26,7 +26,7 @@ import { claudeTokenRoot, codexTokenRoot } from './pty-token-records.js';
 import { writeUsageSnapshot } from './usage-snapshot.js';
 import { aiUsage, keepPcReadings, usageStore } from './account-usage.js';
 import { readLogos } from './logos.js';
-import {agentUpdatesRequest,appSessions,createAgentUpdates,guardRuntime,type AgentUpdates} from './agent-updates.js';
+import {agentUpdatesRequest,appSessions,createAgentUpdates,createContainerClis,guardRuntime,type AgentUpdates} from './agent-updates.js';
 import { projectData } from './project-api.js';
 import type { SessionHistoryAgent } from '../shared/session-history.js';
 import type { Desk } from '../shared/workplace.js';
@@ -266,7 +266,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   // The app data folder is where the runtime keeps its own settings; team runners keep account readings there too.
   const appData=runtime?.modelSettings&&dirname(runtime.modelSettings.file);
   const usage=appData?usageStore(appData):undefined;
-  const updates=agentUpdates??(runtime&&appData?createAgentUpdates({file:join(appData,'agent-updates.json'),busy:appSessions(runtime)}):undefined);
+  const updates=agentUpdates??(runtime&&appData?createAgentUpdates({file:join(appData,'agent-updates.json'),busy:appSessions(runtime),containers:createContainerClis({appData})}):undefined);
   if(runtime)guardRuntime(runtime);
   const readAiUsage=runtime&&appData&&usage?async()=>{
     await keepPcReadings(runtime,usage);

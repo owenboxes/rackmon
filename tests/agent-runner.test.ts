@@ -277,6 +277,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
   const dir = mkdtempSync(join(tmpdir(), 'aw-team-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const events: string[] = [], sent: any[] = [], sessions: string[] = [];
+  const installs: unknown[] = [];
   const completions = new Map<string, () => void>();
   const task: Task = {id: 'task:x', team: 'team:x', tenant: 'tenant:x', base: 'a'.repeat(40),
     owns: ['a'], check: ['private-check'], accounts: ['account:one', 'account:two'],
@@ -300,7 +301,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
     box: {async create() {step('create'); return 'box'}, async start() {step('boot')}, async stop() {step('off')},
       async remove() {step('remove')}, async status() {return 'stopped' as const}},
-    tools: {async install() {step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {if (fault === 'tools-wait') throw Error('Linux 도구 준비 대기 중입니다. 메모리 부족'); return Buffer.alloc(0)}},
+    tools: {async install(_: string, resumed?: boolean) {installs.push(resumed); step('tools'); return {claude: 'a', codex: 'b', 'codex-exec-server': 'c', 'codex-code-mode-host': 'd'}}, async check() {if (fault === 'tools-wait') throw Error('Linux 도구 준비 대기 중입니다. 메모리 부족'); return Buffer.alloc(0)}},
     files: (source: {owns: string[]; base: string}) => ({
       async put() {step('put'); seen.push({call: 'put', owns: source.owns, base: source.base})},
       diff(patch: Buffer) {return {files: ['a'], diff: 'diff of ' + patch}},
@@ -390,7 +391,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     },
   };
   const runner = new TeamRunner(dir, deps);
-  return {task, runner, dir, events, sent, sessions, seen, argv, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
+  return {task, runner, dir, installs, events, sent, sessions, seen, argv, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
@@ -1145,4 +1146,11 @@ test('a working account keeps each window it reports, and counts as in use only 
   assert.deepEqual(seen, [['begin', 'account:one'], ['account:one', 1, 70, 123000, undefined, undefined],
     ['account:one', 1, undefined, undefined, 40, 654000]]);
   assert.equal(working, 0);
+});
+
+test('a resumed team asks for the CLI set it started with', async t => {
+  const f = fixture(t, 'codex');
+  await f.runner.run(f.task);
+  await f.restart().run(f.task, true);
+  assert.deepEqual(f.installs, [false, true]);
 });

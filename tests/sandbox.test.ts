@@ -256,3 +256,27 @@ test('only Codex teams use the Codex image with the same restricted policy', asy
   assert.equal(calls.find(a => a[0] === 'create')!.at(-1), 'codex');
   assert.ok(!calls.some(a => a[1] === 'allow' && /nodejs|npmjs/.test(a.at(-1)!)));
 });
+
+test('a refresh asks for a newer image; a normal create is unchanged', async t => {
+  const {box, calls, dir} = setup(t);
+  const admission = new Admission(dir, name => box.status(name), () => ({cpus: 4, freeBytes: 32 * 2 ** 30}));
+  const creates = () => calls.filter(a => a[0] === 'create');
+  await box.prepare('claude', async () => {}, admission);
+  await box.prepare('claude', async () => {}, admission, true);
+  assert.deepEqual(creates()[0].slice(7), ['--deny-network', 'mcp-proxy.anthropic.com:443', 'claude']);
+  assert.deepEqual(creates()[1].slice(7), ['--deny-network', 'mcp-proxy.anthropic.com:443', '--pull', 'always', 'claude']);
+});
+
+test('available means the daemon of sbx answers that it runs', async t => {
+  const {dir} = setup(t);
+  const answer = (output: string, code = 0) => new Sandbox(dir, 'fake', (_file, args) => {
+    assert.deepEqual(args, ['daemon', 'status', '--format', 'json']);
+    const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true});
+    queueMicrotask(() => {child.stdout.end(output); void setImmediate().then(() => child.emit('close', code));});
+    return child;
+  }).available();
+  assert.equal(await answer('{"status":"running"}'), true);
+  assert.equal(await answer('{"status":"stopped"}'), false);
+  assert.equal(await answer('not json'), false);
+  assert.equal(await answer('', 1), false);
+});

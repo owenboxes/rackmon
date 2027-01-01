@@ -70,7 +70,7 @@ type Deps = {
   usage?: Pick<UsageStore, 'keep' | 'begin'>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
   box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
-  tools: Pick<SandboxTools, 'check'> & {install: (name: string) => Promise<CliHashes>};
+  tools: Pick<SandboxTools, 'check'> & {install: (name: string, resumed?: boolean) => Promise<CliHashes>};
   files: (task: Source) => {
     put: (name: string, agents: string[]) => Promise<unknown>;
     collect: (name: string, agent: string) => Promise<Buffer>;
@@ -473,7 +473,7 @@ export class TeamRunner {
         }
         await admission.markRunning(name);
         const runAgents = async () => {
-          const hashes = await tools.install(name);
+          const hashes = await tools.install(name, !fresh);
           if (fresh) await files.put(name, state.agents.slice(1).map((_, i) => folder(i+1)));
           guard = await this.deps.open(name, hashes, reason => {
             ledger.unregistered();
@@ -987,7 +987,7 @@ export function createRunner(repo: string, {audit, judge, data:givenData, admiss
       child.once('close', code => {clearTimeout(timer); code === 0 ? resolve() : reject(Error('감사 질문 폴더를 준비하지 못했습니다.'));});
     }),
     tools: {
-      async install(name) {await prepare(); return tools.install(name);},
+      async install(name, resumed) {await prepare(); return tools.install(name, resumed);},
       async check() {await prepare(); return tools.check();},
     },
     open: (name, hashes, alert) => openGuard(box, name, hashes, alert),

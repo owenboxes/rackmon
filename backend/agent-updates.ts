@@ -2,14 +2,19 @@
 // The app downloads no installer, never ends a program it did not start, and keeps no output, paths or command lines.
 import {execFile, spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, readlink, rm} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, readlink, rm, statfs} from 'node:fs/promises';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {homedir, tmpdir} from 'node:os';
 import {basename, delimiter, dirname, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
+import {Admission} from './admission.js';
+import {Sandbox} from './sandbox.js';
+import {SandboxTools, type CliVersions} from './sandbox-tools.js';
 import type {RuntimeManager} from './runtime.js';
 import {tokenEquals} from './token-compare.js';
-import type {AgentProgramId, AgentProgramReason, AgentProgramStatus, AgentUpdatesView, ErrorCode} from '../shared/app-api.js';
+import type {AgentProgramId, AgentProgramReason, AgentProgramStatus, AgentUpdatesView, ContainerClisView,
+  ErrorCode} from '../shared/app-api.js';
 
 export const PROGRAM_NAMES: Record<AgentProgramId, string> =
   {claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot'};
@@ -110,24 +115,22 @@ export async function listProcesses(): Promise<ProcessRow[]> {
  * its path. script: a Node program, also found by its folder in a command line. */
 export type Match = {files: string[]; folders: string[]; names: string[]; script?: boolean};
 const normal = (path: string) => path.replace(/[\\/]+/g, '/').toLowerCase();
-function uses({files, folders, names, script: node}: Match, row: ProcessRow) {
-  if (row.path) {
-    const path = normal(row.path);
-    // A renamed running executable keeps its name in front: claude.exe.old.123
-    if (files.some(file => path === normal(file) || path.startsWith(normal(file) + '.')) ||
-        folders.some(folder => path.startsWith(normal(folder) + '/'))) return true;
-  } else if (names.includes(row.name.toLowerCase().replace(/\.exe$/, ''))) return true;
-  if (!node) return false;
-  if (!row.command) return /^node(\.exe)?$/i.test(row.name);
-  const command = normal(row.command);
-  return folders.some(folder => command.includes(normal(folder) + '/'));
+/** 'clear': its path or command line says so. 'unreadable': it hides what would tell, so it counts. */
+function uses({files, folders, names, script: node}: Match, row: ProcessRow): 'clear' | 'unreadable' | null {
+  const path = row.path && normal(row.path), command = row.command && normal(row.command);
+  // A renamed running executable keeps its name in front: claude.exe.old.123
+  if (path && (files.some(file => path === normal(file) || path.startsWith(normal(file) + '.')) ||
+      folders.some(folder => path.startsWith(normal(folder) + '/')))) return 'clear';
+  if (node && command && folders.some(folder => command.includes(normal(folder) + '/'))) return 'clear';
+  if (!path && names.includes(row.name.toLowerCase().replace(/\.exe$/, ''))) return 'unreadable';
+  return node && !command && /^node(\.exe)?$/i.test(row.name) ? 'unreadable' : null;
 }
 const shells = /^(node|cmd|powershell|pwsh|conhost|openconsole|bash|sh|codex|claude|agy|opencode|copilot)(\.exe)?$/i;
 /** Whose processes are looked for: those the app did not start, those it did, or both. */
 export type Scope = 'all' | 'outside' | 'own';
 /** Names of the processes that use the program, as "node.exe (Orca.exe)". A list that lacks this process is not
- * complete and throws. */
-export function holders(program: {match: Match}, rows: ProcessRow[], scope: Scope = 'all'): string[] {
+ * complete and throws. seen: when given, an unreadable row counts only if its process is one of these. */
+export function holders(program: {match: Match}, rows: ProcessRow[], scope: Scope = 'all', seen?: ReadonlySet<number>): string[] {
   const byPid = new Map(rows.map(row => [row.pid, row]));
   if (!byPid.has(process.pid)) throw Error('incomplete process list');
   function* ancestors(row: ProcessRow) {
@@ -135,12 +138,27 @@ export function holders(program: {match: Match}, rows: ProcessRow[], scope: Scop
   }
   const found = new Set<string>();
   for (const row of rows) {
-    if (row.pid === process.pid || !uses(program.match, row)) continue;
+    const how = row.pid === process.pid ? null : uses(program.match, row);
+    if (!how || how === 'unreadable' && seen && !seen.has(row.pid)) continue;
     if (scope !== 'all' && [...ancestors(row)].some(at => at.pid === process.pid) !== (scope === 'own')) continue;
     const by = [...ancestors(row)].find(at => !shells.test(at.name));
     found.add(by ? `${row.name} (${by.name})` : row.name);
   }
   return [...found].slice(0, 5);
+}
+
+/** holders() on a fresh list. A process that is just ending is listed for a moment with neither path nor command
+ * line, so a process that only counts because it is unreadable has to be unreadable in a second list too. cancelled:
+ * asked after the pause, and then nothing more is read. */
+export async function inUse(program: {match: Match}, processes: () => Promise<ProcessRow[]>, scope: Scope = 'all',
+  pauseMs = 1500, cancelled: () => boolean = () => false): Promise<string[]> {
+  const first = await processes();
+  const clear = holders(program, first, scope, new Set());
+  if (clear.length || !holders(program, first, scope).length) return clear;
+  await new Promise(done => setTimeout(done, pauseMs));
+  if (cancelled()) return holders(program, first, scope);
+  const unreadable = new Set(first.filter(row => uses(program.match, row) === 'unreadable').map(row => row.pid));
+  return holders(program, await processes(), scope, unreadable);
 }
 
 // ---- Programs
@@ -243,6 +261,198 @@ export async function latestVersion(name: string, ask: typeof fetch = fetch): Pr
   } catch {return null;}
 }
 
+// ---- The CLIs that teams run in containers
+const DAY = 86400000;
+const images = ['claude', 'codex'] as const;
+type Image = typeof images[number];
+
+/** The version the official sbx image on Docker Hub is labelled with. Anonymous: only the name of the repository is
+ * sent. null: offline or no clear answer. */
+export async function imageVersion(image: Image, ask: typeof fetch = fetch): Promise<string | null> {
+  const read = async (url: string, headers: Record<string, string>) => {
+    const response = await ask(url, {signal: AbortSignal.timeout(5000), redirect: 'error', credentials: 'omit', headers});
+    const text = response.ok ? await response.text() : '';
+    return JSON.parse(text.length < 2 ** 20 ? text : '');
+  };
+  try {
+    const {token} = await read(`https://auth.docker.io/token?service=registry.docker.io&scope=repository:sbx/${image}:pull`, {});
+    const index = await read(`https://registry-1.docker.io/v2/sbx/${image}/manifests/latest`,
+      {accept: 'application/vnd.oci.image.index.v1+json', authorization: `Bearer ${token}`});
+    const version = index.annotations?.['org.opencontainers.image.version'];
+    return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
+  } catch {return null;}
+}
+
+type Obstacle = 'team' | 'disk' | 'memory' | 'failed';
+/** Asked before each temporary sandbox of a refresh, because a team may start or the disk fill between them. */
+class RefreshAdmission extends Admission {
+  refused?: Obstacle;
+  private stages = 0;
+  constructor(appData: string, status: Sandbox['status'], capacity: ConstructorParameters<typeof Admission>[2],
+    private readonly obstacle: () => Promise<Obstacle | null>, private readonly admitted: (name: string) => void,
+    private readonly pause: () => Promise<unknown>) {
+    super(appData, status, capacity);
+  }
+  override async reserve(...args: Parameters<Admission['reserve']>): ReturnType<Admission['reserve']> {
+    for (let waits = 0; ; waits++) {
+      const found = await this.obstacle();
+      if (found) return {ok: false, reason: this.refused = found};
+      const result = await super.reserve(...args);
+      if (result.ok) {
+        this.stages++;
+        // Written down before the sandbox is made.
+        this.admitted(result.name);
+        return result;
+      }
+      // The memory of the sandbox just removed comes back only after a while. Nothing is pulled yet at the first
+      // stage, so only a later one waits for it, up to three minutes.
+      if (!this.stages || waits === 12) {
+        this.refused = 'memory';
+        return result;
+      }
+      await this.pause();
+    }
+  }
+}
+
+export type ContainerOptions = {
+  appData: string;
+  tools?: Pick<SandboxTools, 'versions' | 'refresh'>;
+  box?: Pick<Sandbox, 'available' | 'status' | 'remove' | 'recoverCreate'>;
+  latest?: (image: Image) => Promise<string | null>;
+  /** Free bytes on the tightest drive the refresh writes to. */
+  free?: () => Promise<number>;
+  capacity?: ConstructorParameters<typeof Admission>[2];
+  pause?: () => Promise<unknown>;
+  now?: () => number;
+};
+type ContainerState = {attemptedAt?: number; checkedAt?: string; available?: CliVersions | null;
+  status?: ContainerClisView['status']; reason?: ContainerClisView['reason'];
+  /** A version of the registry that a pull did not bring. */
+  nothing?: string; temps?: {name: string; pid: number}[]};
+
+function alive(pid: number) {
+  try {process.kill(pid, 0); return true;}
+  catch (error) {return (error as NodeJS.ErrnoException).code !== 'ESRCH';}
+}
+/** The app's cache and the image store of sbx, which is in the user's own app data. */
+async function freeBytes(appData: string) {
+  const store = process.platform === 'win32' ? process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local') : homedir();
+  const free = await Promise.all([appData, store].map(async path => {const at = await statfs(path); return at.bavail * at.bsize;}));
+  return Math.min(...free);
+}
+
+/** Refreshes the bundle that teams get from the official images: with consent, at most once a day, when sbx runs, no
+ * team is starting and the disk has room. The images sbx keeps are shared with the whole PC and none is removed. */
+export function createContainerClis({appData, tools, box, latest = imageVersion, free = () => freeBytes(appData),
+  capacity, pause = () => delay(15000), now = Date.now}: ContainerOptions) {
+  // A test that hands in no fakes must never pull an image or make a sandbox.
+  const off = (!tools || !box) && !!process.env.NODE_TEST_CONTEXT;
+  const sandbox = new Sandbox(appData);
+  const sbx = box ?? sandbox, bundles = tools ?? new SandboxTools(join(appData, 'sandbox-tools'), sandbox);
+  const file = join(appData, 'container-clis.json');
+  const load = (): ContainerState => {
+    try {return JSON.parse(readFileSync(file, 'utf8')) ?? {};} catch {return {};}
+  };
+  let state = load(), closed = false, wanted = false, refreshing = false, running: Promise<void> | undefined;
+  const save = () => {
+    mkdirSync(appData, {recursive: true});
+    writeFileSync(file + '.tmp', JSON.stringify(state), {mode: 0o600, flush: true});
+    renameSync(file + '.tmp', file);
+  };
+  const set = (status: ContainerClisView['status'], reason: ContainerClisView['reason'] = null) => {
+    Object.assign(state, {status, reason});
+    save();
+  };
+  const recorded = (name: string) => ['', '.creating'].some(end => existsSync(join(appData, 'sandboxes', name + end)));
+  /** A team holds a reservation that is not running yet while its sandbox and tools are made. */
+  function teamStarting() {
+    try {
+      const rows = JSON.parse(readFileSync(join(appData, 'admission.json'), 'utf8')) as {pid: number; running: boolean}[];
+      return rows.some(row => !row.running && alive(row.pid));
+    } catch (error) {return (error as NodeJS.ErrnoException).code !== 'ENOENT';}
+  }
+  const obstacle = async (): Promise<Obstacle | null> => closed || !wanted ? 'failed' : teamStarting() ? 'team'
+    : await free().catch(() => 0) < 10 * 2 ** 30 ? 'disk' : null;
+
+  /** Removes temporary sandboxes that a cut off refresh left, and only those this file names. */
+  async function cleanUp() {
+    const mine = (state.temps ?? []).filter(temp => temp.pid === process.pid || !alive(temp.pid));
+    if (!mine.length) return;
+    const made = mine.filter(temp => recorded(temp.name));
+    if (made.length && await sbx.available()) {
+      for (const {name} of made) {
+        // Both check this app's own record of the sandbox before anything is removed.
+        try {await sbx.remove(name, true);}
+        catch {try {await sbx.recoverCreate(name);} catch { /* Still recorded: tried again at the next check. */ }}
+        if (!recorded(name)) await new Admission(appData, value => sbx.status(value)).release(name).catch(() => {});
+      }
+    }
+    state.temps = state.temps!.filter(temp => !mine.includes(temp) || recorded(temp.name));
+    save();
+  }
+
+  async function run() {
+    state = load();
+    await cleanUp();
+    if (!wanted || closed) return;
+    const current = await bundles.versions();
+    if (!current) return;
+    const since = state.attemptedAt === undefined ? Infinity : now() - state.attemptedAt;
+    if (since < DAY || !await sbx.available()) return;
+    const [claude, codex] = await Promise.all(images.map(image => latest(image)));
+    const available = claude && codex ? {claude, codex} : null;
+    Object.assign(state, {checkedAt: new Date(now()).toISOString(), available});
+    const key = available && available.claude + ' ' + available.codex;
+    if (available) {
+      const due = images.some(image => newer(available[image], current[image]))
+        && !images.some(image => newer(current[image], available[image]));
+      if (!due) return set(state.status === 'updated' ? 'updated' : 'latest');
+      if (state.nothing === key) return save();
+    } else if (since < 7 * DAY) return save();
+    const blocked = await obstacle();
+    if (blocked) return set('waiting', blocked);
+    const admission = new RefreshAdmission(appData, name => sbx.status(name), capacity, obstacle, name => {
+      // From here on it is the try of the day. Should the app end now, the next start reads "failed".
+      state.attemptedAt = now();
+      state.temps = [...state.temps ?? [], {name, pid: process.pid}];
+      set('failed', 'failed');
+    }, pause);
+    refreshing = true;
+    try {
+      const result = await bundles.refresh(admission);
+      if (closed) return;
+      if (result === 'same' && key) {state.nothing = key; set('failed', 'nothing');}
+      else set(result === 'switched' ? 'updated' : 'latest');
+    } catch {
+      if (!closed) set(admission.refused && admission.refused !== 'failed' ? 'waiting' : 'failed', admission.refused ?? 'failed');
+    } finally {
+      refreshing = false;
+      await cleanUp();
+    }
+  }
+
+  return {
+    /** allowed: the user's consent. One check at a time. */
+    check(allowed: boolean): Promise<void> {
+      wanted = allowed;
+      if (closed || off) return Promise.resolve();
+      return running ??= run().catch(() => {try {set('failed', 'failed');} catch {}}).finally(() => {running = undefined;});
+    },
+    /** null: no bundle was ever built on this PC, so there is nothing to show. */
+    async view(): Promise<ContainerClisView | null> {
+      const current = await bundles.versions().catch(() => undefined);
+      if (current === null) return null;
+      const saved = load();
+      return {claude: current?.claude ?? null, codex: current?.codex ?? null, available: saved.available ?? null,
+        status: refreshing ? 'updating' : current ? saved.status ?? 'unchecked' : 'failed',
+        reason: refreshing ? null : current ? saved.reason ?? null : 'failed', checkedAt: saved.checkedAt ?? null};
+    },
+    close() {closed = true;},
+  };
+}
+export type ContainerClis = ReturnType<typeof createContainerClis>;
+
 // ---- Updates
 export type Options = {
   /** Consent and the last results of this PC. */
@@ -255,7 +465,8 @@ export type Options = {
   /** What the app itself does with a CLI: a chat turn that will end, or an open terminal that may not. */
   busy?: (cli: AgentProgramId) => 'turn' | 'session' | null;
   now?: () => Date;
-  timeoutMs?: number; firstMs?: number; everyMs?: number; outsideMs?: number; appMs?: number;
+  timeoutMs?: number; firstMs?: number; everyMs?: number; outsideMs?: number; appMs?: number; recheckMs?: number;
+  containers?: Pick<ContainerClis, 'check' | 'view' | 'close'>;
 };
 type Entry = {automatic?: boolean; status?: AgentProgramStatus; reason?: AgentProgramReason | null; checkedAt?: string;
   tried?: {target: string | null; day: string; failed?: boolean};
@@ -284,7 +495,7 @@ function killTree(child: ChildProcess) {
 
 export function createAgentUpdates({file, programs = installedPrograms, processes = listProcesses, gate = cliGate, spawn, latest = latestVersion,
   busy = () => null, now = () => new Date(), timeoutMs = 15 * 60000, firstMs = 60000, everyMs = 4 * 3600000, outsideMs = 60000,
-  appMs = 2000}: Options) {
+  appMs = 2000, recheckMs = 1500, containers}: Options) {
   const pending = new Map<AgentProgramId, Pending>();
   const versions = new Map<AgentProgramId, {value: string | null; at: number; reading?: Promise<string | null>}>();
   const closers = new Set<() => void>();
@@ -422,7 +633,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   /** null: nothing is in the way. A process of the app's own that no lease covers may stay for long. */
   async function look(program: Program, scope: Scope): Promise<Blocked | null> {
     try {
-      const found = holders(program, await processes(), scope);
+      const found = await inUse(program, processes, scope, recheckMs, () => closed);
       return found.length ? [scope === 'own' ? 'app-session' : 'outside', found] : null;
     } catch {return ['process-list', []];}
   }
@@ -546,7 +757,11 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     }
     await pump();
   }
-  const check = () => checks = checks.then(lookForNew).catch(() => {});
+  const check = () => {
+    // Not awaited: pulling an image takes minutes and holds no program of this PC back. Held: the app is about to quit.
+    if (!held) void containers?.check(saved.consent === true && images.some(id => saved.programs[id]?.automatic !== false));
+    return checks = checks.then(lookForNew).catch(() => {});
+  };
 
   const unwatch = gate.watch(() => {
     const ready = [...pending].filter(([id, item]) => item.reason === 'app-task' && !item.running && !gate.active(id));
@@ -592,12 +807,13 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
           untested: !!(program.tested && current && current !== program.tested),
           manual: dead ? program.repair ?? program.manual : program.manual};
       }));
-      return {consent: saved.consent, programs: [...found, ...lost]};
+      return {consent: saved.consent, programs: [...found, ...lost], containers: await containers?.view() ?? null};
     },
     async consent(automatic: boolean) {
       saved.consent = automatic;
       save();
       if (automatic) {void check(); return;}
+      void containers?.check(false);
       for (const [id, item] of pending) if (!item.manual && !item.running) {pending.delete(id); gate.open(id);}
     },
     async automatic(id: AgentProgramId, automatic: boolean) {
@@ -627,6 +843,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     close() {
       if (closed) return;
       closed = true;
+      containers?.close();
       clearTimeout(retry); clearTimeout(first); clearInterval(every);
       unwatch();
       for (const id of pending.keys()) gate.open(id);

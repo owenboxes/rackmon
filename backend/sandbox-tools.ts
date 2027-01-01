@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import {createReadStream, createWriteStream} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
+import type {Admission} from './admission.js';
 import type {Sandbox, Launch} from './sandbox.js';
 
 const node = '22.16.0';
@@ -13,7 +14,44 @@ export const cliFiles = ['claude', 'codex', ...codexHelpers] as const;
 const archive = 'tools.tar.gz';
 const files = [archive, ...cliFiles] as const;
 type File = typeof files[number];
-type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'>;
+type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'> & Partial<Pick<Sandbox, 'list'>>;
+export type CliVersions = {claude: string; codex: string};
+type Hashes = Record<typeof cliFiles[number], string>;
+type Manifest = {versions: Record<string, string>; hashes: Record<File, string>};
+
+// Refreshed CLIs are sets of their own beside the bundles, "cli-<id>/", named by their content. One pointer,
+// cli.json, says which set new teams get. pins/<sandbox> keeps what a team was given. "bundle" is the set that
+// came with the bundle of the project's lock file, which is what every team got before there were refreshed sets.
+const pointerFile = 'cli.json';
+const setName = /^cli-[a-f0-9]{16}$/;
+const bundleName = /^\d+\.\d+\.\d+-[a-f0-9]{64}-[a-f0-9]{16}$/;
+type Pointer = {current: string; previous: string};
+const below = (left: string, right: string) => {
+  const a = left.split('.').map(Number), b = right.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! < b[i]!;
+  return false;
+};
+
+/** The binary of an image under a fixed path, with its hash and the version in its own folder names. */
+const extract = (image: 'claude' | 'codex', file: string) => `set -eu
+binary=$(readlink -f "$(command -v ${image})")
+source="${file === image ? '$binary' : '$(dirname "$binary")/' + file}"
+test -f "$source" && test -x "$source" || exit 1
+ln -s "$source" /tmp/${file}
+sha256sum /tmp/${file}
+echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
+
+async function replace(path: string, text: string) {
+  await writeFile(path + '.tmp', text, {flush: true});
+  await rename(path + '.tmp', path);
+}
+async function optional(path: string) {
+  try {return await readFile(path, 'utf8');}
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 
 const build = `set -eu
 umask 022
@@ -157,22 +195,10 @@ export class SandboxTools {
             const outputs: readonly File[] = image === 'shell' ? [archive] : image === 'claude' ? [image] : cliFiles.slice(1);
             for (const file of outputs) {
               const isNode = file === archive;
-              const path = isNode ? '/tmp/tools.tar.gz' : '/tmp/' + file;
-              const script = isNode ? build : `set -eu
-binary=$(readlink -f "$(command -v ${image})")
-source="${file === image ? '$binary' : '$(dirname "$binary")/' + file}"
-test -f "$source" && test -x "$source" || exit 1
-ln -s "$source" ${path}
-sha256sum ${path}
-echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
-              const info = await run(this.box.exec(name, ['sh', '-c', script]), isNode ? JSON.stringify([pkg, lock]) : '');
-              const [line, version] = info.split(/\r?\n/);
-              if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Linux 도구 버전을 확인하지 못했습니다.');
-              versions[isNode ? 'npm' : file] = version;
-              hashes[file] = line.split(' ')[0];
-              const target = join(temp, file);
-              await run(this.box.exec(name, ['cat', path]), '', target);
-              verify(await digest(target), hashes[file]);
+              const taken = isNode ? await this.take(name, file, build, JSON.stringify([pkg, lock]), temp)
+                : await this.take(name, file, extract(image as 'claude' | 'codex', file), '', temp);
+              versions[isNode ? 'npm' : file] = taken.version;
+              hashes[file] = taken.hash;
             }
           });
         }
@@ -208,15 +234,143 @@ echo "$binary" | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | tail -1`;
     return bytes;
   }
 
-  async install(name: string) {
-    const {dir, hashes} = this.ready();
-    for (const file of files) verify(await digest(join(dir, file)), hashes[file]);
-    for (const file of cliFiles) {
-      await run(this.box.execRoot(name, ['/bin/sh', '-c', install, 'install', file, hashes[file]]),
-        createReadStream(join(dir, file)));
+  /** resumed: the sandbox ran agents before, so it gets the CLIs it had. */
+  async install(name: string, resumed = false) {
+    const bundle = this.ready();
+    // The pointer is read here, not at prepare: a team runner prepares once and then lives for hours.
+    const set = await this.setFor(name, resumed, bundle);
+    verify(await digest(join(bundle.dir, archive)), bundle.hashes[archive]);
+    for (const file of cliFiles) verify(await digest(join(set.dir, file)), set.hashes[file]);
+    await this.copy(name, set);
+    await run(this.box.execRoot(name, ['/bin/sh', '-c', nodeInstall, 'install', bundle.hashes[archive]]),
+      createReadStream(join(bundle.dir, archive)));
+    return Object.fromEntries(cliFiles.map(file => [file, set.hashes[file]])) as Hashes;
+  }
+
+  /** The CLI versions a new team gets. null: no bundle was ever built, so there is nothing to keep current. */
+  async versions(): Promise<CliVersions | null> {
+    const current = (await this.pointer())?.current;
+    let manifest: Manifest | undefined;
+    if (current) manifest = await this.manifest(current);
+    else {
+      let newest = 0;
+      for (const entry of await readdir(this.cache).catch(() => [])) {
+        const time = bundleName.test(entry) ? await stat(join(this.cache, entry, 'manifest.json')).then(value => value.mtimeMs, () => 0) : 0;
+        if (time > newest) {newest = time; manifest = await this.manifest(entry);}
+      }
     }
-    await run(this.box.execRoot(name, ['/bin/sh', '-c', nodeInstall, 'install', hashes[archive]]),
-      createReadStream(join(dir, archive)));
-    return Object.fromEntries(cliFiles.map(file => [file, hashes[file]])) as Record<typeof cliFiles[number], string>;
+    return manifest ? {claude: manifest.versions.claude!, codex: manifest.versions.codex!} : null;
+  }
+
+  /**
+   * Takes the CLIs out of the newest official images into a set beside the current one, checks it in a container and
+   * only then points new teams at it. Any failure leaves the pointer as it was. 'same': nothing newer came.
+   */
+  async refresh(admission?: Admission): Promise<'none' | 'same' | 'switched'> {
+    const before = await this.versions();
+    if (!before) return 'none';
+    // Left by a run that was cut off.
+    for (const entry of await readdir(this.cache)) {
+      if (entry.startsWith('.building-cli-')) await rm(join(this.cache, entry), {recursive: true, force: true});
+    }
+    const temp = await mkdtemp(join(this.cache, '.building-cli-'));
+    try {
+      const hashes = {} as Hashes, versions: Record<string, string> = {};
+      for (const image of ['claude', 'codex'] as const) {
+        await this.box.prepare(image, async name => {
+          for (const file of image === 'claude' ? [image] : cliFiles.slice(1)) {
+            const taken = await this.take(name, file, extract(image, file), '', temp);
+            hashes[file as keyof Hashes] = taken.hash;
+            versions[file] = taken.version;
+          }
+        }, admission, true);
+      }
+      const clis = ['claude', 'codex'] as const;
+      if (clis.some(cli => below(versions[cli]!, before[cli])) || clis.every(cli => versions[cli] === before[cli])) return 'same';
+      // Where teams run: installed as for a team, then asked for the version only. Nothing signs in.
+      await this.box.prepare('shell', async name => {
+        await this.copy(name, {dir: temp, hashes});
+        for (const cli of clis) {
+          const told = await run(this.box.exec(name, ['/opt/aw-cli/' + cli, '--version']), '');
+          if (/\d+\.\d+\.\d+/.exec(told)?.[0] !== versions[cli]) throw new Error('Linux 도구가 컨테이너에서 실행되지 않습니다.');
+        }
+      }, admission);
+      const id = 'cli-' + createHash('sha256').update(JSON.stringify(cliFiles.map(file => hashes[file]))).digest('hex').slice(0, 16);
+      await writeFile(join(temp, 'manifest.json'), JSON.stringify({versions, hashes}), {flush: true});
+      const dir = join(this.cache, id);
+      await rm(dir, {recursive: true, force: true});
+      await rename(temp, dir);
+      const pointer = {current: id, previous: (await this.pointer())?.current ?? 'bundle'};
+      await replace(join(this.cache, pointerFile), JSON.stringify(pointer));
+      await this.prune(pointer).catch(() => {});
+      return 'switched';
+    } finally {
+      await rm(temp, {recursive: true, force: true});
+    }
+  }
+
+  private async take(name: string, file: string, script: string, input: string, temp: string) {
+    const info = await run(this.box.exec(name, ['sh', '-c', script]), input);
+    const [line, version] = info.split(/\r?\n/);
+    if (!/^\d+\.\d+\.\d+$/.test(version!)) throw new Error('Linux 도구 버전을 확인하지 못했습니다.');
+    const hash = line!.split(' ')[0]!;
+    const target = join(temp, file);
+    await run(this.box.exec(name, ['cat', '/tmp/' + file]), '', target);
+    verify(await digest(target), hash);
+    return {hash, version: version!};
+  }
+
+  private async copy(name: string, set: {dir: string; hashes: Record<string, string>}) {
+    for (const file of cliFiles) {
+      await run(this.box.execRoot(name, ['/bin/sh', '-c', install, 'install', file, set.hashes[file]!]),
+        createReadStream(join(set.dir, file)));
+    }
+  }
+
+  private async pointer(): Promise<Pointer | null> {
+    const text = await optional(join(this.cache, pointerFile));
+    if (text === null) return null;
+    const value = JSON.parse(text) as Pointer;
+    if (!setName.test(value.current) || !(setName.test(value.previous) || value.previous === 'bundle')) {
+      throw new Error('Linux 도구 폴더와 기록을 확인하세요.');
+    }
+    return value;
+  }
+
+  private async manifest(entry: string) {
+    return JSON.parse(await readFile(join(this.cache, entry, 'manifest.json'), 'utf8')) as Manifest;
+  }
+
+  /** The set written down for this sandbox, or the one it gets now and is written down before it is copied. */
+  private async setFor(name: string, resumed: boolean, bundle: {dir: string; hashes: Record<File, string>}) {
+    const pin = /^aw-[a-f0-9]{32}$/.test(name) ? join(this.cache, 'pins', name) : null;
+    let id = pin ? await optional(pin) : null;
+    if (!id) {
+      id = resumed ? 'bundle' : (await this.pointer())?.current ?? 'bundle';
+      if (pin) {
+        await mkdir(join(this.cache, 'pins'), {recursive: true});
+        await replace(pin, id);
+      }
+    }
+    if (id === 'bundle') return bundle;
+    if (!setName.test(id)) throw new Error('Linux 도구 폴더와 기록을 확인하세요.');
+    return {dir: join(this.cache, id), hashes: (await this.manifest(id)).hashes};
+  }
+
+  /** Keeps the current set, the one before, and every set of a sandbox that still exists. */
+  private async prune({current, previous}: Pointer) {
+    const pins = join(this.cache, 'pins');
+    // Pins first: a team writes its pin after its sandbox exists, so the listing that follows has every one.
+    const names = await readdir(pins).catch(() => [] as string[]);
+    const sandboxes = await this.box.list?.();
+    if (!sandboxes) return;
+    const used = new Set([current, previous]);
+    for (const name of names) {
+      if (sandboxes.includes(name)) used.add((await readFile(join(pins, name), 'utf8')));
+      else await rm(join(pins, name), {force: true});
+    }
+    for (const entry of await readdir(this.cache)) {
+      if (setName.test(entry) && !used.has(entry)) await rm(join(this.cache, entry), {recursive: true, force: true});
+    }
   }
 }

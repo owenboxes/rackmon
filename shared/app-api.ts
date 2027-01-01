@@ -134,7 +134,11 @@ export type AgentProgramView = {id: AgentProgramId; name: string; version: strin
   checkedAt: string | null; status: AgentProgramStatus; reason: AgentProgramReason | null; holders: string[];
   automatic: boolean; untested: boolean; manual: string; openUpdate: boolean; removed?: boolean};
 /** consent null: not asked yet, so nothing happens by itself. */
-export type AgentUpdatesView = {consent: boolean | null; programs: AgentProgramView[]};
+export type AgentUpdatesView = {consent: boolean | null; programs: AgentProgramView[]; containers: ContainerClisView | null};
+/** The Claude and Codex that teams run in containers. They come from the official images, not from this PC. */
+export type ContainerClisView = {claude: string | null; codex: string | null; available: {claude: string; codex: string} | null;
+  status: 'unchecked' | 'latest' | 'updating' | 'waiting' | 'updated' | 'failed';
+  reason: 'team' | 'disk' | 'memory' | 'nothing' | 'failed' | null; checkedAt: string | null};
 export type AgentUpdatesAction = {action: 'consent'; automatic: boolean}
   | {action: 'auto'; id: AgentProgramId; automatic: boolean} | {action: 'update' | 'update-open'; id: AgentProgramId};
 

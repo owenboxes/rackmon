@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, unlinkSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
@@ -117,4 +117,157 @@ test('node and the packages of the checked archive go in read-only and on the PA
   assert.match(script, /\/usr\/bin\//);
   // /usr/local belongs to the agent user, so nothing is put there; /tmp/aw is made later with the work folders.
   assert.doesNotMatch(script, /\/usr\/local|\/tmp\/aw\b/);
+});
+
+// ---- Refreshing the CLIs of the bundle, with sandboxes that only exist in this file
+const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const team = (letter: string) => 'aw-' + letter.repeat(32);
+
+function images(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-refresh-'));
+  t.after(() => rmSync(dir, {force: true, recursive: true, maxRetries: 5}));
+  writeFileSync(join(dir, 'package.json'), '{}');
+  writeFileSync(join(dir, 'package-lock.json'), '{}');
+  const cache = join(dir, 'cache');
+  const world = {versions: {claude: '1.0.0', codex: '1.0.0'}, reports: {} as Record<string, string>, fault: '',
+    sandboxes: [] as string[], listFails: false};
+  const prepared: [string, boolean][] = [], installed = new Map<string, Map<string, Buffer>>();
+  const bytes = (file: string) => Buffer.from(file + ' ' + world.versions[file.startsWith('codex') ? 'codex' : 'claude']);
+  function exec(name: string, args: string[]) {
+    const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {stdin, stdout, stderr, kill: () => true});
+    const chunks: Buffer[] = [];
+    stdin.on('data', c => chunks.push(c)).on('end', () => {
+      let out: Buffer | string = '', code = 0;
+      const script = args[2] ?? '';
+      if (args[0] === 'cat') {
+        const file = args[1]!.slice('/tmp/'.length);
+        out = file === 'tools.tar.gz' ? Buffer.from('node') : world.fault === 'copy' ? Buffer.from('other') : bytes(file);
+      } else if (script.includes('tar czf')) out = sha(Buffer.from('node')) + '  /tmp/tools.tar.gz\n10.0.0\n';
+      else if (script.includes('command -v')) {
+        const file = /ln -s "\$source" \/tmp\/(\S+)/.exec(script)![1]!;
+        out = sha(bytes(file)) + '  x\n' + (world.fault === 'version' ? 'none' : world.versions[file.startsWith('codex') ? 'codex' : 'claude']) + '\n';
+      } else if (args[3] === 'install' && args[4]!.startsWith('/') === false && args[5]) {
+        (installed.get(name) ?? installed.set(name, new Map()).get(name)!).set(args[4]!, Buffer.concat(chunks));
+      } else if (args[0]!.startsWith('/opt/aw-cli/')) {
+        const file = args[0]!.slice('/opt/aw-cli/'.length), content = installed.get(name)!.get(file)!.toString();
+        out = file + ' ' + (world.reports[file] ?? content.split(' ')[1]) + '\n';
+        if (world.fault === 'run') code = 1;
+      }
+      stdout.end(out);
+      stderr.end();
+      setImmediate(() => child.emit('close', code));
+    });
+    return child;
+  }
+  let builds = 0;
+  const box = {
+    async prepare<T>(image: 'shell' | 'codex' | 'claude', fn: (name: string) => Promise<T>, _admission?: unknown, pull = false) {
+      prepared.push([image, pull]);
+      if (world.fault === 'pull' && pull) throw Error('샌드박스 작업에 실패했습니다.');
+      return fn(image === 'shell' ? 'shell' + ++builds : image);
+    },
+    execRoot: exec, exec,
+    async list() {if (world.listFails) throw Error('no'); return world.sandboxes;},
+  };
+  const tools = new SandboxTools(cache, box);
+  /** What a team of this name got for claude and codex. */
+  const got = async (letter: string, resumed = false) => {
+    installed.delete(team(letter));
+    if (!world.sandboxes.includes(team(letter))) world.sandboxes.push(team(letter));
+    await tools.install(team(letter), resumed);
+    const files = installed.get(team(letter))!;
+    return [files.get('claude')!.toString(), files.get('codex')!.toString()];
+  };
+  const sets = () => readdirSync(cache).filter(entry => entry.startsWith('cli-') && entry !== 'cli.json').sort();
+  const pointer = () => existsSync(join(cache, 'cli.json')) ? JSON.parse(readFileSync(join(cache, 'cli.json'), 'utf8')) : null;
+  const release = (claude: string, codex: string) => {world.versions = {claude, codex};};
+  return {dir, cache, world, prepared, tools, got, sets, pointer, release};
+}
+
+test('nothing is refreshed or reported before a bundle was ever built', async t => {
+  const f = images(t);
+  assert.equal(await f.tools.versions(), null);
+  assert.equal(await f.tools.refresh(), 'none');
+  assert.deepEqual(f.prepared, []);
+});
+
+test('a newer image becomes a set beside the bundle, checked in a container, and an already prepared team runner gets it', async t => {
+  const f = images(t);
+  const bundle = await f.tools.prepare(f.dir);
+  assert.deepEqual(await f.got('a'), ['claude 1.0.0', 'codex 1.0.0']);
+  assert.deepEqual(await f.tools.versions(), {claude: '1.0.0', codex: '1.0.0'});
+  f.release('2.0.0', '1.0.0');
+  f.prepared.length = 0;
+  assert.equal(await f.tools.refresh(), 'switched');
+  assert.deepEqual(f.prepared, [['claude', true], ['codex', true], ['shell', false]]);
+  assert.deepEqual(await f.tools.versions(), {claude: '2.0.0', codex: '1.0.0'});
+  assert.equal(readFileSync(join(bundle, 'claude'), 'utf8'), 'claude 1.0.0');
+  assert.deepEqual(await f.got('b'), ['claude 2.0.0', 'codex 1.0.0']);
+  // The running or resumed team keeps what it started with; one from before pins existed keeps the bundle.
+  assert.deepEqual(await f.got('a', true), ['claude 1.0.0', 'codex 1.0.0']);
+  assert.deepEqual(await f.got('c', true), ['claude 1.0.0', 'codex 1.0.0']);
+  // Another instance, as after a restart, reads the same records.
+  const again = new SandboxTools(f.cache, (f.tools as any).box);
+  await again.prepare(f.dir);
+  assert.deepEqual(await again.versions(), {claude: '2.0.0', codex: '1.0.0'});
+});
+
+for (const fault of ['pull', 'version', 'copy', 'run', 'reports']) {
+  test('a failed refresh (' + fault + ') keeps the current CLIs', async t => {
+    const f = images(t);
+    await f.tools.prepare(f.dir);
+    f.release('2.0.0', '2.0.0');
+    if (fault === 'reports') f.world.reports = {codex: '1.9.0'}; else f.world.fault = fault;
+    await assert.rejects(f.tools.refresh());
+    assert.deepEqual([f.pointer(), f.sets(), await f.tools.versions()], [null, [], {claude: '1.0.0', codex: '1.0.0'}]);
+    assert.deepEqual(readdirSync(f.cache).filter(entry => entry.startsWith('.building-')), []);
+    f.world.fault = '';
+    f.world.versions = {claude: '1.0.0', codex: '1.0.0'};
+    assert.deepEqual(await f.got('a'), ['claude 1.0.0', 'codex 1.0.0']);
+  });
+}
+
+test('an image that is not newer switches nothing and starts no check container', async t => {
+  const f = images(t);
+  await f.tools.prepare(f.dir);
+  f.prepared.length = 0;
+  assert.equal(await f.tools.refresh(), 'same');
+  assert.deepEqual(f.prepared, [['claude', true], ['codex', true]]);
+  f.release('0.9.0', '2.0.0');
+  assert.equal(await f.tools.refresh(), 'same', 'never older than what is in use');
+  assert.equal(f.pointer(), null);
+});
+
+test('one previous set is kept, and every set a sandbox that still exists was given', async t => {
+  const f = images(t);
+  await f.tools.prepare(f.dir);
+  f.release('2.0.0', '2.0.0');
+  await f.tools.refresh();
+  await f.got('a');
+  const second = f.pointer().current;
+  for (const version of ['3.0.0', '4.0.0']) {f.release(version, version); await f.tools.refresh();}
+  await f.got('b');
+  assert.equal(f.sets().length, 3, 'current, previous and the pinned one');
+  assert.ok(f.sets().includes(second));
+  assert.deepEqual(await f.got('a', true), ['claude 2.0.0', 'codex 2.0.0']);
+
+  f.world.sandboxes = [team('b')];
+  f.world.listFails = true;
+  f.release('5.0.0', '5.0.0');
+  await f.tools.refresh();
+  assert.equal(f.sets().length, 4, 'nothing is deleted when the sandboxes cannot be listed');
+  f.world.listFails = false;
+  f.release('6.0.0', '6.0.0');
+  await f.tools.refresh();
+  assert.deepEqual(f.sets().length, 3, 'current, previous and the one of the team that is left');
+});
+
+test('a changed file of a refreshed set fails closed instead of falling back', async t => {
+  const f = images(t);
+  await f.tools.prepare(f.dir);
+  f.release('2.0.0', '2.0.0');
+  await f.tools.refresh();
+  writeFileSync(join(f.cache, f.pointer().current, 'codex'), 'tampered');
+  await assert.rejects(f.got('a'), /해시/);
 });

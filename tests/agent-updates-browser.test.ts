@@ -105,11 +105,21 @@ test('an answered question is not shown, and the programs are not read again on 
 
 test('without any installed program there is no question', {skip}, async t => {
   const {page} = await open(t);
-  await page.route('**/api/workplace/agent-updates', route => route.fulfill({json: {consent: null, programs: []}}));
+  await page.route('**/api/workplace/agent-updates', route => route.fulfill({json: {consent: null, programs: [], containers: null}}));
   await page.reload();
   await page.locator('.composer').waitFor();
   await page.waitForTimeout(300);
   assert.equal(await card(page).count(), 0);
+});
+
+test('settings shows the container versions of Claude and Codex on their own line', {skip}, async t => {
+  const {page} = await open(t, {askAgents: false, hash: '#settings'});
+  const row = page.locator('[data-containers]');
+  await row.waitFor();
+  assert.match(await row.innerText(), /컨테이너용[\s\S]*Claude 2\.1\.358 · Codex 0\.180\.0/);
+  assert.match(await row.innerText(), /공식 이미지에서 새 버전을 받지 못해/);
+  await row.scrollIntoViewIfNeeded();
+  await shot(page, 'containers-ko');
 });
 
 test('"켜진 채로 업데이트" names who is using it and asks first', {skip}, async t => {

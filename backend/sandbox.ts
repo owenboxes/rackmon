@@ -134,13 +134,20 @@ export class Sandbox {
     return this.createImage(name, size, team === 'codex' ? 'codex' : 'shell');
   }
 
+  /** Whether sbx is installed and its daemon runs. Nothing is started. */
+  async available() {
+    try {return JSON.parse(await this.run(['daemon', 'status', '--format', 'json'])).status === 'running';}
+    catch {return false;}
+  }
+
+  /** pull: ask the registry for a newer image first. It changes the image store that sbx shares on this PC. */
   async prepare<T>(image: 'shell' | 'claude' | 'codex', build: (name: string) => Promise<T>,
-    admission = new Admission(dirname(this.dir), name => this.status(name))) {
+    admission = new Admission(dirname(this.dir), name => this.status(name)), pull = false) {
     const reservation = await admission.reserve({tenant: 'linux-tools', teamsRunning: null});
     if (!reservation.ok) throw new Error('Linux 도구 준비 대기 중입니다. ' + reservation.reason);
     const {name} = reservation;
     try {
-      await this.createImage(name, {}, image);
+      await this.createImage(name, {}, image, pull);
     } catch (error) {
       await admission.release(name);
       throw error;
@@ -155,7 +162,7 @@ export class Sandbox {
     }
   }
 
-  private async createImage(name: string, size: Partial<Size>, image: string) {
+  private async createImage(name: string, size: Partial<Size>, image: string, pull = false) {
     const path = this.record(name);
     const {cpus, memoryGB} = sandboxSize(size);
     const pending = path + '.creating';
@@ -173,7 +180,7 @@ export class Sandbox {
     }
     try {
       await this.run(['create', '--name', name, '--cpus', String(cpus), '--memory', memoryGB + 'g',
-        '--deny-network', blocked, image]);
+        '--deny-network', blocked, ...pull ? ['--pull', 'always'] : [], image]);
       renameSync(pending, path);
     } catch (error) {
       await this.recoverCreate(name);

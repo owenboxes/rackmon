@@ -475,7 +475,9 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     ({id, name, version, available: id === 'codex' ? '0.180.0' : null, checkedAt: since, status: id === 'codex' ? 'waiting' : 'latest',
       reason: id === 'codex' ? 'outside' : null, holders: id === 'codex' ? ['codex.exe (Code.exe)'] : [], automatic: true, untested: false, manual,
       openUpdate: id === 'codex'}));
-  const agentUpdates = (): AgentUpdatesView => structuredClone({consent, programs});
+  const containers: AgentUpdatesView['containers'] = {claude: '2.1.358', codex: '0.180.0', available: {claude: '2.1.360', codex: '0.180.0'},
+    status: 'failed', reason: 'nothing', checkedAt: since};
+  const agentUpdates = (): AgentUpdatesView => structuredClone({consent, programs, containers});
   const handlers: Handlers = {
     'GET /api/agents': () => ({agents: structuredClone(agents)}),
     'GET /api/bootstrap': () => ({token, workplace: true}),
