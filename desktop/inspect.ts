@@ -3,10 +3,11 @@ import {join,resolve,relative} from 'node:path';
 import {homedir,tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {isBuiltin} from 'node:module';
-import {parseAst} from 'rolldown/parseAst';
 import {listPackage,extractFile} from '@electron/asar';
 import {PRODUCT} from './product.js';
+import {packages} from './inspect-packages.js';
+// A mac build is inspected by its own script.
+if(process.platform==='darwin'){await import('./inspect-mac.js');process.exit();}
 const {version}=JSON.parse(await readFile('package.json','utf8')) as {version:string};
 const dir=resolve('release/win-unpacked'),installer=resolve(`release/${PRODUCT.replaceAll(' ','-')}-${version}-Setup.exe`),built=resolve('build/runtime');
 const seven=resolve('node_modules/electron-winstaller/vendor/7z-x64.exe');
@@ -16,18 +17,6 @@ for(const name of names){const file=join(dir,name);if(!(await stat(file)).isFile
 const asar=join(dir,'resources/app.asar'),entries=listPackage(asar,{isPack:false});
 if(entries.some(n=>/test|README|\.env/i.test(n)))violations.push('asar allowlist');
 const metadata=JSON.parse(extractFile(asar,'package.json').toString());if(metadata.dependencies)violations.push('unexpected runtime dependencies');
-// Package names (not relative paths or Node's own modules, unless asked for) that a bundled file imports, requires or loads later.
-function packages(code:string,builtins=false){
- const found:string[]=[];
- const visit=(node:unknown)=>{
-  if(!node||typeof node!=='object')return;
-  const n=node as {type?:string;source?:{value?:unknown};callee?:{name?:string};arguments?:{value?:unknown}[]};
-  const spec=/^(?:Import|Export)/.test(n.type??'')?n.source?.value:n.type==='CallExpression'&&n.callee?.name==='require'?n.arguments?.[0]?.value:undefined;
-  if(typeof spec==='string'&&(builtins||!spec.startsWith('.')&&!isBuiltin(spec)))found.push(spec.split('/').slice(0,spec.startsWith('@')?2:1).join('/'));
-  for(const child of Object.values(node))visit(child);
- };
- visit(parseAst(code));return found;
-}
 for(const name of packages(extractFile(asar,'build\\main.cjs').toString()))if(name!=='electron')violations.push('window process imports unpackaged '+name);
 // The window is sandboxed: its preload can load electron and no file or Node module beside it.
 if(!entries.some(n=>n.replaceAll('\\','/')==='/build/preload.cjs'))violations.push('preload not packaged');

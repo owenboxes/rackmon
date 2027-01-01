@@ -1,5 +1,6 @@
 // "npm run icon": draws the app icon at every size with the installed Edge and packs them into assets/icon.ico.
 // assets/icon.svg is docs/design/icon.svg; assets/icon-small.svg is its form for 16 to 24px, drawn on the 16px grid so the edges stay sharp.
+// "npm run icon -- mac" draws only the mac pictures from the same two files: the app icon and the menu bar's template.
 import {readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,17 +23,29 @@ export function packIco(pictures:Picture[]):Buffer{
   directory.writeUInt32LE(data[i]!.length,at+8);directory.writeUInt32LE(offset,at+12);offset+=data[i]!.length;});
  return Buffer.concat([directory,...data]);
 }
+// A mac app icon leaves a margin around its shape, as the other icons in the Dock do.
+export const macIconSvg=(full:string)=>`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">${full.trim().replace('<svg ','<svg x="100" y="100" width="824" height="824" ')}</svg>`;
+// A menu bar template is drawn by its shape alone, and macOS colours it: no background square, everything one colour.
+export const trayTemplateSvg=(small:string,size:number)=>small.replace(/<!--[\s\S]*?-->|<rect[^>]*\/>/g,'').replace(/fill="#[0-9a-f]+"/gi,'fill="#000"')
+ .replace('viewBox="0 0 64 64"',`width="${size}" height="${size}" viewBox="8 8 48 48"`);
+// Draws an svg with the installed Edge. Script text: a bundled function could bring helpers the page does not have.
+const drawing=(svg:string,size:number)=>`(async()=>{const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(${JSON.stringify(svg)});await image.decode();
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=${size};const paper=canvas.getContext('2d');paper.drawImage(image,0,0,${size},${size});
+    return {png:canvas.toDataURL('image/png').split(',')[1],rgba:Array.from(paper.getImageData(0,0,${size},${size}).data)};})()`;
 async function main(){
  const [full,small]=await Promise.all(['icon.svg','icon-small.svg'].map(name=>readFile(new URL('assets/'+name,import.meta.url),'utf8')));
  const browser=await chromium.launch({channel:'msedge'});
  try{
   const page=await browser.newPage(),pictures:Picture[]=[];
+  const draw=(svg:string,size:number)=>page.evaluate<{png:string;rgba:number[]}>(drawing(svg,size));
+  if(process.argv.includes('mac')){
+   for(const [name,svg,size] of [['icon-mac.png',macIconSvg(full!),1024],['trayTemplate.png',trayTemplateSvg(small!,16),16],['trayTemplate@2x.png',trayTemplateSvg(small!,32),32]] as const)
+    await writeFile(new URL('assets/'+name,import.meta.url),Buffer.from((await draw(svg,size)).png,'base64'));
+   return;
+  }
   for(const size of SIZES){
    const drawn=(size<=24?small!:full!).replace('<svg ',`<svg width="${size}" height="${size}" `);
-   // Script text: a bundled function could bring helpers the page does not have.
-   const made=await page.evaluate<{png:string;rgba:number[]}>(`(async()=>{const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(${JSON.stringify(drawn)});await image.decode();
-    const canvas=document.createElement('canvas');canvas.width=canvas.height=${size};const paper=canvas.getContext('2d');paper.drawImage(image,0,0,${size},${size});
-    return {png:canvas.toDataURL('image/png').split(',')[1],rgba:Array.from(paper.getImageData(0,0,${size},${size}).data)};})()`);
+   const made=await draw(drawn,size);
    pictures.push(size===256?{size,png:Buffer.from(made.png,'base64')}:{size,rgba:Buffer.from(made.rgba)});
   }
   await writeFile(new URL('assets/icon.ico',import.meta.url),packIco(pictures));

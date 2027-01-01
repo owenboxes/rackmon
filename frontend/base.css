@@ -23,10 +23,11 @@ h2{font-size:14px;margin:0 0 8px;font-weight:600}
 .aw-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 
 .aw{display:grid;grid-template-columns:248px minmax(0,1fr);grid-template-rows:40px minmax(0,1fr);height:100%;background:var(--side)}
-/* The window's title bar. env(titlebar-area-*) exists only where Windows draws its buttons over it; elsewhere the padding is 0. */
-.aw-title{grid-column:1/-1;display:flex;align-items:center;min-width:0;height:40px;padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw));color:var(--mute);user-select:none;-webkit-app-region:drag}
+/* The window's title bar. env(titlebar-area-*) exists only where the system draws its buttons over it; elsewhere the padding is 0.
+   Windows draws them on the right, a mac on the left: the list column's head gives up that much, so the column stays aligned. */
+.aw-title{grid-column:1/-1;display:flex;align-items:center;min-width:0;height:40px;padding-left:env(titlebar-area-x,0px);padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw));color:var(--mute);user-select:none;-webkit-app-region:drag}
 .aw-title button{-webkit-app-region:no-drag}
-.aw-brand{width:248px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;color:var(--ink);font-weight:600;white-space:nowrap}
+.aw-brand{width:calc(248px - env(titlebar-area-x,0px));flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;color:var(--ink);font-weight:600;white-space:nowrap}
 .aw-ib{width:28px;height:28px;padding:0;flex:none;display:grid;place-items:center;color:var(--mute)}
 .aw-crumb{flex:1;min-width:0;display:flex;align-items:center;gap:5px;padding-left:12px;overflow:hidden;white-space:nowrap}
 .aw-crumb b{color:var(--ink);font-weight:550;overflow:hidden;text-overflow:ellipsis;min-width:0}

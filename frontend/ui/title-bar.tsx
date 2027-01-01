@@ -1,7 +1,8 @@
-// Our 40px of the window frame. In the desktop app it drags the window and leaves room for the Windows buttons.
+// Our 40px of the window frame. In the desktop app it drags the window and leaves room for the window buttons.
 import {useApp, useWords} from '../core/context.js';
 import {useHistoryEnds} from '../core/history.js';
 import {PRODUCT} from '../core/product.js';
+import {keys} from '../core/shortcut.js';
 import {common} from '../i18n/common.js';
 import {shellWords} from '../i18n/shell.js';
 import {UsageDock} from '../usage/usage-dock.js';
@@ -13,7 +14,7 @@ export function TitleBar({listOpen, waiting, toggle}: {listOpen: boolean; waitin
   const label = listOpen ? t.closeList : t.openList, spoken = waiting ? `${label} · ${waiting}` : label;
   return <header className="aw-title">
     <div className="aw-brand"><Icon name="brand" /><span>{PRODUCT}</span><span className="sp" />
-      <button type="button" className="aw-ib" aria-label={spoken} title={spoken + ' (Ctrl+B)'} aria-expanded={listOpen} onClick={toggle}><Icon name="panel" />{waiting && <span className="dot wait" aria-hidden="true" />}</button>
+      <button type="button" className="aw-ib" aria-label={spoken} title={`${spoken} (${keys('B')})`} aria-expanded={listOpen} onClick={toggle}><Icon name="panel" />{waiting && <span className="dot wait" aria-hidden="true" />}</button>
     </div>
     <button type="button" className="aw-ib" aria-label={t.back} title={t.back} disabled={!ends.back} onClick={() => history.back()}><Icon name="back" /></button>
     <button type="button" className="aw-ib" aria-label={t.forward} title={t.forward} disabled={!ends.forward} onClick={() => history.forward()}><Icon name="forward" /></button>
