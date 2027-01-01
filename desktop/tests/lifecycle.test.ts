@@ -147,6 +147,49 @@ test('window close hides, idle tray quit needs no question and preserves data',{
   await gone(pid);await assert.rejects(fetch(url));assert.equal(await readFile(marker,'utf8'),'keep');
  }finally{await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
+test('a program set up while the app runs is found without opening it again, and its daemon outlives a killed app',{skip:process.platform!=='win32',timeout:90000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-setup-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined,daemon=0,pid=0;
+ // LOCALAPPDATA is the temporary folder (isolatedEnv), so this is where the app looks for sbx after an installation.
+ const bin=join(dir,'DockerSandboxes','bin');
+ try{
+  // The app refuses to change a PC under a test (NODE_TEST_CONTEXT). It is taken away for this one start: the PATH holds
+  // Windows and the temporary folder only, so there is no winget, and nothing is asked before the stand-in is seen.
+  const {NODE_TEST_CONTEXT:_,...env}=isolatedEnv(dir);
+  electron=await _electron.launch({executablePath:exe,env,cwd:dir});
+  const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
+  pid=await electron.evaluate(()=>process.pid);
+  await electron.evaluate(({Tray})=>{const state=globalThis as typeof globalThis&{trayLabels?:string[]};const original=Tray.prototype.setContextMenu;Tray.prototype.setContextMenu=function(menu){state.trayLabels=menu?.items.map(item=>item.label)??[];return original.call(this,menu);};});
+  // "Installed" only now, after the window process and the service started.
+  await mkdir(bin,{recursive:true});
+  execFileSync('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe',['/nologo','/target:exe','/out:'+join(bin,'sbx.exe'),resolve('tests/fake-setup-sbx.cs')],{stdio:'pipe'});
+  const origin=new URL(page.url()).origin;
+  const {token}=await (await fetch(origin+'/api/bootstrap',{headers:{Origin:origin}})).json() as {token:string};
+  const headers={Origin:origin,'x-agent-world-token':token,'content-type':'application/json'};
+  type View={job:unknown;programs:{id:string;state:string;problem:string|null}[]};
+  const read=async()=>await (await fetch(origin+'/api/workplace/setup',{headers})).json() as View;
+  // Found without opening the app again, and stopped: the one thing to do is to start it.
+  assert.equal((await read()).programs.find(p=>p.id==='sandboxes')?.state,'off');
+  const asked=await fetch(origin+'/api/workplace/setup',{method:'POST',headers,body:JSON.stringify({action:'prepare',target:'sandboxes',confirmed:true})});
+  assert.equal(asked.status,200);
+  let view=await asked.json() as View;
+  for(let i=0;i<200&&view.job;i++){await delay(100);view=await read();}
+  assert.deepEqual(view.programs.find(p=>p.id==='sandboxes'&&p.state==='ready')?.problem,null,JSON.stringify(view));
+  daemon=Number(await readFile(join(bin,'daemon.pid'),'utf8'));assert.ok(alive(daemon),'the daemon runs');
+  // The window process prepares sbx with its own PATH, and no longer says that it could not.
+  const labels=()=>electron!.evaluate(()=>(globalThis as typeof globalThis&{trayLabels?:string[]}).trayLabels??null);
+  const waiting=(rows:string[]|null)=>!rows||rows.some(label=>label.includes('샌드박스를 준비'));
+  for(let i=0;i<100&&waiting(await labels());i++)await delay(100);
+  assert.equal(waiting(await labels()),false,String(await labels()));
+  // Ended by force, as from the task manager.
+  process.kill(pid);await gone(pid);
+  for(let i=0;i<100;i++){try{await fetch(origin);await delay(100);}catch{break;}}
+  await assert.rejects(fetch(origin),'the service ended with the app');
+  await delay(1000);assert.ok(alive(daemon),'the daemon goes on');
+ }finally{
+  if(daemon)try{process.kill(daemon);await gone(daemon);}catch{}
+  await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});
+ }
+});
 test('explicit hidden start serves locally until reopened',{skip:process.platform!=='win32',timeout:30000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'aw-hidden-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined;
  try{electron=await _electron.launch({executablePath:exe,args:['--hidden'],env:environment(dir),cwd:dir});const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//);
@@ -213,7 +256,7 @@ test('the frame: its own title bar over a window that remembers its place and th
   assert.deepEqual([bar.overlay,bar.height,bar.drag,bar.button],[true,40,'drag','no-drag']);assert.ok(bar.room>100,String(bar.room));
   assert.deepEqual((await windowState()).minimum,[720,540]);
   await electron!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setBounds({x:60,y:40,width:1000,height:640}));
-  await page.getByRole('button',{name:'설정'}).or(page.getByRole('button',{name:'Settings'})).click();
+  await page.getByRole('button',{name:'설정',exact:true}).or(page.getByRole('button',{name:'Settings',exact:true})).click();
   await page.locator('.pick select').nth(1).selectOption('light');
   await page.getByRole('button',{name:'목록 접기'}).or(page.getByRole('button',{name:'Hide list'})).click();
   await delay(800);
@@ -258,7 +301,8 @@ test('quitting while a CLI is updated waits for it and then quits by itself',{sk
   const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
   await page.evaluate("localStorage.setItem('agent-world.lang','ko')");await page.goto(new URL('#settings',page.url()).href);await page.reload();
   const row=page.locator('[data-program=codex]');await row.waitFor({timeout:60000});
-  assert.deepEqual(await page.locator('[data-program]').evaluateAll(rows=>rows.map(r=>r.getAttribute('data-program'))),['codex'],'only the fake is found');
+  // The rows of set up (Docker Sandboxes, Ollama) are on the same page and are not updates.
+  assert.deepEqual(await page.locator('[data-program]:not([data-setup] *)').evaluateAll(rows=>rows.map(r=>r.getAttribute('data-program'))),['codex'],'only the fake is found');
   await row.getByRole('button',{name:'Codex 지금 업데이트'}).click();
   const log=()=>readFile(join(bin,'log'),'utf8').catch(()=>'');
   for(let i=0;i<600&&!(await log()).includes('start');i++)await delay(100);

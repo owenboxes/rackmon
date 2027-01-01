@@ -5,9 +5,9 @@ import {execFile, spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {homedir, release} from 'node:os';
-import {posix, win32} from 'node:path';
 import type {ErrorCode, SetupProblem, SetupProgram, SetupProgramId, SetupState, SetupStep, SetupView} from '../shared/app-api.js';
-import {searchFolders, setupFolders, withFolder} from './platform.js';
+import {BREW_ENV, findBrew, findProgram, ollamaApp, realKeeper, withoutSecrets, type Keeper, type Kept, type KeptResult} from '../desktop/kept.js';
+import {dataFolder, withFolder} from './platform.js';
 import {childEnvironment} from './runtime.js';
 import {tokenEquals} from './token-compare.js';
 
@@ -23,10 +23,10 @@ export type SetupSystem = {
   read(file: string, args: string[]): Promise<{code: number | null; out: string}>;
   /** Ollama on this PC. none: nothing listens. odd: something listens, but its version could not be read. */
   ollama(): Promise<{version: string} | 'none' | 'odd'>;
-  /** A command that installs or changes something. Its output is dropped, and the app never ends it. */
+  /** A short command that changes a setting. Its output is dropped. */
   run(file: string, args: string[], extra?: Record<string, string>): Promise<number | null>;
-  /** Starts a program that stays running. */
-  launch(file: string, args: string[]): Promise<boolean>;
+  /** An installer, or a program that stays running: these go on when the app is closed (desktop/kept.ts). */
+  keep(name: Kept): Promise<KeptResult>;
   /** `sbx login`, whose text is only searched for the link and the code. */
   signIn(file: string, args: string[], text: (chunk: string) => void): SignInProcess;
   wait(ms: number): Promise<void>;
@@ -34,9 +34,7 @@ export type SetupSystem = {
 
 const OLLAMA_VERSION = 'http://127.0.0.1:11434/api/version';
 const ORDER: SetupProgramId[] = ['ollama', 'sandboxes'];
-const WINGET_IDS = {sandboxes: 'Docker.sbx', ollama: 'Ollama.Ollama'} as const;
-const BREW: Record<SetupProgramId, string[]> = {sandboxes: ['install', 'docker/tap/sbx'], ollama: ['install', '--cask', 'ollama-app']};
-const BREW_ENV = {NONINTERACTIVE: '1', HOMEBREW_NO_INSTALL_UPGRADE: '1', HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'};
+const INSTALL = {sandboxes: 'install-sbx', ollama: 'install-ollama'} as const;
 // winget's exit codes (docs of winget-cli, returnCodes.md), as signed numbers.
 const WINGET_CODES = new Map<number, SetupProblem>([
   [-1978334964, 'cancelled'], [1602, 'cancelled'],
@@ -54,7 +52,6 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
   if (!system) throw Error('setup needs a system');
   const {installMs = 30 * 60_000, startMs = 90_000, settleMs = 20_000, signInMs = 5 * 60_000} = times;
   const {platform, env, home} = system, windows = platform === 'win32', mac = platform === 'darwin';
-  const join = windows ? win32.join : posix.join;
   const major = Number(system.release.split('.')[0]), build = Number(system.release.split('.')[2]);
   const supported = {
     // Docker: Windows 11 x64, or macOS 14 (Darwin 23) on Apple silicon. Ollama: Windows 10 22H2, or macOS 14.
@@ -63,18 +60,8 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
   };
 
   // ---- Finding
-  function find(id: SetupProgramId) {
-    const name = (id === 'sandboxes' ? 'sbx' : 'ollama') + (windows ? '.exe' : '');
-    const folders = [...searchFolders(env, platform, home), ...setupFolders(platform, env, home)[id]];
-    const folder = folders.find(folder => system.exists(join(folder, name)));
-    return folder === undefined ? undefined : {folder, file: join(folder, name)};
-  }
-  /** The tray app of Ollama, which also serves. */
-  function ollamaApp() {
-    const places = windows ? setupFolders(platform, env, home).ollama.map(folder => join(folder, 'ollama app.exe'))
-      : mac ? ['/Applications/Ollama.app', join(home, 'Applications', 'Ollama.app')] : [];
-    return places.find(path => system.exists(path));
-  }
+  const pc = {platform, env, home, exists: (path: string) => system.exists(path)};
+  const find = (id: SetupProgramId) => findProgram(id, pc);
   /** A program installed while the app runs, or before it was opened with an old PATH, is found by name afterwards. */
   function refreshPath() {
     for (const id of ORDER) {
@@ -82,13 +69,13 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
       if (found) env.PATH = withFolder(env.PATH, found.folder, platform);
     }
   }
-  const brew = () => ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'].find(path => system.exists(path));
+  const brew = () => findBrew(pc);
   const winget = async () => (await system.read('winget', ['--version'])).code === 0;
 
   // ---- Reading. Nothing is started or changed here.
   const json = (out: string): any => {try {return JSON.parse(out);} catch {return undefined;}};
   async function seeOllama(): Promise<Seen> {
-    const answer = await system.ollama(), file = find('ollama')?.file, there = file !== undefined || ollamaApp() !== undefined;
+    const answer = await system.ollama(), file = find('ollama')?.file, there = file !== undefined || ollamaApp(pc) !== undefined;
     if (typeof answer === 'object') return {state: 'ready', version: answer.version, problem: null, file};
     const state = answer === 'odd' ? 'unknown' : there ? 'off' : supported.ollama ? 'missing' : 'unsupported';
     return {state, version: null, problem: null, file};
@@ -126,7 +113,7 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
   const known = new Map<SetupProgramId, Seen>(), problems = new Map<SetupProgramId, SetupProblem>();
   let installers: Record<SetupProgramId, SetupProgram['installer']> = {sandboxes: 'page', ollama: 'page'};
   let job: SetupView['job'] = null, signIn: SetupView['signIn'] = null, running: Promise<void> | undefined;
-  let installing: Promise<number | null> | undefined, cancelled = false, stopWaiting: (() => void) | undefined, closed = false;
+  let installing: Promise<KeptResult> | undefined, cancelled = false, stopWaiting: (() => void) | undefined, closed = false;
   let reading: Promise<void> | undefined, first: Promise<void> | undefined;
 
   function keep(id: SetupProgramId, seen: Seen) {
@@ -183,40 +170,38 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
     if (how === 'page') return 'page';
     if (how === 'winget' && !await winget()) return 'winget';
     if (cancelled) return 'cancelled';
-    const work = how === 'winget'
-      ? system.run('winget', ['install', '--id', WINGET_IDS[id], '-e', '--source', 'winget', '--silent', '--accept-package-agreements',
-        '--accept-source-agreements', '--disable-interactivity', '--no-upgrade'])
-      : (async () => {
-        // Homebrew asks for trust in Docker's tap first. An older Homebrew has no such command; the install tells.
-        if (id === 'sandboxes') await system.run(brew()!, ['trust', 'docker/tap'], BREW_ENV);
-        return system.run(brew()!, BREW[id], BREW_ENV);
-      })();
+    const work = (async () => {
+      // Homebrew asks for trust in Docker's tap first. An older Homebrew has no such command; the install tells.
+      if (how === 'brew' && id === 'sandboxes') await system.run(brew()!, ['trust', 'docker/tap'], BREW_ENV);
+      return system.keep(INSTALL[id]);
+    })();
     installing = work;
     const ended = () => {if (installing === work) installing = undefined;};
     void work.then(ended, ended);
-    const result = await within(work.then(code => ({code})), installMs);
+    const result = await within(work, installMs);
     if (!result) return cancelled ? 'cancelled' : 'timeout';
+    // The app was closed and opened while an installer ran: it is not started a second time.
+    if ('error' in result && result.error === 'busy') return 'timeout';
     refreshPath();
     // Whatever the installer said, only a program that is found counts.
     const after = keep(id, await see(id));
-    const code = result.code === null ? null : result.code | 0, meaning = code === null ? undefined : WINGET_CODES.get(code);
+    const code = !('code' in result) || result.code === null ? null : result.code | 0, meaning = code === null ? undefined : WINGET_CODES.get(code);
     if (after.state !== 'missing') return meaning === 'restart' ? 'restart' : null;
     return meaning ?? (code === 0 ? 'notfound' : 'failed');
   }
 
   async function start(id: SetupProgramId, seen: Seen, installed: boolean): Promise<SetupProblem | null> {
     if (id === 'sandboxes') {
-      if (await within(system.run(seen.file!, ['daemon', 'start', '--detach']), startMs) === 0) return null;
+      const started = await within(system.keep('start-sbx'), startMs);
+      if (started && 'code' in started && started.code === 0) return null;
       // On a new Windows without the hypervisor feature this may be why, and signing in would not help.
       return unable((await diagnose(seen.file!))('virtualization')) ? 'virtualization' : 'start';
     }
     // The installer may already have started it.
     if (installed && await until(answers, settleMs)) return null;
     if (cancelled) return 'cancelled';
-    const app = ollamaApp();
-    const launched = app === undefined ? !!seen.file && await system.launch(seen.file, ['serve'])
-      : mac ? await system.launch('/usr/bin/open', ['-a', app, '--args', 'hidden']) : await system.launch(app, []);
-    return launched && await until(answers, startMs) ? null : 'start';
+    const launched = await within(system.keep('start-ollama'), startMs);
+    return launched && 'code' in launched && await until(answers, startMs) ? null : 'start';
   }
 
   async function connect(seen: Seen): Promise<SetupProblem | null> {
@@ -309,12 +294,12 @@ export function createSetup(system: SetupSystem, times: {installMs?: number; sta
 }
 
 // ---- The real PC
-const SECRET = /(?:_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i;
-export function realSystem(): SetupSystem {
-  const environment = (extra: Record<string, string> = {}) => ({
-    ...Object.fromEntries(Object.entries(childEnvironment()).filter(([key]) => !SECRET.test(key))), ...extra});
+/** keep: the desktop app runs what must outlive it (desktop/backend.ts). Without it this process does. */
+export function realSystem(keep?: Keeper): SetupSystem {
+  const environment = (extra: Record<string, string> = {}) => ({...withoutSecrets(childEnvironment()), ...extra});
   // A test that reaches this far would install on the PC that runs it.
   const changes = () => {if (process.env.NODE_TEST_CONTEXT) throw Error('tests must not change this PC');};
+  const own = realKeeper(dataFolder(), () => childEnvironment());
   return {
     platform: process.platform, arch: process.arch, release: release(), home: homedir(), env: process.env,
     exists: existsSync,
@@ -336,22 +321,15 @@ export function realSystem(): SetupSystem {
     run(file, args, extra) {
       changes();
       return new Promise(done => {
-        // No pipes: the installer goes on if the app is closed, and nothing it prints is read.
-        const child = spawn(file, args, {detached: true, stdio: 'ignore', windowsHide: true, env: environment(extra), cwd: homedir()});
+        const child = spawn(file, args, {stdio: 'ignore', windowsHide: true, env: environment(extra), cwd: homedir()});
         child.once('error', () => done(null));
         child.once('exit', code => done(code));
-        child.unref();
       });
     },
-    launch(file, args) {
+    keep: keep ?? (name => {
       changes();
-      return new Promise(done => {
-        const child = spawn(file, args, {detached: true, stdio: 'ignore', windowsHide: true, env: environment(), cwd: homedir()});
-        child.once('error', () => done(false));
-        child.once('spawn', () => done(true));
-        child.unref();
-      });
-    },
+      return own(name);
+    }),
     signIn(file, args, text) {
       changes();
       const child = spawn(file, args, {stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: environment(), cwd: homedir()});

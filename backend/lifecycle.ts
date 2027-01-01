@@ -21,7 +21,8 @@ export interface StartOptions {
   onboarding?:RuntimeOptions['onboarding'];
   devMiddleware?:Options['devMiddleware'];
   errorLog?:(kind:string,detail:unknown)=>void;
-  /** Checks only: what stands for the PC when programs are looked for and installed. */
+  /** What stands for the PC when programs are set up: the desktop app's, which runs installers outside its guard, or a
+   * check's pretend one. */
   setupSystem?:SetupSystem;
   /** Checks only: tool kinds and names of a local agent's permission requests, never their content. */
   acpEvent?:(event:AcpEvent)=>void;
@@ -90,7 +91,7 @@ export async function startWorld(options:StartOptions){
   const activityCount=async()=>{
     const source=projects as typeof projects&{activityCount?:()=>number};
     const work=localChat.active()+await countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
-    // So is a program being installed: the desktop app ends everything it started when it quits.
+    // So is a program being set up. Its installer goes on when the app quits, the steps after it do not.
     // A CLI that is being updated is activity too. Read last, so that it matches what the caller reads next.
     return work+(setup.busy()?1:0)+(server.agentUpdates?.running().length??0);
   };

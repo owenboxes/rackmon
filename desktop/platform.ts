@@ -1,6 +1,6 @@
 // What differs between Windows and a mac in the window process, as plain functions of the platform. No electron import.
 import {posix,win32} from 'node:path';
-import {dataFolder,withToolPath} from '../backend/platform.js';
+import {dataFolder,setupFolders,withFolder,withToolPath} from '../backend/platform.js';
 
 /** userData keeps the window's own files; data is the service's. The names are the same on both systems. */
 export function dataFolders(platform:string,env:Record<string,string|undefined>,home:string){
@@ -14,6 +14,13 @@ export function dataFolders(platform:string,env:Record<string,string|undefined>,
 /** The backend's list of install folders for a mac app opened by its icon, and Homebrew's sbin after it. */
 export function toolPath(current:string|undefined,home:string):string{
  return [...new Set([...withToolPath(current,'darwin',home).split(':'),'/opt/homebrew/sbin'])].join(':');
+}
+/** The PATH of the window process and of all it starts: on a mac the folders above, and on both systems the folders
+ * that Docker Sandboxes and Ollama are installed in, there yet or not. So a program set up while the app runs is found
+ * without opening the app again. */
+export function startPath(platform:NodeJS.Platform,current:string|undefined,env:Record<string,string|undefined>,home:string):string{
+ const folders=setupFolders(platform,env,home);
+ return [...folders.sandboxes,...folders.ollama].reduce((path,folder)=>withFolder(path,folder,platform),platform==='darwin'?toolPath(current,home):current??'');
 }
 /** The backend always runs under a guard that ends its whole tree when the app is gone. rest: backend arguments. */
 export function guardCommand(platform:string,assets:string,app:number,rest:string[]){
