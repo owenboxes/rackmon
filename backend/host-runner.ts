@@ -1,3 +1,5 @@
+import {AcpClient,type AcpEvent} from './acp-agent.js';
+import {findAgent,agentEnvironment,type AcpProgram} from './agents.js';
 import {spawn,execFile,execFileSync,type ChildProcess} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFile,readdir} from 'node:fs/promises';
@@ -12,7 +14,7 @@ import {createAsk,type Ask} from './top-agent.js';
 import {toArgs,validateModelId,type Effort} from '../shared/model-settings.mjs';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
 
-export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity';model:string;effort?:Effort;prompt:string};
+export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
 type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string};
 export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
@@ -21,7 +23,8 @@ export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host
   agents:Member[];cursor:number;phase:'assign'|'members'|'review'|'rework'|'done';retryRole?:string;
   elapsedMs?:number;
   usage:{tokens:number|null;usd:number|null;knownUsd:number};};
-type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
+export type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
+  prepareLocal?:(model:string)=>Promise<{name:string;context:number}>;acpProgram?:(id:'opencode'|'copilot')=>AcpProgram|null;acpEvent?:(event:AcpEvent)=>void;
   providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;};
 /** sent is called once a turn that carried the order has ended well. */
 type Queued={text:string;sent?:()=>void};
@@ -84,6 +87,14 @@ function unlessStopped<T>(j:Job,value:Promise<T>|T):Promise<T>{
   return new Promise((resolve,reject)=>{const abort=()=>reject(Error('사용자가 정지했습니다.'));j.abort.signal.addEventListener('abort',abort,{once:true});Promise.resolve(value).then(resolve,reject).finally(()=>j.abort.signal.removeEventListener('abort',abort));});
 }
 
+let localBusy=false;
+const localWaiters=new Set<()=>void>();
+export async function acquireLocalTurn(signal:AbortSignal){
+ while(localBusy){await new Promise<void>((resolve,reject)=>{const wake=()=>{signal.removeEventListener('abort',abort);localWaiters.delete(wake);resolve();};const abort=()=>{localWaiters.delete(wake);reject(Error('사용자가 정지했습니다.'));};localWaiters.add(wake);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();});}
+ if(signal.aborted)throw Error('사용자가 정지했습니다.');localBusy=true;return ()=>{localBusy=false;for(const wake of localWaiters)wake();};
+}
+/** Small adapter: a missing X2 implementation fails closed. */
+async function prepareLocalDefault(_model:string):Promise<{name:string;context:number}>{throw Error('로컬 모델 준비 기능이 연결되지 않았습니다.');}
 export function createHostRunner(deps:Deps){
   const dir=join(deps.data,'host-runs'),jobs=new Map<string,Job>(),folders=new Map<string,string>();
   const pending=new Map<string,{orders:Map<string,Queued[]>;coordinatorOrders:string[];context:string[]}>();
@@ -110,11 +121,29 @@ export function createHostRunner(deps:Deps){
   async function session(task:HostTask,agent:HostAgent,prompt:string,j:Job,folder:string){
     const member=j.state.agents.find(a=>a.role===agent.role)!;
     const startedAt=new Date().toISOString();let usage:Usage=emptyUsage(),usd:number|undefined,answer='',ok=false,reason='AI 세션이 정상적으로 끝나지 않았습니다.',limited=false;
-    const modelArgs=toArgs(agent.cli,{modelArg:agent.model,effortArg:agent.effort??null});
+    const modelArgs=agent.cli==='opencode'||agent.cli==='copilot'?[]:toArgs(agent.cli,{modelArg:agent.model,effortArg:agent.effort??null});
     const queued=j.orders.get(agent.role)??[];j.orders.delete(agent.role);let cleanup:Promise<void>|undefined;
     const text=[prompt,...queued.map(q=>'\n[사용자 직접 지시]\n'+q.text)].join('\n');
     if(j.stopped)return {ok:false,answer:''};
-    if(agent.cli==='antigravity'){
+    if(agent.cli==='opencode'||agent.cli==='copilot'){
+      let client:AcpClient|undefined;
+      try{
+        let prepared:{name:string;context:number}|undefined;
+        if(agent.cli==='opencode'){
+          prepared=await unlessStopped(j,(deps.prepareLocal??prepareLocalDefault)(agent.model));
+          if(!validateModelId('opencode',prepared.name).ok||prepared.context<32768)throw Error('로컬 모델의 읽는 길이를 확인하지 못했습니다.');
+        }
+        const program=(deps.acpProgram??findAgent)(agent.cli);if(!program)throw Error('설치된 AI 프로그램을 찾을 수 없습니다.');
+        const child=(deps.spawn??spawn)(program.file,program.args,{cwd:folder,env:agentEnvironment(agent.cli,deps.data,prepared),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
+        const owned=own(child,member,j,task.id);await owned;
+        client=new AcpClient(child,{folder,owns:task.owns,signal:j.abort.signal,timeout:task.limits?.callMs??600000,event:deps.acpEvent});
+        await client.initialize();member.session=await client.session(member.session);save(task.id,j.state);
+        if(prepared){await client.localModel(prepared.name);usd=0;}
+        if(j.stopped)throw Error('사용자가 정지했습니다.');
+        const result=await client.prompt('명령을 실행할 수 없습니다. 명령 실행을 요청하지 마세요. 파일을 수정하고 무엇을 검사해야 하는지 알려 주세요.\n'+text);answer=result.answer;usage=result.usage;usd=agent.cli==='opencode'?0:undefined;ok=true;
+      }catch(error){const issue=row(error),modelError=typeof issue.code==='string'&&typeof issue.status==='number'&&typeof issue.message==='string';reason=modelError?clean(issue.message as string):error instanceof Error&&/^[가-힣 .]+$/.test(error.message)?error.message:'에이전트 작업을 완료하지 못했습니다.';}
+      finally{client?.dispose();await j.ownership;await endTrees([member]);j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
+    }else if(agent.cli==='antigravity'){
       // top-agent owns strict text-only mode and validates that tools were unavailable.
       j.askAbort=new AbortController();
       const ask=deps.ask??createAsk({signal:j.askAbort.signal,executable:async cli=>(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(cli==='claude'?'claude-code':'antigravity'))?.file??null,spawn:(file,args,options)=>{
@@ -175,7 +204,7 @@ export function createHostRunner(deps:Deps){
       await cleanup;
       j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);
     }
-    const cost=usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
+    const cost=agent.cli==='copilot'?{usd:null,usdSource:'unknown' as const}:agent.cli==='opencode'&&usd===0?{usd:0,usdSource:'local' as const}:usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
     const record:RunRecord={...usage,...cost,id:'run:'+randomUUID(),task:ref('task',task.id),tenant:ref('tenant',task.tenant),team:ref('team',task.team),performedBy:ref('role',agent.role),agent:agent.cli,model:agent.model,effort:agent.effort??null,
       step:task.coordinator?.role===agent.role?'review':'implementation',startedAt,seconds:(Date.now()-Date.parse(startedAt))/1000,toolCalls:null,result:j.stopped?'stopped':ok?'pass':'fail',
       firstPass:null,rework:task.rework??0,tag:null,quality:'partial',lessons:task.lessons??null};
@@ -189,7 +218,7 @@ export function createHostRunner(deps:Deps){
   }
   function run(task:HostTask,resume=false):Promise<HostState>{
     file(task.id);if(jobs.has(task.id))return jobs.get(task.id)!.done;
-    if(!task.agents.length||task.coordinator?.cli==='antigravity'||new Set([...task.agents,...task.coordinator?[task.coordinator]:[]].map(a=>a.role)).size!==task.agents.length+(task.coordinator?1:0)||
+    if(!task.agents.length||(task.coordinator&&['antigravity','opencode','copilot'].includes(task.coordinator.cli))||new Set([...task.agents,...task.coordinator?[task.coordinator]:[]].map(a=>a.role)).size!==task.agents.length+(task.coordinator?1:0)||
       [...task.agents,...task.coordinator?[task.coordinator]:[]].some(a=>!safeRef(a.role)||!validateModelId(a.cli,a.model).ok))throw Error('에이전트 구성을 확인하세요.');
     const previous=resume&&existsSync(file(task.id))?load(task.id):undefined;
     if(!resume&&existsSync(file(task.id)))throw Error('저장된 과제는 재개로 실행하세요.');
@@ -218,7 +247,7 @@ export function createHostRunner(deps:Deps){
         const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
         if(j.stopped)return state;
         const prelude=`프로젝트 지침:\n${instructions}\n담당 경로: ${JSON.stringify(task.owns)}\n담당 경로만 수정하세요. git commit과 push는 하지 마세요.\n`;
-        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);}};
+        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};let release:(()=>void)|undefined;if(agent.cli==='opencode'){state.reason='다른 로컬 모델 작업이 끝나기를 기다립니다.';save(task.id,state);release=await acquireLocalTurn(j.abort.signal);delete state.reason;}const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);release?.();}};
         if(state.phase==='assign'&&task.coordinator){const a=await invoke(task.coordinator,'팀원별 짧은 작업 지시를 작성하세요.\n'+JSON.stringify(task.agents.map(({role,prompt})=>({role,prompt}))));if(!a.ok)return state;j.context.push(a.answer);state.phase='members';save(task.id,state);}
         while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);}
         // A print CLI closes stdin while working. Give queued orders a real next turn.

@@ -21,8 +21,8 @@ import {words} from './words.js';
 type Editor = {org: AppOrg | null; revision: string | null; original: Draft; draft: Draft; preset: Preset | null;
   touched: boolean; custom: boolean};
 const kept = new Map<string, Editor>();
-const PROVIDERS: Record<Agent, ProviderId> = {claude: 'claude-code', codex: 'codex', antigravity: 'antigravity'};
-const AGENTS = ['claude', 'codex', 'antigravity'] as const;
+const PROVIDERS: Partial<Record<Agent, ProviderId>> = {claude: 'claude-code', codex: 'codex', antigravity: 'antigravity'};
+const AGENTS: readonly Agent[] = ['claude', 'codex', 'antigravity'];
 
 function start(view: OrgView, lang: Lang): Editor {
   const original = readDraft(view.org), empty = !original.teams.length;

@@ -2,7 +2,7 @@ import type {Agent, Effort} from './model-settings.mjs';
 
 export type Row = Record<string, unknown>;
 export type Usage = Record<'input' | 'cached' | 'cacheWrite' | 'cacheWrite1h' | 'output', number | null>;
-type Cost = {usd: number | null; usdSource: 'cli' | 'price-table' | 'unknown'};
+type Cost = {usd: number | null; usdSource: 'cli' | 'price-table' | 'unknown' | 'local'};
 export type RunRecord = Usage & Cost & {
   id: string; task: string | null; tenant: string | null; team: string | null; performedBy: string | null;
   agent: Agent | null; model: string | null; effort: Effort | null;

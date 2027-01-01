@@ -307,5 +307,5 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
   for (let i = 0; i < 500 && !ran; i++) await delay(10);
   assert.ok(ran, 'the task never reached the runner');
   assert.deepEqual(Object.fromEntries(Object.entries(used).map(([cli, models]) => [cli, [...models]])),
-    Object.fromEntries(AGENTS.map(agent => [agent, [DEFAULT_GOAL_MODELS[agent]]])));
+    Object.fromEntries((['claude','codex','antigravity'] as const).map(agent => [agent, [DEFAULT_GOAL_MODELS[agent]]])));
 });

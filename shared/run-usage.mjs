@@ -23,11 +23,11 @@ export function validateRun(value) {
     id: ref('run', r.id), task: ref('task', r.task), tenant: ref('tenant', r.tenant),
     team: ref('team', r.team), performedBy: ref('role', r.performedBy),
     agent: AGENTS.some(a => a === r.agent), effort: EFFORTS.some(e => e === r.effort),
-    model: typeof r.model === 'string' && validateModelId('claude', r.model).ok,
+    model: typeof r.model === 'string' && validateModelId(r.agent === 'opencode' ? 'opencode' : 'claude', r.model).ok,
     step: ['implementation', 'check', 'review'].some(s => s === r.step),
     startedAt: timestamp(r.startedAt), seconds: positive(r.seconds), toolCalls: count(r.toolCalls),
     input: count(r.input), cached: count(r.cached), cacheWrite: count(r.cacheWrite), cacheWrite1h: count(r.cacheWrite1h), output: count(r.output),
-    usd: positive(r.usd), usdSource: ['cli', 'price-table', 'unknown'].some(s => s === r.usdSource),
+    usd: positive(r.usd), usdSource: ['cli', 'price-table', 'unknown', 'local'].some(s => s === r.usdSource),
     result: ['pass', 'fail', 'stopped', 'unknown'].some(s => s === r.result),
     firstPass: typeof r.firstPass === 'boolean', rework: count(r.rework),
     tag: r.tag === null || tags.some(tag => tag === r.tag),
@@ -44,7 +44,9 @@ export function validateRun(value) {
     ? {...r, cacheWrite1h: r.cacheWrite} : r;
   const maximum = priceUsage(r.model, upperUsage, r.startedAt, true);
   if ((r.usd === null) !== (r.usdSource === 'unknown') ||
-      (r.result === 'stopped' && r.usd === 0) ||
+      (['stopped', 'fail'].includes(r.result) && r.usd === 0 && r.usdSource !== 'local') ||
+      (r.usdSource === 'local' && (r.agent !== 'opencode' || !validateModelId('opencode', r.model).ok || r.usd !== 0)) ||
+      (r.agent === 'copilot' && (r.usd !== null || r.usdSource !== 'unknown')) ||
       (count(r.cacheWrite1h) && (r.cacheWrite1h > (count(r.cacheWrite) ? r.cacheWrite : 0) || (r.agent !== 'claude' && r.cacheWrite1h !== 0))) ||
       (r.usdSource === 'price-table' && (!positive(r.usd) || minimum.usd === null || maximum.usd === null ||
         r.usd < minimum.usd - 1e-12 || r.usd > maximum.usd + 1e-12)) ||

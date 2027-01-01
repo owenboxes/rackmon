@@ -451,6 +451,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   }
 
   const handlers: Handlers = {
+    'GET /api/agents': () => ({agents: []}),
     'GET /api/bootstrap': () => ({token, workplace: true}),
     'GET /api/projects': () => ({projects: [...state.values()].map(view)}),
     'POST /api/projects': ({body}) => {
