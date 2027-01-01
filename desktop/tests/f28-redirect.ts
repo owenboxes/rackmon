@@ -12,8 +12,11 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {rolldown} from 'rolldown';
 const execute=promisify(execFile),OLD='feat/app-shell';
+// The release the fake GitHub calls the latest is the one built here, of this version.
+const VERSION=(JSON.parse(await readFile(resolve('package.json'),'utf8')) as {version:string}).version,TAG='v'+VERSION;
 const dir=await mkdtemp(join(tmpdir(),'f28-redirect-')),source=resolve('.cache/f28-redirect-'+process.pid);
 const release=resolve('release'),yml=await readFile(join(release,'latest.yml'));
+assert.equal(/^version: (\S+)/m.exec(yml.toString())?.[1],VERSION,'desktop/release is of another version: run npm run package again');
 const artifact=(await readdir(release)).find(n=>n.endsWith('-Setup.exe'))!,setup=await readFile(join(release,artifact));
 const sha=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 let downgrade=false,log:{url:string;status:number;headers:string}[]=[];
@@ -25,12 +28,12 @@ const server=createServer({key:await readFile(join(dir,'key.pem')),cert:await re
  const answer=(status:number,head:Record<string,string|number>={},body?:string|Buffer)=>{if(host==='github.com'||host==='release-assets.githubusercontent.com')log.push({url:host+path,status,headers:extra});res.writeHead(status,head);res.end(body);};
  const move=(status:number,to:string)=>answer(status,{Location:to});
  if(host==='github.com'&&path.startsWith('/owenboxes/agent-world/'))return move(301,(downgrade?'http':'https')+'://github.com'+path.replace('/agent-world/','/rackmon/')+url.search);
- if(host==='github.com'&&path==='/owenboxes/rackmon/releases.atom')return answer(200,{'Content-Type':'application/atom+xml'},'<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><link rel="alternate" type="text/html" href="https://github.com/owenboxes/rackmon/releases/tag/v0.4.2"/><title>v0.4.2</title><content type="html">f28 notes</content></entry></feed>');
+ if(host==='github.com'&&path==='/owenboxes/rackmon/releases.atom')return answer(200,{'Content-Type':'application/atom+xml'},'<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><link rel="alternate" type="text/html" href="https://github.com/owenboxes/rackmon/releases/tag/'+TAG+'"/><title>'+TAG+'</title><content type="html">f28 notes</content></entry></feed>');
  // As GitHub does for a published release: latest leads to the tag's page, which answers JSON when asked for it.
- if(host==='github.com'&&path==='/owenboxes/rackmon/releases/latest')return move(302,'https://github.com/owenboxes/rackmon/releases/tag/v0.4.2');
- if(host==='github.com'&&path==='/owenboxes/rackmon/releases/tag/v0.4.2')return answer(200,{'Content-Type':'application/json'},'{"tag_name":"v0.4.2"}');
+ if(host==='github.com'&&path==='/owenboxes/rackmon/releases/latest')return move(302,'https://github.com/owenboxes/rackmon/releases/tag/'+TAG);
+ if(host==='github.com'&&path==='/owenboxes/rackmon/releases/tag/'+TAG)return answer(200,{'Content-Type':'application/json'},JSON.stringify({tag_name:TAG}));
  // A release file of GitHub is served by another host.
- if(host==='github.com'&&path.startsWith('/owenboxes/rackmon/releases/download/v0.4.2/'))return move(302,'https://release-assets.githubusercontent.com/f28/'+path.split('/').at(-1)+'?sig=f28');
+ if(host==='github.com'&&path.startsWith('/owenboxes/rackmon/releases/download/'+TAG+'/'))return move(302,'https://release-assets.githubusercontent.com/f28/'+path.split('/').at(-1)+'?sig=f28');
  if(host==='release-assets.githubusercontent.com'){const body=path==='/f28/latest.yml'?yml:path==='/f28/'+artifact?setup:undefined;if(body)return answer(200,{'Content-Type':'application/octet-stream','Content-Length':body.length},body);}
  answer(404);
 });
@@ -77,11 +80,11 @@ try{
  };
  const followed=await check('followed');
  console.log(JSON.stringify({case:'301 to the new address',...followed}));
- assert.equal(followed.error,undefined);assert.equal(followed.inTestFolder,true,'downloaded into the temporary folder, not the installed app\'s cache');assert.equal(followed.release?.version,'0.4.2');assert.equal(followed.sha256,sha(setup),'the whole installer arrived and passed the checksum');
+ assert.equal(followed.error,undefined);assert.equal(followed.inTestFolder,true,'downloaded into the temporary folder, not the installed app\'s cache');assert.equal(followed.release?.version,VERSION);assert.equal(followed.sha256,sha(setup),'the whole installer arrived and passed the checksum');
  assert.deepEqual(followed.requests.filter(r=>r.headers),[],'no cookie or authorization; only the allowed headers, which survive a redirect');
- for(const file of ['releases.atom','releases/latest','releases/download/v0.4.2/latest.yml','releases/download/v0.4.2/'+artifact])
+ for(const file of ['releases.atom','releases/latest','releases/download/'+TAG+'/latest.yml','releases/download/'+TAG+'/'+artifact])
   assert.deepEqual(followed.requests.filter(r=>r.url.startsWith('github.com/')&&r.url.endsWith('/'+file)).map(r=>r.status).slice(0,2),[301,file==='releases.atom'?200:302],file);
- assert.equal(followed.requests.find(r=>r.url.endsWith('/rackmon/releases/tag/v0.4.2'))?.status,200,'the tag answers the latest-release request');
+ assert.equal(followed.requests.find(r=>r.url.endsWith('/rackmon/releases/tag/'+TAG))?.status,200,'the tag answers the latest-release request');
  assert.ok(!followed.requests.some(r=>r.url.endsWith('.blockmap')),'differential download is off: the blockmap is never asked for');
  // The other way round: our own https check must also judge where a redirect leads.
  downgrade=true;const refused=await check('downgrade');
