@@ -1,6 +1,6 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate as tick} from 'node:timers/promises';
@@ -876,4 +876,68 @@ test('a file that belongs to another team is named as that team\'s, not as somet
   assert.equal(view.status, 'failed');
   assert.match(view.reason!, /'src\/api\/a\.ts' 경로는 web 팀이 아니라 api 팀의 담당입니다/);
   assert.doesNotMatch(view.reason!, /경로를 더한 뒤/);
+});
+
+// Two teams without a container. The goal's check needs what both of them write; a check narrowed to one file only that file.
+const FULL = ['npm', 'test'], PARTS = ['src/web/web.ts', 'src/api/api.ts'];
+const twoHostTeams = (approvals = false) => {
+  const org = organisation();
+  org.tenants[0]!.teams = org.tenants[0]!.teams.slice(0, 2);
+  for (const row of org.tenants[0]!.teams) Object.assign(row, {container: false, ...(approvals ? {approvals: {}} : {})});
+  return org;
+};
+const narrowed = (name: string, file: string) => ({...work(name, name), check: [...FULL, file]});
+const partsPlan = () => plan(narrowed('web', PARTS[0]!), narrowed('api', PARTS[1]!));
+const partsHost = () => writingHost(task => {
+  mkdirSync(join(task.folder!, 'src', task.team.slice(5)), {recursive: true});
+  writeFileSync(join(task.folder!, task.owns[0]!), task.title + '\n');
+});
+function partCheck(full?: (cwd: string) => boolean) {
+  const ran: string[][] = [];
+  const command = async (argv: string[], cwd: string) => {
+    ran.push(argv);
+    const named = argv.slice(FULL.length);
+    return !named.length && full ? full(cwd) : (named.length ? named : PARTS).every(path => existsSync(join(cwd, path)));
+  };
+  return {ran, command};
+}
+const sorted = (rows: string[][]) => rows.map(row => row.join(' ')).sort();
+
+test('a goal split over two teams without a container ends done although the full check needs both parts', async t => {
+  const check = partCheck();
+  const env = setup(t, {org: twoHostTeams(), host: partsHost(), plans: [partsPlan()], command: check.command});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'done', String(view.reason));
+  assert.deepEqual(sorted(check.ran.slice(0, -1)), ['npm test src/api/api.ts', 'npm test src/web/web.ts'], 'each folder ran its own check');
+  assert.deepEqual(check.ran.at(-1), FULL, 'the whole check runs on the combined result');
+  assert.equal(env.verified.length, 0);
+});
+
+test('parts that pass alone are never shown as done when the combined result fails the whole check', async t => {
+  const check = partCheck(() => false);
+  const env = setup(t, {org: twoHostTeams(), host: partsHost(), plans: [partsPlan()], command: check.command});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'failed', String(view.reason));
+  assert.deepEqual([view.landed, env.git('rev-parse', 'HEAD'), existsSync(join(env.repo, PARTS[0]!))], [false, env.base, false]);
+  // Two narrowed folder checks, the combined result, then the one repair: its task has no check of its own.
+  assert.deepEqual(check.ran.slice(2), [FULL, FULL]);
+});
+
+test('the approval of a team without a container names the check that ran in its folder', async t => {
+  const check = partCheck();
+  const env = setup(t, {org: twoHostTeams(true), host: partsHost(), plans: [partsPlan()], command: check.command});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'done', String(view.reason));
+  assert.deepEqual(sorted(env.approvals.map(input => input.task.check)), sorted(check.ran.slice(0, -1)));
+  assert.deepEqual(env.approvals.map(input => input.goal.check), [FULL, FULL]);
+});
+
+test('a team without a container runs a narrower check only when it was accepted', async t => {
+  const check = partCheck(() => true);
+  const bad = plan({...work('web', 'web'), check: ['echo', 'ok']} as never);
+  const env = setup(t, {org: hostOrg(), host: partsHost(), plans: [bad, plan(work('web', 'web'))], command: check.command});
+  const view = await env.co.start(goal);
+  assert.equal(view.status, 'done', String(view.reason));
+  assert.match(env.top.prompts[1]!, /과제의 check는 목표의 검사 명령 뒤에/);
+  assert.deepEqual(check.ran, [FULL, FULL], 'the refused check never ran; the task got the whole one');
 });

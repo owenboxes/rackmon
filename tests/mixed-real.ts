@@ -1,5 +1,5 @@
-// Explicit disposable checks with real local models (stage a also uses the Claude account); never part of npm test.
-// Usage: npx tsx tests/mixed-real.ts a|b|c|d|e|f
+// Explicit disposable checks with real local models (stages a and g also use the Claude account); never part of npm test.
+// Usage: npx tsx tests/mixed-real.ts a|b|c|d|e|f|g
 // Every stage goes through the started app's project, goal and team routes. Only a stub planner replaces the paid
 // coordinator in b to f, and f stands in two small scripts for the Claude and Codex programs. Nothing an agent
 // wrote or said is printed: statuses, the app's own sentences, model names, tool names and times only.
@@ -90,10 +90,12 @@ const organisation = (teams: object[], extra: {top?: object; limits?: object} = 
   topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude', ...extra.top}, ...(extra.limits ? {limits: extra.limits} : {}), teams}]});
 const team = (id: string, owns: string[], members: object[], coordinator?: object) => ({id, name: id.slice(5), container: false, owns, members, ...(coordinator ? {coordinator} : {})});
 
-const permissions: {t: number; kind: string; name: string | null; allowed: boolean}[] = [];
+const permissions: {t: number; kind: string; name: string | null; allowed: boolean; outside: boolean; inputPath: string; locations: number}[] = [];
 /** Counted by tool: kind/name/answer. */
 const asked = () => permissions.reduce<Record<string, number>>((all, p) => {const key = p.kind + '/' + (p.name ?? '-') + (p.allowed ? ' allowed' : ' refused'); all[key] = (all[key] ?? 0) + 1; return all;}, {});
-const noted = (e: AcpEvent) => {if (e.type === 'permission') permissions.push({t: at(), kind: e.kind, name: e.name, allowed: e.allowed});};
+/** Why a request was refused: where the path was and how it was given, never the path. */
+const refusals = () => permissions.filter(p => !p.allowed);
+const noted = (e: AcpEvent) => {if (e.type === 'permission') {const {type: _, ...rest} = e; permissions.push({t: at(), ...rest});}};
 async function app(options: Partial<StartOptions>) {
   const appData = join(root, 'app');
   const world = await startWorld({port: 0, appData, approvalDataRoot: join(root, 'approval'), approvalEndpointRoot: join(root, 'endpoint'), onboarding: {gate: false},
@@ -114,6 +116,12 @@ async function app(options: Partial<StartOptions>) {
       call,
       start: async (text: string) => (await call('POST', '/goals', {tenant: 'tenant:a', text, check: [process.execPath, 'check.mjs']})).id as string,
       view: (goal: string) => call('GET', '/goals/' + goal),
+      /** Which files each task's own check names, and how the combined result was checked. */
+      checks: (goal: string) => {
+        const state = JSON.parse(readFileSync(join(data, 'goals', goal.slice(5) + '.json'), 'utf8'));
+        return {replanned: !!state.replanned, repaired: !!state.repaired, combined: state.landed?.check ?? null, tasks: state.rows.map((r: any) =>
+          ({team: r.team, status: r.status, narrowedTo: r.check ? r.check.slice(state.check.length) : null}))};
+      },
       records: () => {
         const files = [join(data, 'teams', 'runs.jsonl'), ...(existsSync(join(data, 'goals')) ? readdirSync(join(data, 'goals')).filter(f => f.endsWith('.runs.jsonl')).map(f => join(data, 'goals', f)) : [])];
         return files.filter(existsSync).flatMap(f => readFileSync(f, 'utf8').trim().split('\n')).filter(Boolean).map(line => {
@@ -165,7 +173,7 @@ const stages: Record<string, () => Promise<unknown>> = {
       const goal = await p.start('src/price.mjs의 total(price, count)는 price 곱하기 count여야 하고, src/label.mjs의 label(name, id)는 "이름: 번호" 순서여야 합니다. ' +
         '과제는 하나만 만드세요. 작업자 role:coder가 두 파일을 모두 고치고, 작업자 role:summary는 파일을 고치지 않고 두 파일을 읽어 무엇을 하는 코드인지 한 문단으로 요약합니다. role:summary를 반드시 과제에 넣고 role:coder 다음에 두세요.');
       const view = await follow(p, goal, 'a', 30);
-      say({stage: 'a', status: view.status, reason: view.reason, ...outcome(repo), records: p.records(), models: watch.seen, permissions: asked()});
+      say({stage: 'a', status: view.status, reason: view.reason, ...outcome(repo), ...p.checks(goal), records: p.records(), models: watch.seen, permissions: asked(), refusals: refusals()});
     } finally {watch.stop(); await world.close();}
   },
 
@@ -295,8 +303,8 @@ process.stdin.resume();process.stdin.on('data',()=>{});process.stdin.on('end',()
     try {
       const files = Object.fromEntries(['claude', 'codex', 'local'].map(id => [`src/${id}/a.mjs`, 'export const value = 1;\n']));
       for (const path of Object.keys(files)) mkdirSync(join(root, 'three', path, '..'), {recursive: true});
-      // The coordinator checks a team without a container with the whole goal's check, not a task's narrower one, so this
-      // check only rejects a broken value; the three new values are read from the user's branch afterwards.
+      // The stub plan gives no task a narrower check, so each folder runs the whole one: it only rejects a broken value,
+      // and the three new values are read from the user's branch afterwards.
       const repo = repository('three', files, Object.fromEntries(['claude', 'codex', 'local'].map(id => [`src/${id}/a.mjs`, `const m=await import('./src/${id}/a.mjs');if(![1,2].includes(m.value))throw 0;`])));
       const worker = (id: string, agent: string, model?: string) => team('team:' + id, ['src/' + id], [{id: 'role:' + id, kind: 'worker', agent, ...(model ? {model} : {})}]);
       const p = await project('three', repo.repo, organisation([worker('claude', 'claude'), worker('codex', 'codex'), worker('local', 'opencode', ORNITH)], {limits: {teamsRunning: 3}}));
@@ -306,11 +314,48 @@ process.stdin.resume();process.stdin.on('data',()=>{});process.stdin.on('end',()
       say({stage: 'f', status: view.status, reason: view.reason, tasks: view.tasks.map((t: any) => ({role: t.agents[0].role, status: t.status, reason: t.reason})), ...outcome(repo), changed: Object.keys(files).filter(path => readFileSync(join(repo.repo, path), 'utf8').includes('= 2')).length, spans, secondsAllThreeRanTogether: Number(overlap.toFixed(1)), permissions: asked()});
     } finally {await world.close();}
   },
+
+  // One goal split over two teams without a container: a Claude team and a team with an Ornith coder. The whole
+  // check needs both parts. check.mjs is like a usual test command: every test without arguments, otherwise only the
+  // test files named. The assertions it runs are its own, outside every team's folder.
+  async g() {
+    const files: Record<string, string> = {'src/price/price.mjs': 'export const total = (price, count) => price + count;\n',
+      'src/price/price.test.mjs': "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport {total} from './price.mjs';\ntest('total', () => {assert.equal(total(7, 3), 21); assert.equal(total(5, 0), 0);});\n",
+      'src/label/label.mjs': "export const label = (name, id) => id + ': ' + name;\n",
+      'src/label/label.test.mjs': "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport {label} from './label.mjs';\ntest('label', () => {assert.equal(label('kim', 4), 'kim: 4');});\n"};
+    const tests = ['src/price/price.test.mjs', 'src/label/label.test.mjs'] as const;
+    const cases = {[tests[0]]: "const m=await import('./src/price/price.mjs');if(m.total(7,3)!==21||m.total(5,0)!==0)throw 0;",
+      [tests[1]]: "const m=await import('./src/label/label.mjs');if(m.label('kim',4)!=='kim: 4')throw 0;"};
+    for (const path of Object.keys(files)) mkdirSync(join(root, 'split', path, '..'), {recursive: true});
+    const repo = repository('split', files, cases);
+    const fixed = {'src/price/price.mjs': 'export const total = (price, count) => price * count;\n', 'src/label/label.mjs': "export const label = (name, id) => name + ': ' + id;\n"};
+    // [whole check, price's test only, label's test only], proven before any paid call.
+    const run = () => [[], [tests[0]], [tests[1]]].map(named => spawnSync(process.execPath, ['check.mjs', ...named], {cwd: repo.repo, stdio: 'ignore', timeout: 30000}).status === 0);
+    const proof = [run()];
+    for (const [path, text] of Object.entries(fixed)) {writeFileSync(join(repo.repo, path), text); proof.push(run()); writeFileSync(join(repo.repo, path), files[path]!);}
+    for (const [path, text] of Object.entries(fixed)) writeFileSync(join(repo.repo, path), text);
+    proof.push(run());
+    for (const path of Object.keys(fixed)) writeFileSync(join(repo.repo, path), files[path]!);
+    say({stage: 'g', checkAtBase_priceFixed_labelFixed_bothFixed: proof, clean: git(repo.repo, 'status', '--porcelain') === ''});
+    if (JSON.stringify(proof) !== JSON.stringify([[false, false, false], [false, true, false], [false, false, true], [true, true, true]])) throw Error('the fixture does not prove what it should');
+    const low = {model: CLAUDE, effort: 'low'};
+    const {world, project} = await app({});
+    const watch = watchModels();
+    try {
+      const p = await project('split', repo.repo, organisation([
+        team('team:price', ['src/price'], [{id: 'role:price', kind: 'worker', agent: 'claude', ...low}]),
+        team('team:label', ['src/label'], [local('role:coder', ORNITH)], {id: 'role:lead', kind: 'team-coordinator', agent: 'claude', ...low})], {top: low}));
+      const goal = await p.start('src/price/price.mjs의 total(price, count)는 price 곱하기 count여야 하고, src/label/label.mjs의 label(name, id)는 "이름: 번호" 순서여야 합니다. ' +
+        'price 팀과 label 팀에 과제를 하나씩 주고, 각 팀은 자기 파일만 고칩니다.');
+      const view = await follow(p, goal, 'g', 30);
+      say({stage: 'g', status: view.status, reason: view.reason, ...outcome(repo), ...p.checks(goal), records: p.records(), models: watch.seen, permissions: asked(), refusals: refusals()});
+    } finally {watch.stop(); await world.close();}
+  },
 };
 
 async function main() {
   const stage = stages[process.argv[2] ?? ''];
-  if (!stage) throw Error('usage: mixed-real.ts a|b|c|d|e|f');
+  if (!stage) throw Error('usage: mixed-real.ts a|b|c|d|e|f|g');
   // Another user of the model server (a chat check) may be running: wait for an empty server first.
   for (let n = 0; (await loaded()).length; n++) {if (n > 180) throw Error('another local model stayed in use'); await delay(5000);}
   const before = await names();

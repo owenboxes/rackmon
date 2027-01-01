@@ -32,7 +32,10 @@ export function agentEnvironment(id:keyof typeof ACP_AGENTS,data:string,model?:{
  for(const key of Object.keys(env))if(key.startsWith('OPENCODE_'))delete env[key];
  const root=join(data,'acp','opencode');for(const part of ['config','data','state','cache'])mkdirSync(join(root,part),{recursive:true,mode:0o700});
  // Native grep may return text from in-folder .env files to the local model; direct reads remain gated.
- const config={autoupdate:false,enabled_providers:['ollama'],permission:{'*':'ask',read:'ask',edit:'ask',bash:'deny',glob:'ask',grep:'ask',list:'ask',external_directory:'ask',webfetch:'deny',websearch:'deny'},
+ // Tools the app always refuses are not offered at all: a call to one would fail the turn. 'execute' stays: without it
+ // OpenCode offers the worktree tools it wraps as tools of their own, and they share the 'edit' permission.
+ const config={autoupdate:false,enabled_providers:['ollama'],permission:{'*':'ask',read:'ask',edit:'ask',bash:'deny',glob:'ask',grep:'ask',list:'ask',external_directory:'ask',webfetch:'deny',websearch:'deny',
+   skill:'deny',subagent:'deny',question:'deny','opencode_*':'deny','automation_*':'deny'},
   provider:{ollama:{npm:'@ai-sdk/openai-compatible',name:'Ollama',options:{baseURL:'http://127.0.0.1:11434/v1'},models:model?{[model.name]:{name:model.name,limit:{context:model.context,output:8192}}}:{}}}};
  return {...env,XDG_CONFIG_HOME:join(root,'config'),XDG_DATA_HOME:join(root,'data'),XDG_STATE_HOME:join(root,'state'),XDG_CACHE_HOME:join(root,'cache'),OPENCODE_DB:join(root,'data','opencode.db'),
   OPENCODE_CONFIG_CONTENT:JSON.stringify(config),OPENCODE_DISABLE_AUTOUPDATE:'true',OPENCODE_DISABLE_PROJECT_CONFIG:'true',OPENCODE_DISABLE_CLAUDE_CODE:'true',OPENCODE_DISABLE_MODELS_FETCH:'true',OPENCODE_DISABLE_DEFAULT_PLUGINS:'true'};
