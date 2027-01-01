@@ -114,7 +114,7 @@ const pictures: [name: string, hash: string, ready: (page: Page) => Promise<unkn
   ['project', '#project/' + SHOP, page => page.getByText(delivery.question!).first().waitFor()],
   // One screen: the settings of the chosen team above, the map of where work goes below.
   ['team-builder', '#build/' + SHOP, page => page.locator('.tb-top .tb-agent').first().waitFor(), 1005],
-  ['work-graph', `#run/${SHOP}/${encodeURIComponent(coupon.id)}`, page => page.locator('[data-layout=rack] .rn-node').first().waitFor()],
+  ['work-graph', `#run/${SHOP}/${encodeURIComponent(coupon.id)}`, page => page.locator('[data-screen=run] .rn-detail .rn-node').first().waitFor()],
 ];
 
 const dist = await mkdtemp(join(tmpdir(), 'aw-readme-'));

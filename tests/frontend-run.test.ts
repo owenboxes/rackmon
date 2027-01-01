@@ -1,10 +1,11 @@
-// Work graph logic against the fake server's goals.
+// Work screen logic against the fake server's goals.
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {AGENT_STATUSES, TASK_STATUSES, type GoalView, type TaskView} from '../shared/app-api.js';
 import {createClient} from '../frontend/core/client.js';
-import {agentKind, canChangeModel, canDecide, graph, isActive, isQueued, orderState, ordersFor, roleNames} from '../frontend/run/logic.js';
+import {agentKind, attention, canChangeModel, canDecide, defaultNode, flowWiring, graph, isActive, isQueued, mapTeams, orderState, ordersFor, roleNames,
+  working} from '../frontend/run/logic.js';
 import {words} from '../frontend/run/words.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
@@ -90,4 +91,53 @@ test('stored names are found by role id, for the top coordinator too', async t =
   tenant.teams[1]!.members[0]!.name = '정리 담당';
   assert.deepEqual([...roleNames(org)], [['role:top', '총괄'], ['role:web-lead', 'Lead'], ['role:docs-1', '정리 담당']]);
   assert.equal(roleNames(null).size, 0);
+});
+
+const done = (id: string, team: string, status: TaskView['status'], more: Partial<TaskView> = {}) =>
+  ({id, team, status, title: id, agents: [], startedAt: null, endedAt: null, ...more}) as TaskView;
+const of = (tasks: TaskView[], more: Partial<GoalView> = {}) => ({tasks, ...more}) as GoalView;
+
+test('the box chosen at first: the working team, then the one that needs the user, then the last one', () => {
+  const order = ['team:a', 'team:b', 'team:c'];
+  assert.equal(defaultNode(of([done('1', 'team:a', 'needs-user'), done('2', 'team:b', 'running')]), order), 'team:b');
+  assert.equal(defaultNode(of([done('1', 'team:a', 'running'), done('2', 'team:b', 'running')]), order), 'team:a');
+  assert.equal(defaultNode(of([done('1', 'team:a', 'applied'), done('2', 'team:c', 'needs-user'), done('3', 'team:b', 'failed')]), order), 'team:c');
+  assert.equal(defaultNode(of([done('1', 'team:a', 'applied', {endedAt: '2026-01-02T00:00:00.000Z'}), done('2', 'team:c', 'applied', {endedAt: '2026-01-01T00:00:00.000Z'})]), order), 'team:a');
+  assert.equal(defaultNode(of([done('1', 'team:b', 'pending'), done('2', 'team:a', 'pending')]), order), 'team:b');
+  // A split task runs nothing itself: its parts say who works.
+  assert.equal(defaultNode(of([done('1', 'team:a', 'running', {parts: ['2']}), done('2', 'team:c', 'running', {parent: '1'})]), order), 'team:c');
+  assert.equal(defaultNode(of([]), order), 'coordinator');
+});
+
+test('teal is only for tasks that run and agents that work now', () => {
+  const agent = (role: string, status: 'working' | 'idle') => ({role, cli: 'claude' as const, model: 'm', status, doing: null});
+  assert.deepEqual(working(of([done('1', 'team:a', 'running', {agents: [agent('role:1', 'working'), agent('role:2', 'idle')]}),
+    done('2', 'team:b', 'waiting'), done('3', 'team:c', 'running', {parts: ['4']})])),
+  {teams: new Set(['team:a']), agents: new Set(['role:1'])});
+});
+
+test('a team asks for attention with its most urgent task', () => {
+  const tasks = (...status: TaskView['status'][]) => status.map((s, i) => done(String(i), 'team:a', s));
+  assert.equal(attention(tasks('waiting', 'failed', 'needs-user')), 'needs-user');
+  assert.equal(attention(tasks('stopped', 'blocked', 'running')), 'blocked');
+  assert.equal(attention(tasks('running', 'applied', 'pending', 'checked')), null);
+  assert.equal(attention([done('1', 'team:a', 'failed', {parts: ['2']})]), null);
+});
+
+test('the map takes the wiring the goal saved; an old goal gets the default one over the teams of now', async t => {
+  const {goals, org} = await load(t, 'working'), goal = goals.find(g => g.id === 'goal:g-run')!;
+  assert.deepEqual(flowWiring(goal), {modules: [], cables: []});
+  assert.deepEqual(flowWiring({...goal, wiring: {version: 1, modules: [], teams: ['team:web'], cables: [{from: 'goal', to: 'coordinator', normal: true}]}}),
+    {modules: [], cables: [{from: 'goal', to: 'coordinator'}]});
+  const teams = mapTeams(goal, org, id => id.slice(5));
+  assert.deepEqual(teams.map(x => [x.key, x.name, x.container, x.coordinator, x.agents.map(a => a.key)]),
+    [['team:web', 'web', true, 'role:web-lead', ['role:web-lead', 'role:web-1']], ['team:docs', 'docs', false, null, ['role:docs-1']]]);
+  assert.deepEqual(teams[0]!.agents.map(a => a.coord), [true, false]);
+  // Without the settings, or for a team that is gone, the tasks say who was there.
+  const lost = mapTeams(goal, null, id => id.slice(5));
+  assert.deepEqual(lost.map(x => [x.key, x.name, x.agents.map(a => a.key)]),
+    [['team:web', 'web', ['role:web-lead', 'role:web-1']], ['team:docs', 'docs', ['role:docs-1']]]);
+  // The saved wiring's teams are all shown, also one without a task.
+  const saved = mapTeams({...goal, tasks: [], wiring: {version: 1, modules: [], cables: [], teams: ['team:docs', 'team:web']}}, org, id => id);
+  assert.deepEqual(saved.map(x => x.key), ['team:docs', 'team:web']);
 });
