@@ -584,3 +584,118 @@ test('OpenCode and Copilot are listed when the finder of agents.ts finds them, a
   writeFileSync(join(opencode, 'opencode.exe'), '');
   assert.deepEqual(await ids(), process.platform === 'win32' ? ['opencode', 'copilot'] : ['copilot']);
 });
+
+// ---- Quitting the app, and what a cut off update leaves behind
+test('a hold lets the running update finish and starts no other until it is released', async t => {
+  const f = fixture(t), two = f.make('two', {id: 'claude', name: 'Claude Code'});
+  f.world.programs = [f.one.program, two.program];
+  f.one.set({mode: 'slow'});
+  await f.updates.consent(true);
+  const checking = f.updates.check();
+  await until(() => f.one.log().length === 1, 'update started');
+  assert.deepEqual(f.updates.running(), ['codex']);
+  f.updates.hold(true);
+  f.one.go();
+  await checking;
+  assert.deepEqual([f.updates.running(), (await f.row()).status, two.log().length], [[], 'updated', 0]);
+  // Nothing is held back for the one that did not start.
+  const task = f.gate.tryTask('claude');
+  assert.ok(task);
+  task();
+  f.updates.hold(false);
+  await until(async () => (await f.row('claude')).status === 'updated', 'started after the release');
+});
+
+test('a hold that arrives while an update is being prepared starts nothing', async t => {
+  let looking!: () => void, looked!: () => void, looks = 0;
+  const reached = new Promise<void>(done => {looking = done;}), answer = new Promise<void>(done => {looked = done;});
+  // The second look is the one right before the start.
+  const f = fixture(t, {processes: async () => {if (++looks === 2) {looking(); await answer;} return [self()];}});
+  await f.updates.consent(true);
+  const checking = f.updates.check();
+  await reached;
+  f.updates.hold(true);
+  assert.deepEqual(f.updates.running(), []);
+  looked();
+  await checking;
+  assert.deepEqual([f.one.log(), f.updates.running(), (await f.row()).status], [[], [], 'waiting']);
+  assert.ok(f.gate.tryTask('codex'));
+});
+
+test('an update that passes the time limit is no longer running', async t => {
+  const f = fixture(t, {timeoutMs: 1500});
+  f.one.set({mode: 'hang'});
+  await f.updates.consent(true);
+  await f.updates.check();
+  assert.deepEqual(f.updates.running(), []);
+});
+
+const interrupted = (file: string, more: object = {}) => writeFileSync(file, JSON.stringify({consent: true, programs: {codex: {status: 'updating',
+  tried: {target: '1.1.0', day: '2026-12-31'}, repair: 'npm install -g @fake/one', ...more}}}));
+
+test('after a cut off update a program that does not start is shown as failed with its repair, and is left alone', async t => {
+  const f = fixture(t);
+  // No version lookup: only the update command itself would say whether there is something new.
+  f.world.programs = [{...f.one.program, lookup: undefined, repair: 'npm install -g @fake/one'}];
+  f.one.set({broken: true});
+  interrupted(f.file);
+  const updates = f.open();
+  const row = await f.row('codex', updates);
+  assert.deepEqual([row.status, row.reason, row.version, row.manual], ['failed', 'version', null, 'npm install -g @fake/one']);
+  await updates.check();
+  f.world.now = new Date(2027, 0, 5);
+  await updates.check();
+  assert.equal(f.one.log().length, 0);
+  // Repaired by the user: it reads as not checked yet again.
+  f.one.set({broken: false});
+  const again = f.open();
+  assert.deepEqual([(await f.row('codex', again)).status, (await f.row('codex', again)).manual], ['unchecked', 'codex update']);
+});
+
+test('the check after a cut off update needs no consent', async t => {
+  const f = fixture(t);
+  f.one.set({broken: true});
+  writeFileSync(f.file, JSON.stringify({consent: false, programs: {codex: {status: 'unknown', reason: 'closed'}}}));
+  const updates = f.open();
+  updates.start();
+  await until(() => JSON.parse(readFileSync(f.file, 'utf8')).programs.codex.status === 'failed', 'checked at the start');
+});
+
+test('a program that a cut off update removed still has its row', async t => {
+  const f = fixture(t);
+  f.world.programs = [];
+  interrupted(f.file);
+  const updates = f.open();
+  const row = await f.row('codex', updates);
+  assert.deepEqual([row.name, row.status, row.reason, row.version, row.manual],
+    ['Codex', 'failed', 'version', null, 'npm install -g @fake/one']);
+  // The row says so: there is nothing to update or to switch.
+  assert.equal(row.removed, true);
+});
+
+test('a program that still has a process is not called broken while it may be updating', async t => {
+  const f = fixture(t);
+  // No version lookup: nothing but the update command itself would stop an automatic run on the next day.
+  f.world.programs = [{...f.one.program, lookup: undefined}];
+  f.one.set({broken: true});
+  f.world.rows = outside(f.one.pkg);
+  interrupted(f.file);
+  const updates = f.open();
+  assert.deepEqual([(await f.row('codex', updates)).status, (await f.row('codex', updates)).reason], ['unknown', 'restart']);
+  f.world.now = new Date(2027, 0, 5);
+  await updates.check();
+  f.world.rows = [];
+  await updates.check();
+  assert.deepEqual([(await f.row('codex', updates)).status, f.one.log()], ['failed', []]);
+});
+
+test('a program that does not start after its update is a failure whatever the command said', async t => {
+  const f = fixture(t, {timeoutMs: 1500});
+  f.one.set({mode: 'hang'});
+  await f.updates.consent(true);
+  const checking = f.updates.check();
+  await until(() => f.one.log().length === 1, 'update started');
+  f.one.set({broken: true});
+  await checking;
+  assert.deepEqual([(await f.row()).status, (await f.row()).reason], ['failed', 'version']);
+});

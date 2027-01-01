@@ -25,11 +25,18 @@ try{
  const cleanup=()=>tryCleanup(()=>cleanupSandboxes(roots(),args=>{if(!sandboxReady)return Promise.reject(Error('샌드박스 준비 중'));return sbx(args);}),send);
  await cleanup();
  const close=async()=>{if(closing)return;closing=true;clearInterval(poll);try{try{await world.close();}finally{await cleanup();}process.exit(0);}catch{process.exit(1);}};
- let reading=false;
- const status=async()=>{if(reading||closing)return;reading=true;try{await reportActivity(()=>world.activityCount(),send);}finally{reading=false;}};
+ let reading=false,held=0;
+ const report=()=>reportActivity(()=>world.activityCount(),send,()=>({updating:world.agentUpdates?.running()??[],held}));
+ const status=async()=>{if(reading||closing)return;reading=true;try{await report();}finally{reading=false;}};
  const poll=setInterval(()=>void status(),1000);poll.unref();
  world.runtime.events.on('change',status);
- command=line=>{if(line==='quit')void close();if(line==='status')void status();};
+ // Before it quits the app holds CLI updates, and releases them should it stay after all.
+ command=line=>{
+  if(line==='quit')void close();if(line==='status')void status();
+  const hold=/^hold (\d+)$/.exec(line);
+  if(hold){held=Number(hold[1]);world.agentUpdates?.hold(true);void report();}
+  if(line==='release'){held=0;world.agentUpdates?.hold(false);}
+ };
  input.on('close',()=>void close());
  process.on('SIGTERM',()=>void close());process.on('SIGINT',()=>void close());
  if(inputClosed)await close();else{send({type:'ready',url:world.url});void status();}

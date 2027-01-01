@@ -1,17 +1,20 @@
 interface Power {start(type:'prevent-app-suspension'):number;stop(id:number):void}
 export class Background {
  count=0;known=false;private blocker:number|undefined;private noticed=false;
+ /** The CLIs being updated. They are part of the count, and are not work that quitting could stop. */
+ updating:string[]=[];
  constructor(private power:Power,noticed=false){this.noticed=noticed;}
- update(count:number){
+ update(count:number,updating:string[]=this.updating){
   if(!Number.isSafeInteger(count)||count<0)return;
-  this.count=count;this.known=true;
+  this.count=count;this.known=true;this.updating=updating;
   if(count>0&&this.blocker===undefined)this.blocker=this.power.start('prevent-app-suspension');
   if(count===0&&this.blocker!==undefined){this.power.stop(this.blocker);this.blocker=undefined;}
  }
  hide(){if(this.noticed)return false;this.noticed=true;return true;}
  unknown(){this.known=false;}
- get needsConfirmation(){return !this.known||this.count>0;}
- fail(){this.update(0);}
+ get others(){return Math.max(0,this.count-this.updating.length);}
+ get needsConfirmation(){return !this.known||this.others>0;}
+ fail(){this.update(0,[]);}
 }
 interface Login {getLoginItemSettings(options:{path:string;args:string[]}):{openAtLogin:boolean};setLoginItemSettings(options:{openAtLogin:boolean;path:string;args:string[]}):void}
 export function loginSetting(app:Login,path:string,enabled?:boolean){

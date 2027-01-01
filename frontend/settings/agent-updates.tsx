@@ -58,10 +58,10 @@ export function AgentUpdateSettings() {
           {p.reason && <div className="mute sm" role="status">{explain(p)}</div>}
         </div>
         <Status kind={KINDS[p.status]}>{t[p.status]}</Status>
-        {list.data!.consent && <Switch label={<span className="sm">{t.automatic}</span>} checked={p.automatic}
+        {list.data!.consent && !p.removed && <Switch label={<span className="sm">{t.automatic}</span>} checked={p.automatic}
           onChange={automatic => void send({action: 'auto', id: p.id, automatic})} />}
-        <Button kind="sec" disabled={p.status === 'updating'} aria-label={`${p.name} ${t.now}`}
-          onClick={() => void send({action: 'update', id: p.id})}>{t.now}</Button>
+        {!p.removed && <Button kind="sec" disabled={p.status === 'updating'} aria-label={`${p.name} ${t.now}`}
+          onClick={() => void send({action: 'update', id: p.id})}>{t.now}</Button>}
         {p.openUpdate && <Button kind="sec" onClick={() => setOpening(p)}>{t.openNow}</Button>}
       </div>)}
     </div>}

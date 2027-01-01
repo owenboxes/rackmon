@@ -12,7 +12,7 @@ import {MINIMUM,placement,readState,writeState,type WindowState} from './window-
 import {APP_ID,PRODUCT} from './product.js';
 import {PrivateUpdater} from './updater.js';
 import {Updates,updateReceiver} from './updates.js';
-import {cleanStop} from './update-stop.js';
+import {cleanStop,HoldAnswers,programIds,PROGRAMS,quitWhenUpdated,unknownUpdateQuestion} from './update-stop.js';
 import {allowQuit} from './update-question.js';
 const local=process.env.LOCALAPPDATA;
 if(!local)throw Error('사용자 데이터 폴더를 찾을 수 없어요.');
@@ -28,6 +28,10 @@ let preparation:DaemonPreparation|undefined,retryTimer:ReturnType<typeof setInte
 const failure='앱을 시작하거나 계속 실행할 수 없어요. 알림 영역에서 종료한 뒤 다시 열어 주세요.\nThe local service could not start or stopped. Quit from the tray and reopen the app.';
 // Maximising shows the window, so a hidden start waits for the first time it is shown.
 let pendingMaximize=false;
+// Set while quitting waits for a CLI update: the line shown in the tray, and in the window.
+let waiting='',served=false;
+const answers=new HoldAnswers();
+const names=(ids:string[])=>ids.map(id=>PROGRAMS[id]).join(', ');
 let updater:PrivateUpdater|undefined,updates:Updates|undefined,updating=false;
 async function stopForUpdate(){
  if(!ready||failed||!child||child.exitCode!==null)throw Error('service unavailable');
@@ -53,16 +57,31 @@ async function showFailure(){
  if(win&&!win.isDestroyed())await win.loadURL(statusPage('실행 오류',failure));
 }
 function stop(){if(stopping)return;saveNow();stopping=true;clearInterval(retryTimer);background.fail();child?.stdin.end('quit\n');const timer=setTimeout(()=>{child?.kill();app.exit(1);},15000);timer.unref();if(!child||child.exitCode!==null)app.exit();}
+function showWaiting(ids:string[],update:boolean){
+ const name=names(ids),line=`${name} 업데이트가 끝나면 ${update?'앱을 업데이트해요':'종료해요'}`;if(line===waiting)return;
+ waiting=line;menu();
+ if(!win||win.isDestroyed())return;
+ void win.loadURL(statusPage(`${name} 업데이트 중`,`업데이트가 끝나면 앱이 자동으로 ${update?'업데이트를 이어서 해요':'종료해요'}. 길어도 15분 남짓이에요. 그때까지 PC를 끄지 마세요.\nThe app ${update?'updates itself':'quits by itself'} when the ${name} update has finished. Keep the PC on until then.`)).catch(()=>{});
+ show();
+}
+function endWaiting(){
+ if(!waiting)return;waiting='';menu();
+ if(!stopping&&!failed&&win&&!win.isDestroyed())void win.loadURL(origin).catch(()=>showFailure());
+}
 async function quit(update=false):Promise<boolean>{
  if(stopping||asking)return false;asking=true;
  try{
   if(ready)await new Promise<void>(done=>{const timer=setTimeout(()=>{background.unknown();menu();statusReceived=undefined;done();},1500);statusReceived=()=>{clearTimeout(timer);statusReceived=undefined;done();};child?.stdin.write('status\n');});
-  if(!failed&&background.needsConfirmation&&!await allowQuit(question=>dialog.showMessageBox(question),update,background.known?background.count:undefined))return false;
-  if(update)await stopForUpdate();else stop();return true;
- }finally{asking=false;}
+  if(!failed&&background.needsConfirmation&&!await allowQuit(question=>dialog.showMessageBox(question),update,background.known?background.others:undefined))return false;
+  const leave=async()=>{if(update)await stopForUpdate();else stop();};
+  // Nothing updates before the service ever ran or after it ended. Otherwise its answer is waited for.
+  if(!served||!child||child.exitCode!==null){await leave();return true;}
+  return await quitWhenUpdated({send:line=>{child?.stdin.write(line+'\n');},answer:hold=>answers.next(hold),show:ids=>showWaiting(ids,update),
+   confirmUnknown:async()=>(await dialog.showMessageBox(unknownUpdateQuestion(update))).response===1},leave);
+ }finally{asking=false;endWaiting();}
 }
 function menu(){tray?.setContextMenu(Menu.buildFromTemplate([
- {label:'열기',click:show},{label:failed?'실행 서비스가 멈췄어요':ready?(background.known?`실행 중인 작업 ${background.count}개`:'실행 중인 작업 수를 확인할 수 없어요'):'시작하고 있어요',enabled:false},
+ {label:'열기',click:show},{label:waiting||(failed?'실행 서비스가 멈췄어요':!ready?'시작하고 있어요':background.updating.length?`${names(background.updating)} 업데이트 중${background.others?` · 실행 중인 작업 ${background.others}개`:''}`:background.known?`실행 중인 작업 ${background.count}개`:'실행 중인 작업 수를 확인할 수 없어요'),enabled:false},
  ...(cleanupProblem||preparation?.problem?[{label:cleanupProblem?'샌드박스 정리를 마치지 못했어요. 다음 실행 때 다시 시도해요.':'샌드박스를 준비하지 못했어요. 잠시 뒤 다시 시도해요.',enabled:false}]:preparation&&!preparation.ready?[{label:'샌드박스를 준비하고 있어요.',enabled:false}]:[]),
  {type:'checkbox',label:'Windows를 시작할 때 실행',checked:loginSetting(app,process.execPath),click:item=>{try{loginSetting(app,process.execPath,item.checked);}catch{dialog.showErrorBox('설정 오류','자동 시작 설정을 저장하지 못했어요.');}menu();}},
  {type:'separator'},{label:'종료',click:()=>void quit()}
@@ -100,7 +119,7 @@ else{
    },action==='state'));
   s.setPermissionRequestHandler((_web,_permission,callback)=>callback(false));s.setPermissionCheckHandler(()=>false);
   s.on('will-download',event=>event.preventDefault());
-  s.webRequest.onBeforeRequest((details,callback)=>{const u=details.url;const allowed=u.startsWith('data:')&&!origin||origin&&(navigation(u,origin)==='local'||u.startsWith('ws://'+new URL(origin).host+'/'));callback({cancel:!allowed});});
+  s.webRequest.onBeforeRequest((details,callback)=>{const u=details.url;const allowed=u.startsWith('data:')&&(!origin||!!waiting)||origin&&(navigation(u,origin)==='local'||u.startsWith('ws://'+new URL(origin).host+'/'));callback({cancel:!allowed});});
   state=readState(stateFile);nativeTheme.themeSource=state.theme;pendingMaximize=state.maximized;
   const primary=screen.getPrimaryDisplay(),areas=[primary,...screen.getAllDisplays().filter(d=>d.id!==primary.id)].map(d=>d.workArea);
   const colours=overlay(nativeTheme.shouldUseDarkColors);
@@ -139,9 +158,9 @@ else{
    child=spawn(join(assets,'job-guard.exe'),[String(process.pid),join(assets,'node.exe'),join(assets,'desktop/backend.mjs'),data,assets,preparation.ready?'sandbox-ready':'sandbox-pending'],{cwd:data,windowsHide:true,stdio:'pipe'});
    child.stdin.on('error',()=>{});child.stderr.resume();
    const lines=createInterface({input:child.stdout});
-   lines.on('line',line=>{const url=readyMessage(line);if(url){clearTimeout(readyTimer);origin=url;ready=true;menu();void win?.loadURL(url).catch(()=>showFailure());return;}try{const row=JSON.parse(line);if(row.type==='status'){if(Number.isSafeInteger(row.count)&&row.count>=0)background.update(row.count);else background.unknown();menu();statusReceived?.();}if(row.type==='sandbox-problem'&&typeof row.active==='boolean'){cleanupProblem=row.active;menu();}if(row.type==='failed'){clearTimeout(readyTimer);void showFailure();}}catch{}});
-   child.once('error',()=>{clearTimeout(readyTimer);void showFailure();});
-   child.once('exit',code=>{clearTimeout(readyTimer);if(updating)return;if(stopping)app.exit(code??1);else void showFailure();});
+   lines.on('line',line=>{const url=readyMessage(line);if(url){clearTimeout(readyTimer);origin=url;ready=served=true;menu();void win?.loadURL(url).catch(()=>showFailure());return;}try{const row=JSON.parse(line);if(row.type==='status'){if(Number.isSafeInteger(row.count)&&row.count>=0)background.update(row.count,programIds(row.updating));else background.unknown();menu();statusReceived?.();answers.row(row.held,row.updating);}if(row.type==='sandbox-problem'&&typeof row.active==='boolean'){cleanupProblem=row.active;menu();}if(row.type==='failed'){clearTimeout(readyTimer);void showFailure();}}catch{}});
+   child.once('error',()=>{clearTimeout(readyTimer);answers.gone();void showFailure();});
+   child.once('exit',code=>{clearTimeout(readyTimer);answers.gone();if(updating)return;if(stopping)app.exit(code??1);else void showFailure();});
   }catch{clearTimeout(readyTimer);await showFailure();}
  }).catch(()=>{dialog.showErrorBox('실행 오류',failure);app.exit(1);});
 }

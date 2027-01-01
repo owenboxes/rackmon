@@ -66,7 +66,9 @@ export async function startWorld(options:StartOptions){
   // Count from live owners, never persisted statuses (a crashed run is not active).
   const activityCount=async()=>{
     const source=projects as typeof projects&{activityCount?:()=>number};
-    return localChat.active()+await countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
+    const work=localChat.active()+await countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
+    // A CLI that is being updated is activity too. Read last, so that it matches what the caller reads next.
+    return work+(server.agentUpdates?.running().length??0);
   };
-  return{store,runtime,server,url,activityCount,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close(),stoppedModels=models.close(),stoppedChat=localChat.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;await stoppedModels;await stoppedChat;}})();}};
+  return{store,runtime,server,url,activityCount,agentUpdates:server.agentUpdates,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close(),stoppedModels=models.close(),stoppedChat=localChat.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;await stoppedModels;await stoppedChat;}})();}};
 }

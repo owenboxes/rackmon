@@ -242,6 +242,46 @@ test('the frame: its own title bar over a window that remembers its place and th
   await electron!.evaluate(({app})=>app.exit());await gone(pid);
  }finally{if(electron)await electron.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
+// A slow npm Codex in the temporary APPDATA. Every user folder is temporary and PATH holds only Windows, so no CLI of
+// this PC is found.
+const slowCodex=`const fs=require('fs'),path=require('path'),at=name=>path.join(__dirname,name);
+if(process.argv[2]==='--version')console.log('codex-cli '+(fs.existsSync(at('done'))?'999.0.1':'999.0.0'));
+else if(process.argv[2]==='update'){fs.appendFileSync(at('log'),'start '+process.pid+'\\n');
+ const wait=setInterval(()=>{if(fs.existsSync(at('go'))){clearInterval(wait);fs.writeFileSync(at('done'),'');fs.appendFileSync(at('log'),'end\\n');process.exit(0);}},100);}`;
+test('quitting while a CLI is updated waits for it and then quits by itself',{skip:process.platform!=='win32',timeout:150000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'aw-quit-update-'));let electron:Awaited<ReturnType<typeof _electron.launch>>|undefined,updater=0;
+ type Main=typeof globalThis&{asked:string[]};
+ try{
+  const bin=join(dir,'npm','node_modules','@openai','codex','bin');await mkdir(bin,{recursive:true});await writeFile(join(bin,'codex.js'),slowCodex);
+  const env={...environment(dir),USERPROFILE:dir,HOME:dir};delete (env as Record<string,string>).NODE_TEST_CONTEXT;
+  electron=await _electron.launch({executablePath:exe,env,cwd:dir});
+  const page=await electron.firstWindow();await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//,{timeout:30000});
+  await page.evaluate("localStorage.setItem('agent-world.lang','ko')");await page.goto(new URL('#settings',page.url()).href);await page.reload();
+  const row=page.locator('[data-program=codex]');await row.waitFor({timeout:60000});
+  assert.deepEqual(await page.locator('[data-program]').evaluateAll(rows=>rows.map(r=>r.getAttribute('data-program'))),['codex'],'only the fake is found');
+  await row.getByRole('button',{name:'Codex 지금 업데이트'}).click();
+  const log=()=>readFile(join(bin,'log'),'utf8').catch(()=>'');
+  for(let i=0;i<600&&!(await log()).includes('start');i++)await delay(100);
+  updater=Number(/start (\d+)/.exec(await log())![1]);assert.ok(alive(updater));
+  const app=await electron.evaluate(()=>process.pid);
+  await electron.evaluate(({dialog,app:running})=>{const state=globalThis as Main;state.asked=[];
+   dialog.showMessageBox=(async(options:{message:string})=>{state.asked.push(options.message);return {response:0,checkboxChecked:false};}) as unknown as typeof dialog.showMessageBox;running.quit();});
+  await page.getByRole('heading',{name:'Codex 업데이트 중',exact:true}).waitFor({timeout:15000});
+  assert.match(await page.textContent('body')??'',/자동으로 종료해요/);
+  // Longer than the 15 seconds the app once gave its service, with a second quit and a closed window in between.
+  await delay(8000);await electron.evaluate(({app:running,BrowserWindow})=>{running.quit();BrowserWindow.getAllWindows()[0].close();});await delay(10000);
+  assert.deepEqual([alive(app),alive(updater),(await log()).includes('end')],[true,true,false]);
+  assert.deepEqual(await electron.evaluate(()=>(globalThis as Main).asked),[],'an update alone asks nothing, and offers no way to quit anyway');
+  await writeFile(join(bin,'go'),'');
+  for(let i=0;i<600&&alive(app);i++)await delay(100);
+  assert.equal(alive(app),false,'quits by itself');
+  assert.match(await log(),/end/);
+  assert.equal(JSON.parse(await readFile(join(dir,'agent-world','agent-updates.json'),'utf8')).programs.codex.status,'updated');
+ }finally{
+  if(updater&&alive(updater))process.kill(updater);
+  await electron?.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100});
+ }
+});
 test('the packaged tests leave the Start Menu as it was',{skip:process.platform!=='win32'},async()=>{
  assert.deepEqual(await shortcuts(),shortcutsBefore);
 });

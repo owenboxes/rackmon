@@ -145,6 +145,8 @@ export function holders(program: {match: Match}, rows: ProcessRow[], scope: Scop
 
 // ---- Programs
 export type Program = {
+  /** For a program that no longer starts, when its own update command cannot run then. */
+  repair?: string;
   id: AgentProgramId; name: string;
   /** How the program is started: an executable, and a script when it runs on Node. */
   start: {file: string; args: string[]; env?: Record<string, string>};
@@ -187,7 +189,7 @@ export async function installedPrograms(): Promise<Program[]> {
     const node = nodeProgram();
     found.push({id: 'codex', name: PROGRAM_NAMES.codex, version: ['--version'], update: ['update'], manual: 'codex update',
       start: npm ? {file: node, args: [entry], env: electron(node)} : {file: native!, args: []}, inPlace: true, lookup: '@openai/codex',
-      ...(npm ? {replaceOpen: true} : {}),
+      ...(npm ? {replaceOpen: true, repair: 'npm install -g @openai/codex'} : {}),
       // The desktop app and editor extensions carry their own codex and do not count.
       match: npm ? {files: [], folders: [join(packages, 'codex'), join(packages, `codex-win32-${process.arch}`)], names: ['codex'], script: true}
         : {files: [native!], folders: [], names: ['codex']}});
@@ -206,7 +208,8 @@ export async function installedPrograms(): Promise<Program[]> {
 export function copilotProgram({file, args: [entry, ...connect]}: AcpProgram): Program {
   return {id: 'copilot', name: PROGRAM_NAMES.copilot, start: {file, args: [entry!], env: {...electron(file), COPILOT_AUTO_UPDATE: 'false'}},
     // No channel argument: it would be saved as a setting.
-    version: ['--no-auto-update', '--version'], update: ['update'], manual: 'copilot update', inPlace: false,
+    version: ['--no-auto-update', '--version'], update: ['update'], manual: 'copilot update', repair: 'npm install -g @github/copilot',
+    inPlace: false,
     lookup: '@github/copilot', connect, tested: '1.0.126',
     match: {files: [], folders: [dirname(entry!)], names: ['copilot'], script: true}};
 }
@@ -255,7 +258,10 @@ export type Options = {
   timeoutMs?: number; firstMs?: number; everyMs?: number; outsideMs?: number; appMs?: number;
 };
 type Entry = {automatic?: boolean; status?: AgentProgramStatus; reason?: AgentProgramReason | null; checkedAt?: string;
-  tried?: {target: string | null; day: string; failed?: boolean}};
+  tried?: {target: string | null; day: string; failed?: boolean};
+  /** The command that repairs the program, kept for when an update leaves it gone. */
+  repair?: string};
+const broken = (state: Entry) => state.status === 'failed' && state.reason === 'version';
 type Saved = {consent: boolean | null; programs: Partial<Record<AgentProgramId, Entry>>};
 /** An update that is due. target undefined: not looked up yet; null: the command itself finds out. */
 type Pending = {manual: boolean; target?: string | null; next: number; looked?: number; running?: boolean;
@@ -282,7 +288,9 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   const pending = new Map<AgentProgramId, Pending>();
   const versions = new Map<AgentProgramId, {value: string | null; at: number; reading?: Promise<string | null>}>();
   const closers = new Set<() => void>();
-  let closed = false, queue = Promise.resolve(), checks = Promise.resolve();
+  let closed = false, held = false, queue = Promise.resolve(), checks = Promise.resolve();
+  /** The programs whose update command is under way. */
+  const installing = new Set<AgentProgramId>();
   let retry: ReturnType<typeof setTimeout> | undefined, first: ReturnType<typeof setTimeout> | undefined, every: ReturnType<typeof setInterval> | undefined;
 
   const saved: Saved = {consent: null, programs: {}};
@@ -299,6 +307,12 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   };
   // Nobody watched the end of an update the last run left behind.
   for (const item of Object.values(saved.programs)) if (item?.status === 'updating') Object.assign(item, {status: 'unknown', reason: 'restart'});
+  // It may have left the program unable to start: each of these is looked at once.
+  const doubtful = new Set(Object.keys(saved.programs).filter(id => {
+    const state = saved.programs[id as AgentProgramId];
+    return state?.status === 'unknown' && (state.reason === 'restart' || state.reason === 'closed');
+  }) as AgentProgramId[]);
+  let verifying: Promise<void> | undefined;
   const today = () => {const date = now(); return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`.replace(/-(\d)(?!\d)/g, '-0$1');};
 
   /** No shell, no window, closed input, limited time, and at most 4 KiB read. */
@@ -328,7 +342,9 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
         if (why !== 'closed') discard();
         done({code, text, why});
       };
-      // Ending an installer half way can break the program, so an update is left to finish when the app closes.
+      // Ending an installer half way can break the program, so closing does not kill an update: it goes on if this process
+      // stays or if nothing ties it to this process. The desktop app's job object does tie it, and ends every child with
+      // the app, so the app holds new updates and waits for a running one before it quits (desktop/update-stop.ts).
       const leave = () => {why = 'closed'; if (read) killTree(child); child.unref(); finish(null);};
       const timer = setTimeout(() => {why = 'timeout'; killTree(child); fallback = setTimeout(() => finish(null), 5000);}, time);
       closers.add(leave);
@@ -380,6 +396,29 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     return value;
   }
 
+  /** Says "failed" for a program that a cut off update left unable to start. It is never repaired from here. */
+  function verify() {
+    return verifying ??= (async () => {
+      if (!doubtful.size) return;
+      const list = await programs();
+      for (const id of [...doubtful]) {
+        const program = list.find(value => value.id === id);
+        if (program && await version(program, true) === null) {
+          // Without this app a cut off update may still be running: nothing is said while the program has a process.
+          if (program.inPlace && await look(program, 'all')) continue;
+        } else if (program) {
+          doubtful.delete(id);
+          continue;
+        }
+        if (closed) return;
+        doubtful.delete(id);
+        if (installing.has(id) || pending.has(id)) continue;
+        Object.assign(entry(id), {status: 'failed', reason: 'version'});
+        save();
+      }
+    })().catch(() => {}).finally(() => {verifying = undefined;});
+  }
+
   /** null: nothing is in the way. A process of the app's own that no lease covers may stay for long. */
   async function look(program: Program, scope: Scope): Promise<Blocked | null> {
     try {
@@ -404,15 +443,24 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     if (blocked) return wait(id, item, blocked);
     if (busy(id) === 'session') return wait(id, item, ['app-session', []]);
     if (closed) return;
-    const state = entry(id), target = item.target ?? null;
-    Object.assign(state, {status: 'updating', reason: null, tried: {target, day: today()}});
+    // No await between this and the note in "installing": who holds and then reads running() misses no start.
+    if (held) return gate.open(id);
+    installing.add(id);
+    try {await install(program, item, before);}
+    finally {installing.delete(id);}
+  }
+  async function install(program: Program, item: Pending, before: string | null) {
+    const {id} = program, state = entry(id), target = item.target ?? null;
+    Object.assign(state, {status: 'updating', reason: null, repair: program.repair ?? program.manual, tried: {target, day: today()}});
+    doubtful.delete(id);
     // Kept before the start, so that a restart does not repeat it today. Without the note there is no update.
     save();
     const result = await execute(program, program.update, {time: timeoutMs});
     if (closed || result.why === 'closed') return;
     const after = result.why === 'start' ? before : await version(program, true);
-    const reason: AgentProgramReason | null = result.why ? result.why : result.code !== 0 ? 'exit' : after === null ? 'version'
-      : program.connect && !await connects(program) ? 'connect' : null;
+    // A program that no longer starts is said first, whatever the command reported.
+    const reason: AgentProgramReason | null = result.why !== 'start' && after === null ? 'version' : result.why ? result.why
+      : result.code !== 0 ? 'exit' : program.connect && !await connects(program) ? 'connect' : null;
     if (closed) return;
     Object.assign(state, {reason, checkedAt: now().toISOString(),
       status: reason === 'timeout' ? 'unknown' : reason ? 'failed' : before !== after ? 'updated' : 'latest'});
@@ -422,7 +470,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   }
   async function attempt(id: AgentProgramId) {
     const item = pending.get(id);
-    if (!item || Date.now() < item.next) return;
+    if (!item || held || Date.now() < item.next) return;
     const program = (await programs()).find(value => value.id === id);
     if (!program || !item.manual && (saved.consent !== true || entry(id).automatic === false)) {
       pending.delete(id);
@@ -437,7 +485,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
       if (closed || pending.get(id) !== item) return;
       if (blocked) return wait(id, item, blocked);
     }
-    if (closed || pending.get(id) !== item) return;
+    if (closed || held || pending.get(id) !== item) return;
     const app = busy(id);
     if (app === 'session') return wait(id, item, ['app-session', []]);
     gate.drain(id);
@@ -449,7 +497,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
   }
   function schedule() {
     clearTimeout(retry);
-    if (closed || !pending.size) return;
+    if (closed || held || !pending.size) return;
     const next = Math.min(...[...pending.values()].map(item => item.next));
     retry = setTimeout(() => void pump(), Math.max(1, next - Date.now()));
     retry.unref();
@@ -471,10 +519,15 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     });
   }
   async function lookForNew() {
+    await verify();
     if (closed || saved.consent !== true) return;
     for (const program of await programs()) {
       const {id} = program, state = entry(id);
-      if (state.automatic === false || pending.has(id)) continue;
+      // Still in doubt whether it starts: nothing runs on it until that is known.
+      if (state.automatic === false || pending.has(id) || doubtful.has(id)) continue;
+      // A program that does not start is the user's to repair: no update runs on it by itself.
+      if (broken(state) && await version(program, true) === null) continue;
+      if (broken(state)) Object.assign(state, {status: 'unchecked', reason: null});
       let target: string | null = null;
       if (program.lookup) {
         target = await latest(program.lookup);
@@ -504,20 +557,42 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
 
   return {
     check,
+    /** The programs whose update command is under way. */
+    running: () => [...installing],
+    /** Held: no update starts; a running one finishes. Released: the waiting ones go on. */
+    hold(value: boolean) {
+      if (held === value) return;
+      held = value;
+      if (!held) return void pump();
+      clearTimeout(retry);
+      for (const [id, item] of pending) if (!item.running) gate.open(id);
+    },
     ids: async () => (await programs()).map(program => program.id),
     async view(): Promise<AgentUpdatesView> {
-      return {consent: saved.consent, programs: await Promise.all((await programs()).map(async program => {
+      await verify();
+      const list = await programs();
+      // A program that an update removed is no longer found, and still gets its row.
+      const lost = (Object.entries(saved.programs) as [AgentProgramId, Entry][])
+        .filter(([id, state]) => broken(state) && state.repair && !list.some(program => program.id === id))
+        .map(([id, state]) => ({id, name: PROGRAM_NAMES[id], version: null, available: null, checkedAt: state.checkedAt ?? null,
+          status: 'failed' as const, reason: 'version' as const, holders: [], automatic: state.automatic !== false,
+          openUpdate: false, untested: false, manual: state.repair!, removed: true}));
+      const found = await Promise.all(list.map(async program => {
         const {id} = program, state = saved.programs[id] ?? {};
         // The program is not started while it is being replaced.
         const current = pending.get(id)?.running ? versions.get(id)?.value ?? null : await version(program, false);
         const item = pending.get(id);
+        // Repaired since: the failure is not repeated.
+        const dead = broken(state) && current === null, fixed = broken(state) && current !== null;
         return {id, name: program.name, version: current, available: item?.target ?? null, checkedAt: state.checkedAt ?? null,
-          status: item ? item.running ? 'updating' as const : 'waiting' as const : state.status ?? 'unchecked',
-          reason: item ? item.running ? null : item.reason ?? null : state.reason ?? null,
+          status: item ? item.running ? 'updating' as const : 'waiting' as const : fixed ? 'unchecked' as const : state.status ?? 'unchecked',
+          reason: item ? item.running ? null : item.reason ?? null : fixed ? null : state.reason ?? null,
           holders: item && !item.running ? item.holders ?? [] : [], automatic: state.automatic !== false,
           openUpdate: !!(program.replaceOpen && item && !item.running && item.reason === 'outside'),
-          untested: !!(program.tested && current && current !== program.tested), manual: program.manual};
-      }))};
+          untested: !!(program.tested && current && current !== program.tested),
+          manual: dead ? program.repair ?? program.manual : program.manual};
+      }));
+      return {consent: saved.consent, programs: [...found, ...lost]};
     },
     async consent(automatic: boolean) {
       saved.consent = automatic;
@@ -544,6 +619,7 @@ export function createAgentUpdates({file, programs = installedPrograms, processe
     replaceable: async (id: AgentProgramId) => (await programs()).some(program => program.id === id && !!program.replaceOpen),
     start() {
       if (closed || every) return;
+      void verify();
       first = setTimeout(() => void check(), firstMs);
       every = setInterval(() => void check(), everyMs);
       first.unref(); every.unref();

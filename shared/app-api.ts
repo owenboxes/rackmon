@@ -132,7 +132,7 @@ export type AgentProgramReason = 'app-task' | 'app-session' | 'outside' | 'proce
  * updated now although they use it. */
 export type AgentProgramView = {id: AgentProgramId; name: string; version: string | null; available: string | null;
   checkedAt: string | null; status: AgentProgramStatus; reason: AgentProgramReason | null; holders: string[];
-  automatic: boolean; untested: boolean; manual: string; openUpdate: boolean};
+  automatic: boolean; untested: boolean; manual: string; openUpdate: boolean; removed?: boolean};
 /** consent null: not asked yet, so nothing happens by itself. */
 export type AgentUpdatesView = {consent: boolean | null; programs: AgentProgramView[]};
 export type AgentUpdatesAction = {action: 'consent'; automatic: boolean}

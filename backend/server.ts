@@ -61,7 +61,7 @@ export interface SupervisorHandle {
   state:SupervisorState; actions:SupervisorActions|null; requests:SupervisorRequests|null;
   userApproval:UserApproval; userChoice:UserChoice;
 }
-export type WorldServer = Server & {readonly userApproval:UserApproval;readonly userChoice:UserChoice;readonly supervisorActions:SupervisorActions|null;readonly supervisorRequests:SupervisorRequests|null;supervisorState():SupervisorState;supervisorReady():Promise<void>;updateProjectRoot():Promise<string|null>;supervisorFor(projectId:string|null):SupervisorHandle|null};
+export type WorldServer = Server & {readonly agentUpdates:AgentUpdates|undefined;readonly userApproval:UserApproval;readonly userChoice:UserChoice;readonly supervisorActions:SupervisorActions|null;readonly supervisorRequests:SupervisorRequests|null;supervisorState():SupervisorState;supervisorReady():Promise<void>;updateProjectRoot():Promise<string|null>;supervisorFor(projectId:string|null):SupervisorHandle|null};
 const validProjectId=(id:string)=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$(?![\s\S])/i.test(id);
 function scopedFile(file:string,projectId:string|null){
   if(projectId===null)return file;
@@ -569,7 +569,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   server.on('close',shutdown);
   if(runtime){attachRuntimeSockets(server,runtime,token);server.on('listening',()=>runtime.configureHookUrl(`http://127.0.0.1:${(server.address() as {port:number}).port}`));}
   return Object.defineProperties(server,{
-    userApproval:{value:compatibilityApproval},userChoice:{get:()=>compatibilitySlot()?.resource?.userChoice??unavailableChoice},
+    agentUpdates:{value:updates},userApproval:{value:compatibilityApproval},userChoice:{get:()=>compatibilitySlot()?.resource?.userChoice??unavailableChoice},
     supervisorActions:{get:()=>compatibilitySlot()?.resource?.actions??null},supervisorRequests:{get:()=>compatibilitySlot()?.requests??null},
     supervisorState:{value:()=>({...compatibilitySlot()?.state??ambiguous})},supervisorReady:{value:()=>evaluating ?? Promise.resolve()},
     supervisorFor:{value:(projectId:string|null)=>{
