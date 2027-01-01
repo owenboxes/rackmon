@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,mkdir,writeFile,readdir} from 'node:fs/promises';
+import {mkdtemp,rm,mkdir,writeFile,readdir,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {RuntimeManager} from '../backend/runtime.js';
@@ -16,7 +16,7 @@ test('seat reuse chooses the longest idle personal chat and refuses busy or head
  assert.equal(idleChatSeat(rows,[1]),'old');assert.equal(idleChatSeat(rows.slice(0,2),[1]),undefined);
 });
 test('a thirteenth chat prepares the oldest idle personal seat, keeps busy seats and replays the key',async()=>{
- const dir=await mkdtemp(join(tmpdir(),'aw-chat-seat-'));
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'aw-chat-seat-')));
  const runtime=new RuntimeManager({layoutFile:join(dir,'layout.json'),defaultCwd:dir,providers:[{id:'codex',name:'Codex',file:process.execPath,args:[]}],usageLimits:{spawn:()=>{throw Error('fake limits');}},onboarding:{gate:false}});
  try{
   await runtime.initialize();const state=runtime as any,stopped:number[]=[];

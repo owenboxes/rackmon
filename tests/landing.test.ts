@@ -62,6 +62,8 @@ for (const autocrlf of ['false', 'true']) test(`바뀐 것을 모두 모아 합�
   s.put('win.txt', 'x\r\ny\r\n');
   s.git(['-c', 'core.autocrlf=false', 'add', 'win.txt']);
   s.put('run.sh', '#!/bin/sh\n');
+  // Where git reads the mode from the disk (not on Windows), a file committed as a program must be one, or it counts as changed.
+  chmodSync(join(s.repo, 'run.sh'), 0o755);
   s.git(['add', 'run.sh']);
   s.git(['update-index', '--chmod=+x', 'run.sh']);
   s.git(['commit', '-qm', 'base']);
@@ -94,7 +96,7 @@ for (const autocrlf of ['false', 'true']) test(`바뀐 것을 모두 모아 합�
     assert.equal(s.get('committed.txt', path).trim(), 'c');
     return {ok: true};
   });
-  assert.equal(result.status, 'passed');
+  assert.equal(result.status, 'passed', JSON.stringify(result));
   assert.equal(result.status === 'passed' && result.commit, checked);
   assert.equal(s.git(['rev-parse', 'main']), checked);
   assert.equal(s.git(['status', '--porcelain']), '');

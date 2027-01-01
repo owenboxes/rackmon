@@ -209,6 +209,7 @@ export interface LocalModelOptions {
   ollama?: string; lmstudio?: string; huggingFace?: string | null;
   gpu?: () => Promise<Gpu | null>; memory?: () => number; freeMemory?: () => number | null; diskFree?: () => Promise<number | null>;
   installed?: (server: 'ollama' | 'lmstudio') => boolean;
+  platform?: NodeJS.Platform;
 }
 type Saved = {name: string; state: DownloadView['state']; done: number; total: number | null; reason: string | null};
 type State = {downloads: Record<string, Saved>; measured: Record<string, {digest: string; size: number | null; view: Measured}>};
@@ -228,7 +229,7 @@ const listed = (key: string) => MODEL_CATALOG.find(m => keyOf(m.id) === key);
 export function createLocalModels(options: LocalModelOptions) {
   const {data, ollama = OLLAMA, lmstudio = LMSTUDIO, memory = totalmem, organisations = () => [], busy = () => 0,
     installed = installedServer, huggingFace = HUGGING_FACE} = options;
-  const room: Room = {gpu: options.gpu, freeMemory: options.freeMemory};
+  const room: Room = {gpu: options.gpu, freeMemory: options.freeMemory, platform: options.platform};
   const gpu = short(3000, options.gpu ?? readGpu), disk = options.diskFree ?? freeDisk;
   const stateFile = join(data, 'state.json'), likesFile = join(data, 'likes.json');
   const closing = new AbortController(), deleting = new Set<string>(), testErrors = new Map<string, string>();

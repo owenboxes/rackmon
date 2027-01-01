@@ -1,7 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer,request,type IncomingHttpHeaders,type IncomingMessage,type ServerResponse} from 'node:http';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createConversationApi} from '../backend/conversation-api.js';
@@ -154,7 +154,8 @@ test('topic uses 24 code points, normalized redacted user text and only a single
  }
  const controls=await fixture(t,[row()],{forward:async()=>ok(' \u0001 \n foo\t\tbar  ')});
  assert.equal((await controls.call(`/${id(1)}/topic`)).data.topic,'foo bar');
- const dir=await mkdtemp(join(tmpdir(),'conversation-topic-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ // Session records behind a link are refused, and macOS temporary folders sit behind one.
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'conversation-topic-')));t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=join(dir,'projects','fixture',id(1001)+'.jsonl');await mkdir(dirname(file),{recursive:true});
  await writeFile(file,JSON.stringify({type:'user',message:{content:'sk-proj-'+'a'.repeat(50)}})+'\n');
  const real=await fixture(t,[row()],{forward:options=>readSessionHistory({...options,roots:{claude:dir,codex:undefined}})});
@@ -212,7 +213,7 @@ test('topic detects changed or deleted rows after reading and does not cache eit
 });
 
 test('history joins real JSONL sessions chronologically with stable entry keys and no overlaps',async t=>{
- const dir=await mkdtemp(join(tmpdir(),'conversation-history-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'conversation-history-')));t.after(()=>rm(dir,{recursive:true,force:true}));
  const roots={claude:join(dir,'claude'),codex:join(dir,'codex')};
  const old=join(roots.claude,'projects','fixture',id(11)+'.jsonl'),recent=join(roots.codex,'sessions','2026','11','30','rollout-2026-11-30T00-00-00-'+id(13)+'.jsonl');
  for(const file of [old,recent])await mkdir(dirname(file),{recursive:true});
@@ -325,7 +326,7 @@ test('history admits four concurrent valid requests without waiting and returns 
 });
 
 test('world server preserves Host, Origin and desk history behavior and APIs never launch or rewrite metadata reads',async t=>{
- const dir=await mkdtemp(join(tmpdir(),'conversation-server-')),layoutFile=join(dir,'workplace.json'),metadata=join(dir,'conversations.json');
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'conversation-server-'))),layoutFile=join(dir,'workplace.json'),metadata=join(dir,'conversations.json');
  t.after(()=>rm(dir,{recursive:true,force:true}));
  const roots={claude:join(dir,'claude'),codex:join(dir,'codex')};
  const desks=[{id:0,x:0,z:0,provider:'claude-code',projectCwd:dir,claudeSessionId:id(1001)}];

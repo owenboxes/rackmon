@@ -293,7 +293,10 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
   // A goal opens a line in the project's repository, so the folder has to be one.
   const git = (...args: string[]) => execFileSync('git', args, {cwd: repo, stdio: 'ignore', windowsHide: true});
   git('init', '-q');
-  git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', 'start');
+  // The app commits as the user of this repository; a build machine has no name of its own.
+  git('config', 'user.name', 't');
+  git('config', 'user.email', 't@localhost');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
   const landingDir = await mkdtemp(join(tmpdir(), 'aw-models-landing-'));
   const goals = createGoalApi({repo, runner: () => runner, ask, landingDir});
   const server = createServer((req, res) => void goals.request(req, res, req.url!, 'token'));
@@ -307,7 +310,7 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const made = await fetch(url + '/api/goals', {method: 'POST', headers: {'X-Agent-World-Token': 'token', Origin: url, 'Content-Type': 'application/json'},
     body: JSON.stringify({tenant: 'tenant:main', text: '기능을 만들어 주세요', check: ['node', '--test']})});
-  assert.equal(made.status, 202);
+  assert.equal(made.status, 202, await made.clone().text());
   for (let i = 0; i < 500 && !ran; i++) await delay(10);
   assert.ok(ran, 'the task never reached the runner');
   assert.deepEqual(Object.fromEntries(Object.entries(used).map(([cli, models]) => [cli, [...models]])),
