@@ -1,0 +1,58 @@
+# Builds the mac app and tries it on a real mac. Started by hand, or by a push to the mac-test branch only
+# (workflow_dispatch needs this file on the default branch first). It uses no secrets and can only read.
+name: macos
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-test]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - name: Type check
+        run: |
+          npm run typecheck
+          npm --prefix desktop run typecheck
+      - name: Tests for the mac parts
+        working-directory: desktop
+        run: node ../node_modules/tsx/dist/cli.mjs --test tests/mac.test.ts tests/mac-guard.test.ts tests/mac-guard-real.test.ts tests/frame.test.ts tests/policy.test.ts tests/background.test.ts tests/folder.test.ts tests/update-quit.test.ts tests/icon.test.ts
+      - name: Build the app (dmg and zip, signed ad-hoc)
+        run: npm --prefix desktop run package
+      - name: Inspect the app
+        run: npm --prefix desktop run inspect
+      - name: Open the app, ask its service, and kill it
+        working-directory: desktop
+        run: node ../node_modules/tsx/dist/cli.mjs tests/mac-smoke.ts
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-${{ matrix.arch }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/latest-mac.yml
+          if-no-files-found: warn

@@ -22,6 +22,14 @@ export function loginSetting(app:Login,path:string,enabled?:boolean){
  if(enabled!==undefined)app.setLoginItemSettings({...options,openAtLogin:enabled});
  return enabled??app.getLoginItemSettings(options).openAtLogin;
 }
+interface MacLogin {getLoginItemSettings():{openAtLogin:boolean;status?:string};setLoginItemSettings(options:{openAtLogin:boolean}):void}
+// macOS may leave a login item off without an error (an unsigned app, or approval still to be given), so what it says
+// afterwards is what is shown. problem: the user asked for it and it is not on.
+export function macLoginSetting(app:MacLogin,enabled?:boolean){
+ if(enabled!==undefined)app.setLoginItemSettings({openAtLogin:enabled});
+ const {openAtLogin,status}=app.getLoginItemSettings(),on=openAtLogin&&status!=='requires-approval';
+ return {on,problem:enabled===true&&!on};
+}
 // Entries made before the app set its own id are named after Electron. The same entry moves to today's name once,
 // and only if it starts this very exe: a copy of the app elsewhere never takes it over.
 export const OLD_LOGIN_NAME='electron.app.Electron';

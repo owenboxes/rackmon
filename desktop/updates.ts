@@ -9,7 +9,7 @@ export function newerStable(next:string,current:string){
 }
 export class Updates{
  value:UpdateState;
- constructor(current:string,private driver:{check:()=>Promise<Release|null>;download:()=>Promise<void>;verify:()=>Promise<void>;install:()=>Promise<boolean>},private save:(automatic:boolean)=>Promise<void>,automatic=true){this.value={current,automatic,phase:'idle'};}
+ constructor(current:string,private driver:{check:()=>Promise<Release|null>;download:()=>Promise<void|'elsewhere'>;verify:()=>Promise<void>;install:()=>Promise<boolean>},private save:(automatic:boolean)=>Promise<void>,automatic=true){this.value={current,automatic,phase:'idle'};}
  async state(automatic?:boolean){if(automatic!==undefined){await this.save(automatic);this.value={...this.value,automatic};}return this.value;}
  async automatic(){if(this.value.automatic)await this.check(false);}
  async check(manual=true){
@@ -22,7 +22,11 @@ export class Updates{
  async download(){
   if(!['available','failed'].includes(this.value.phase)||!this.value.version)return this.value;
   this.value={...this.value,phase:'downloading',progress:0,code:undefined};
-  try{await this.driver.download();this.value={...this.value,phase:'downloaded',progress:100};}catch{this.value={...this.value,phase:'failed',code:'download-failed'};}return this.value;
+  try{
+   // 'elsewhere': the user was sent to get it themselves (a mac), so there is nothing here to install.
+   if(await this.driver.download()==='elsewhere')this.value={...this.value,phase:'available',progress:undefined};
+   else this.value={...this.value,phase:'downloaded',progress:100};
+  }catch{this.value={...this.value,phase:'failed',code:'download-failed'};}return this.value;
  }
  progress(percent:number){if(this.value.phase==='downloading'&&Number.isFinite(percent))this.value={...this.value,progress:Math.max(0,Math.min(100,percent))};}
  async install(){
