@@ -72,5 +72,7 @@ jobs:
         with:
           node-version: 26
       - run: npm ci
+      # npm unpacks node-pty's helper without the right to run; desktop/build.ts does the same for the app.
+      - run: chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper
       - name: Every test of the service and the screens
         run: npx tsx --test $(ls tests/*.test.ts | awk "NR%2==${{ matrix.half }}")
