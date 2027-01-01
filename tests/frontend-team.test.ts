@@ -325,7 +325,7 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
 
 test('team dictionary has matching Korean and English keys and omits always-visible extra agent lines', () => {
   assert.deepEqual(Object.keys(teamWords.en).sort(), Object.keys(teamWords.ko).sort());
-  for (const removed of ['extraTopOnly', 'extraContainerOnly', 'extraCoordOnly', 'extraAdvisorOnly', 'extraWorkerOnly']) {
+  for (const removed of ['extraTopOnly', 'extraContainerOnly', 'extraCoordOnly', 'extraAdvisorOnly', 'extraWorkerOnly', 'view', 'rack', 'graphView', 'effort']) {
     assert.equal(removed in teamWords.ko, false, removed);
   }
 });

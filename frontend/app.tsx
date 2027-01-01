@@ -38,10 +38,10 @@ const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:n
 
 const phoneWords = dict({
   menu: '메뉴', openMenu: '목록 열기', closeMenu: '목록 닫기',
-  backToGraph: '그래프로 돌아가기', agentPanel: '선택한 세션',
+  backToGraph: '흐름으로 돌아가기', agentPanel: '선택한 세션',
 }, {
   menu: 'Menu', openMenu: 'Open menu', closeMenu: 'Close menu',
-  backToGraph: 'Back to graph', agentPanel: 'Selected session',
+  backToGraph: 'Back to flow', agentPanel: 'Selected session',
 });
 
 // A narrow desktop window keeps the desktop frame.

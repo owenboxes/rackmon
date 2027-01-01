@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {chromium, type Browser, type Page} from 'playwright-core';
 import {buildUi} from '../frontend/build.js';
 import {createClient} from '../frontend/core/client.js';
-import {easyWiring, type Wiring} from '../frontend/patch/logic.js';
+import {addReview, easyWiring, emptyWiring, setUpper, type Wiring} from '../frontend/patch/logic.js';
 import type {GoalView, OrgView, TaskView} from '../shared/app-api.js';
 import {resolvePatch, type ResolvedPatch} from '../shared/patch.mjs';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
@@ -103,10 +103,10 @@ test('the working team is chosen at first and follows the work until the user ch
   await detail(page, 'docs').getByText('문서를 쓰고 있습니다.').waitFor();
 
   // Chosen by the user: later reads leave it.
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await detail(page, 'web').waitFor();
   docsWorks = false;
-  await node(page, 'docs 설정').click();
+  await node(page, 'docs').click();
   await detail(page, 'docs').waitFor();
   await task(page, 'guide 작업').getByText('대기', {exact: false}).first().waitFor();
   await page.waitForTimeout(3600);
@@ -128,10 +128,10 @@ test('a session opened on the default team keeps that team when the work moves o
   await detail(page, 'web').waitFor();
   assert.equal(await input.inputValue(), '적는 중');
   // Choosing another box closes the session; the text is still there when it is opened again.
-  await node(page, 'docs 설정').click();
+  await node(page, 'docs').click();
   await detail(page, 'docs').waitFor();
   assert.equal(await page.locator('.rn-panel').count(), 0);
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await task(page, 'api 작업').getByRole('button', {name: /web-1/}).click();
   assert.equal(await input.inputValue(), '적는 중');
 });
@@ -143,23 +143,28 @@ test('the order on screen is title, what needs the user, the map, then the chose
   const top = async (selector: string) => (await page.locator(selector).boundingBox())!.y;
   const order = [await top('[data-screen=run] h1'), await top('[data-screen=run] .ask'), await top('.rn-graph'), await top('.rn-detail')];
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  // Colour and words together, next to the map.
-  const chip = page.locator('.rn-graph .rn-chips').getByRole('button', {name: /web/});
-  await chip.getByText('확인 필요', {exact: false}).waitFor();
-  assert.equal(await chip.locator('.st.wait').count(), 1);
+  // Colour and words together, inside the team's own box; nothing is left under the map.
+  const state = card(page, 'web').locator('.fl-state .st.wait');
+  assert.equal(await state.innerText(), '확인 필요');
+  assert.equal(await page.locator('.rn-chips').count(), 0);
+  assert.equal(await page.locator('.fl-card-add').count(), 0);
+  // The state is heard with the team's name.
+  const described = await node(page, 'web').getAttribute('aria-describedby');
+  assert.equal(await page.locator(`[id="${described}"]`).innerText(), '확인 필요');
   assert.equal(await page.locator('.fl-box.working').count(), 0, 'teal only while something works');
   await shot(page, 'needs-user-light');
   await page.getByRole('button', {name: '바뀐 내용 보고 결정'}).click();
   await page.locator('.rn-panel').getByRole('button', {name: '승인', exact: true}).waitFor();
 });
 
-test('a failed team says so in words by the map', {skip}, async t => {
+test('a failed team says so in words in its box', {skip}, async t => {
   const {page, go} = await open(t, 'failed', {theme: 'dark'});
   await go('broken');
   await detail(page, 'web').waitFor();
-  const chips = page.locator('.rn-chips');
-  assert.equal(await chips.getByRole('button', {name: /web/}).locator('.st.fail').innerText(), '실패');
-  await chips.getByRole('button', {name: /docs/}).click();
+  assert.equal(await card(page, 'web').locator('.st.fail').innerText(), '실패');
+  assert.equal(await page.locator('.rn-chips').count(), 0);
+  // Pressing on the words chooses the team, as anywhere else on its card.
+  await card(page, 'docs').locator('.fl-state .st.fail').click({force: true});
   await detail(page, 'docs').waitFor();
   await shot(page, 'failed-dark');
 });
@@ -175,30 +180,60 @@ test('the way taken is lit and the classifier says why', {skip}, async t => {
   await go('run');
   await detail(page, 'web').waitFor();
   assert.ok(await page.locator('.fl-line.passed').count() > 0);
-  // The work went through the coordinator, so the "one person, direct" box of the same team is not lit, chosen or not.
-  const border = (selector: string) => page.locator(selector).evaluate(e => {const s = getComputedStyle(e); return [s.borderColor, s.boxShadow];});
-  const [teal] = await border('.fl-box.card.working');
-  assert.notEqual((await border('.fl-box.direct'))[0], teal);
-  await node(page, '난이도 설정').click();
+  // The work went through the coordinator, so the "one person, direct" box of the same team is not lit.
+  assert.equal(await page.locator('.fl-box.card.working').count(), 1);
+  assert.equal(await page.locator('.fl-box.direct.working').count(), 0);
+  assert.equal(await page.locator('.fl-box.direct .st').count(), 0);
+  // A paused task asks for a look before the word for working does; the teal marks still say it works.
+  assert.equal(await card(page, 'web').locator('.fl-state .st').innerText(), '잠시 멈춤');
+  await node(page, '난이도').click();
   await detail(page, '난이도').waitFor();
-  const [color, shadow] = await border('.fl-box.direct');
-  assert.notEqual(color, teal);
-  assert.equal(shadow, 'none');
   const why = detail(page, '난이도');
   await why.getByText('여러 부분이 얽혀 있습니다.').waitFor();
   await why.getByText('어려움 → 코디네이터').waitFor();
   await shot(page, 'difficulty-split-light');
-  await node(page, '쉬움 갈래 설정').click();
+  await node(page, '쉬움').click();
   await detail(page, '난이도').getByText('여러 부분이 얽혀 있습니다.').waitFor();
-  await node(page, '목표 설정').click();
+  await node(page, '목표').click();
   await page.locator('.rn-detail').getByText('run 목표').waitFor();
-  await node(page, '합치기 설정').click();
+  await node(page, '합치기').click();
   await detail(page, '합치기').getByText('api 작업').waitFor();
   // The coordinator box is the top coordinator's panel, with its order box.
-  await node(page, '코디네이터 설정').click();
+  await node(page, '코디네이터').click();
   await page.locator('.rn-detail').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
   await page.locator('.rn-detail').getByText('이 작업 전체에 적용됩니다').waitFor();
 });
+
+for (const [size, width, height, lang] of [['desktop', 1280, 900, 'ko'], ['phone', 390, 844, 'ko'], ['desktop-en', 1280, 900, 'en']] as const) {
+  test(`work that went to one person is marked and read in the direct box, ${size}`, {skip}, async t => {
+    let saved: ResolvedPatch | undefined;
+    const {fake, page, go} = await open(t, 'working', {width, height, lang}, {change: goal => {
+      if (goal.id !== 'goal:g-run') return;
+      goal.wiring = saved!;
+      goal.route = [{module: 'classify:difficulty', name: '난이도', branch: 'easy', branchName: '쉬움', to: 'team:web', reason: '한 곳만 고칩니다.'}];
+    }});
+    saved = wiring(await teamsOf(fake.url), easyWiring('team:web', 'ko'));
+    await go('run');
+    await page.locator('.rn-detail .rn-task').first().waitFor();
+    assert.equal(await page.locator('.fl-box.direct.working').count(), 1);
+    assert.equal(await page.locator('.fl-box.card.working, .fl-box.card .fl-agent.working, .fl-box.card .st').count(), 0);
+    const direct = page.locator('.fl-box.direct');
+    assert.equal(await direct.locator('.st').innerText(), lang === 'ko' ? '잠시 멈춤' : 'Paused');
+    // The three lines stand whole inside the box.
+    const cut = await direct.evaluate(box => {
+      const frame = box.getBoundingClientRect();
+      return [...box.children].map(line => {
+        const r = line.getBoundingClientRect();
+        return {name: line.className, height: r.height, needs: line.scrollHeight,
+          out: r.top < frame.top - .5 || r.bottom > frame.bottom + .5 || line.scrollHeight > line.clientHeight + 1};
+      });
+    });
+    assert.equal(cut.length, 3);
+    assert.deepEqual(cut.filter(line => line.out), [], JSON.stringify(cut));
+    await direct.scrollIntoViewIfNeeded();
+    await shot(page, 'direct-route-' + size);
+  });
+}
 
 test('a split task shows where it went and came from, a team below stays reachable, and reviews are said', {skip}, async t => {
   let saved: ResolvedPatch | undefined;
@@ -220,7 +255,7 @@ test('a split task shows where it went and came from, a team below stays reachab
   // The split task runs nothing itself, so its part's team stands for the work.
   await detail(page, 'docs').waitFor();
   assert.equal(await page.locator('.fl-box.working').count(), 0, 'a split task runs nothing itself');
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await task(page, 'api 작업').getByRole('button', {name: /설명 쓰기/}).click();
   await detail(page, 'docs').waitFor();
   const part = task(page, '설명 쓰기');
@@ -232,10 +267,93 @@ test('a split task shows where it went and came from, a team below stays reachab
   await part.getByText('통과', {exact: true}).waitFor();
   assert.equal(await part.locator('.st.done').count(), 0, 'a passed review is not a success yet');
   // Whether the map draws the team below or not, it can be chosen.
-  await node(page, 'web 설정').click();
+  await node(page, 'web').click();
   await page.locator('.rn-chips, .fl-map').getByRole('button', {name: /^docs/}).first().click();
   await detail(page, 'docs').waitFor();
   await shot(page, 'split-review-light');
+});
+
+/** The shadows of a box: teal inside says it works, a ring standing apart outside says it is chosen. */
+const marks = (page: Page, name: string) => card(page, name).evaluate(e => {
+  const s = getComputedStyle(e);
+  return {inside: s.boxShadow.includes('inset'), ring: /0px 0px 0px 4px/.test(s.boxShadow), border: s.borderColor};
+});
+for (const theme of ['light', 'dark'] as const) test(`chosen and working are marked in different ways, ${theme}`, {skip}, async t => {
+  const {page, go} = await open(t, 'working', {theme});
+  await go('run');
+  await detail(page, 'web').waitFor();
+  const both = await marks(page, 'web'), plain = await marks(page, 'docs');
+  assert.deepEqual([both.inside, both.ring], [true, true], 'chosen and working');
+  assert.deepEqual([plain.inside, plain.ring], [false, false], 'neither');
+  await node(page, 'docs').click();
+  await detail(page, 'docs').waitFor();
+  const working = await marks(page, 'web'), chosen = await marks(page, 'docs');
+  assert.deepEqual([working.inside, working.ring], [true, false], 'working only');
+  assert.deepEqual([chosen.inside, chosen.ring], [false, true], 'chosen only');
+  assert.notEqual(chosen.border, working.border);
+  await shot(page, 'chosen-and-working-' + theme);
+  // The keyboard's own ring stays outside the mark of the chosen box.
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  const focus = await node(page, 'docs').evaluate(e => {const s = getComputedStyle(e, '::after'); return [s.outlineStyle, parseFloat(s.outlineOffset)];});
+  assert.deepEqual(focus, ['solid', 5]);
+});
+
+test('a team the map does not draw keeps its state under the map', {skip}, async t => {
+  let saved: ResolvedPatch | undefined;
+  const {fake, page, go} = await open(t, 'working', {}, {change: goal => {
+    if (goal.id !== 'goal:g-run') return;
+    goal.wiring = saved!;
+    goal.tasks.push({...goal.tasks[0]!, id: 'task:gone', team: 'team:gone', title: '옛 과제', status: 'failed', agents: []});
+  }});
+  saved = wiring(await teamsOf(fake.url), emptyWiring());
+  await go('run');
+  await detail(page, 'web').waitFor();
+  const chips = page.locator('.rn-graph .rn-chips');
+  assert.equal(await chips.getByRole('button').count(), 1);
+  assert.equal(await chips.getByRole('button', {name: /gone/}).locator('.st.fail').innerText(), '실패');
+  await chips.getByRole('button', {name: /gone/}).click();
+  await task(page, '옛 과제').waitFor();
+});
+
+for (const direction of ['across', 'down'] as const) test(`a review box opens its records and a team below its tasks, ${direction}`, {skip}, async t => {
+  let saved: ResolvedPatch | undefined, review = '';
+  const {fake, page, go} = await open(t, 'working', {direction}, {change: goal => {
+    if (goal.id !== 'goal:g-run') return;
+    goal.wiring = saved!;
+    const api = goal.tasks.find(x => x.id === 'task:api')!;
+    const verdict = {module: review, name: '검토', agent: 'antigravity' as const, model: 'gemini-3.6-flash'};
+    const part = {...api, id: 'task:api_s_doc', team: 'team:docs', title: '설명 쓰기', parent: 'task:api', container: false, status: 'running' as const,
+      agents: [{role: 'role:docs-1', cli: 'claude' as const, model: 'claude-sonnet-5-6', status: 'working' as const, doing: '설명을 씁니다.'}]};
+    const split = {...api, parts: [part.id], agents: [], status: 'running' as const, reviews: [
+      {...verdict, round: 1, decision: 'back' as const, reason: '시험이 빠졌습니다.'}, {...verdict, round: 2, decision: 'pass' as const, reason: '시험을 넣었습니다.'}]};
+    goal.tasks = [split, part];
+  }});
+  const keys = ['team:web', 'team:docs'];
+  const patch = addReview(setUpper(emptyWiring(), keys, 'team:docs', 'team:web'), keys, ['team:web'], {name: '검토', agent: 'antigravity'}).wiring;
+  review = patch.modules[0]!.id;
+  saved = wiring(await teamsOf(fake.url), patch);
+  await go('run');
+  await detail(page, 'docs').waitFor();
+  // The team below works; the way down to it and the way the result was sent back are drawn over.
+  assert.deepEqual(await page.locator('.fl-box.card.working').evaluateAll(list => list.map(e => e.getAttribute('aria-label'))), ['docs']);
+  assert.equal(await card(page, 'docs').locator('.st.work').innerText(), '진행 중');
+  assert.ok(await page.locator('.fl-line.back.passed').count() > 0);
+  assert.ok(await page.locator('.fl-line.passed:not(.back)').count() > 0);
+  // Nothing says a review is going on right now, so its box is never drawn as busy.
+  assert.equal(await page.locator('.fl-box.review.working').count(), 0);
+  await shot(page, 'review-and-below-' + direction);
+  await node(page, '검토').click();
+  const box = detail(page, '검토');
+  await box.getByText('1번째 검토').waitFor();
+  await box.getByText('시험이 빠졌습니다.').waitFor();
+  await box.getByText('2번째 검토').waitFor();
+  await box.getByText('시험을 넣었습니다.').waitFor();
+  await shot(page, 'review-records-' + direction);
+  await node(page, 'docs').click();
+  await detail(page, 'docs').waitFor();
+  await task(page, '설명 쓰기').getByText('설명을 씁니다.').waitFor();
+  assert.equal(await page.locator('.rn-chips').count(), 0);
 });
 
 test('an old goal draws the default wiring, also when the team settings cannot be read', {skip}, async t => {
@@ -243,7 +361,7 @@ test('an old goal draws the default wiring, also when the team settings cannot b
   await page.route('**/api/projects/*/org', route => route.fulfill({status: 500, json: {error: '요청 처리 실패', code: 'INTERNAL'}}));
   await go('run');
   await page.locator('[data-screen=run]').getByText('요청 처리 실패').waitFor();
-  await node(page, '코디네이터 설정').waitFor();
+  await node(page, '코디네이터').waitFor();
   await card(page, 'web').waitFor();
   await card(page, 'docs').waitFor();
   await task(page, 'api 작업').getByRole('button', {name: /web-1/}).waitFor();

@@ -4,7 +4,7 @@ const hasBatchim = (name: string) => /copilot$/i.test(name.trim());
 const eun = (name: string) => name + (hasBatchim(name) ? '은' : '는');
 
 export const words = dict({
-  title: '팀 구성', back: '뒤로', presets: '구성 고르기', view: '보기', rack: '랙', graphView: '그래프', taskLimits: '과제 한도', totalLimits: '전체 한도',
+  title: '팀 구성', back: '뒤로', presets: '구성 고르기', taskLimits: '과제 한도', totalLimits: '전체 한도',
   settings: '선택한 칸의 설정', more: '자세히', deleteTeam: '팀 삭제', setOnProject: '프로젝트 화면에서 정하기', noTaskLimits: '정한 과제 한도가 없습니다.',
   coordinatorText: '목표를 과제로 나누어 팀에 맡깁니다. 프로젝트마다 하나입니다.', undecided: '정하지 않음',
   leaveTitle: '저장하지 않고 나갈까요?', leaveBody: '바꾼 내용은 사라집니다.', leaveAction: '나가기',
@@ -22,7 +22,7 @@ export const words = dict({
   lowerTeams: (names: string) => `아래 팀: ${names}`, hasLower: '아래 팀이 있어 다른 팀 아래로 옮길 수 없습니다.',
   upperNoLead: (name: string) => `${name} (Claude 코디네이터 없음)`, upperIsLower: (name: string) => `${name} (아래 팀)`,
   nameOf: (name: string) => `${name} 이름`, nameOptional: '이름 (선택)',
-  defaultModel: (model: string) => `기본값 (${model})`, details: '세부 설정', effort: '노력',
+  defaultModel: (model: string) => `기본값 (${model})`, details: '세부 설정',
   missing: (name: string) => `${name}: 이 PC에 설치되어 있지 않아 고를 수 없습니다.`, notInstalled: '설치되지 않음', notHere: '이 PC에 설치되어 있지 않습니다. 다른 AI를 고르거나 삭제하세요.',
   memory: (n: number, gb: number) => `컨테이너 ${n}개를 함께 돌리려면 빈 메모리가 약 ${gb}GB 필요합니다`,
   nextWork: '바꾼 내용은 다음 작업부터 적용됩니다.', save: '저장', saving: '저장하는 중…',
@@ -64,7 +64,7 @@ export const words = dict({
   noCommandsNote: (names: string) => `${eun(names)} 명령을 실행할 수 없어 시험은 앱의 검사 단계에서만 돌아갑니다.`,
   codingWarn: (passed: number, runs: number) => `코딩 팀에는 권하지 않습니다. 작은 코딩 과제 대부분(${runs}번 중 ${passed}번만 성공)을 통과하지 못했습니다.`,
 }, {
-  title: 'Team setup', back: 'Back', presets: 'Presets', view: 'View', rack: 'Rack', graphView: 'Graph', taskLimits: 'Task limits', totalLimits: 'Overall limits',
+  title: 'Team setup', back: 'Back', presets: 'Presets', taskLimits: 'Task limits', totalLimits: 'Overall limits',
   settings: 'Settings of the chosen box', more: 'More', deleteTeam: 'Delete team', setOnProject: 'Set on the project screen', noTaskLimits: 'No task limit is set.',
   coordinatorText: 'Splits what you ask for into tasks for the teams. A project has one.', undecided: 'Not set',
   leaveTitle: 'Leave without saving?', leaveBody: 'Your changes will be lost.', leaveAction: 'Leave',
@@ -82,7 +82,7 @@ export const words = dict({
   lowerTeams: names => `Teams below: ${names}`, hasLower: 'It has teams below, so it cannot move below another team.',
   upperNoLead: name => `${name} (no Claude coordinator)`, upperIsLower: name => `${name} (is a team below)`,
   nameOf: name => `${name} name`, nameOptional: 'Name (optional)',
-  defaultModel: model => `default (${model})`, details: 'Details', effort: 'Effort',
+  defaultModel: model => `default (${model})`, details: 'Details',
   missing: name => `${name} cannot be chosen: it is not installed on this PC.`, notInstalled: 'not installed', notHere: 'Not installed on this PC. Pick another AI or remove this agent.',
   memory: (n, gb) => `Running ${n} container(s) together needs about ${gb} GB free memory`,
   nextWork: 'Changes apply from the next work.', save: 'Save', saving: 'Saving…',

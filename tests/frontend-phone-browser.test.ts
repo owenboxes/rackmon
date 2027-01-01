@@ -328,7 +328,7 @@ test('work screen on phone: map above the chosen team, picked agent opens over s
     // Tap an agent -> overlay opens over screen with Back button, focus enters overlay.
     const builder = page.getByRole('group', {name: 'api 작업', exact: true}).getByRole('button', {name: /web-1/});
     await builder.tap();
-    const backBtn = page.getByRole('button', {name: /그래프로 돌아가기/});
+    const backBtn = page.getByRole('button', {name: /흐름으로 돌아가기/});
     await backBtn.waitFor();
     const panelPos = await page.locator('.rn-panel').evaluate(e => ({
       position: getComputedStyle(e).position,
@@ -336,7 +336,7 @@ test('work screen on phone: map above the chosen team, picked agent opens over s
     }));
     assert.equal(panelPos.position, 'fixed', 'picked agent panel opens over the screen');
     assert.ok(panelPos.rect.width >= 380, `panel fills screen width: ${panelPos.rect.width}`);
-    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('그래프로 돌아가기')), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('흐름으로 돌아가기')), true);
     assert.equal(await fitsNoSideScroll(page), '');
     assert.deepEqual(await checkTouchAndInputs(page), []);
     await shot(page, '13-run-overlay-390-ko-dark');
@@ -355,7 +355,7 @@ test('work screen on phone: map above the chosen team, picked agent opens over s
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('web-1')), true);
 
     // The coordinator box shows its panel under the map, not over the screen.
-    await page.locator('.rn-graph').getByRole('button', {name: '코디네이터 설정', exact: true}).tap();
+    await page.locator('.rn-graph').getByRole('button', {name: '코디네이터', exact: true}).tap();
     await page.locator('.rn-detail').getByRole('heading', {name: '최상위 코디네이터'}).waitFor();
     assert.equal(await page.locator('.rn-panel').count(), 0);
     assert.equal(await backBtn.count(), 0);
@@ -368,7 +368,7 @@ test('work screen on phone: map above the chosen team, picked agent opens over s
     const {page, go} = await open(t, 'needs-user', {width: 360, height: 740, lang: 'en', theme: 'light'});
     await go(runHash('approve'));
     await page.getByRole('button', {name: 'See the changes and decide'}).tap();
-    const backBtn = page.getByRole('button', {name: /Back to graph/});
+    const backBtn = page.getByRole('button', {name: /Back to flow/});
     await backBtn.waitFor();
     await page.locator('.rn-panel .rn-diff').waitFor();
     assert.equal(await fitsNoSideScroll(page), '');
@@ -395,7 +395,7 @@ test('work screen on phone: map above the chosen team, picked agent opens over s
     await page.setViewportSize({width: 844, height: 390});
     assert.equal(await fitsNoSideScroll(page), '');
     await page.locator('.rn-task .rn-node').first().tap();
-    await page.getByRole('button', {name: /그래프로 돌아가기/}).waitFor();
+    await page.getByRole('button', {name: /흐름으로 돌아가기/}).waitFor();
     assert.equal(await fitsNoSideScroll(page), '');
     await shot(page, '15-run-overlay-landscape-844x390-ko-dark');
   }

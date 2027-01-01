@@ -29,10 +29,44 @@ test('the ways that were taken are drawn over', () => {
   assert.ok(taken > 0 && taken < count(draw(), 'fl-line'), `${taken}`);
 });
 
-test('a working team and a working agent are marked, also where the team works directly', () => {
-  const html = draw({working: {teams: new Set(['team:web']), agents: new Set(['role:web-1'])}});
-  const marked = withClass(html, 'working');
-  assert.deepEqual(marked.map(x => x.split(' ').find(c => ['card', 'direct', 'fl-agent'].includes(c))).sort(), ['card', 'direct', 'fl-agent']);
+/** Which of the team's two boxes (its card and its "one person, direct" box) and agents are drawn as busy. */
+const busy = (passed?: {module: string; branch: string}[]) => withClass(draw({passed, working: {teams: new Set(['team:web']), agents: new Set(['role:web-1'])}}), 'working')
+  .map(x => x.split(' ').find(c => ['card', 'direct', 'fl-agent'].includes(c))).sort();
+
+test('a team drawn twice is busy only on the side the work went', () => {
+  assert.deepEqual(busy([{module: 'classify:difficulty', branch: 'easy'}]), ['direct']);
+  assert.deepEqual(busy([{module: 'classify:difficulty', branch: 'hard'}]), ['card', 'fl-agent']);
+  // Without a record of the way, the card stands for the team.
+  assert.deepEqual(busy(), ['card', 'fl-agent']);
+});
+
+test('a team\'s state is said in its box, on the side the work went', () => {
+  const state = (team: string) => team === 'team:web' ? {kind: 'wait' as const, text: '확인 필요'} : undefined;
+  const boxes = (html: string) => [...html.matchAll(/data-box="([^"]*)"/g)].map(m => m[1]!);
+  /** The box each state stands in: the last box opened before it. */
+  const where = (html: string) => [...html.matchAll(/<span class="st wait">확인 필요<\/span>/g)]
+    .map(m => boxes(html.slice(0, m.index)).at(-1));
+  assert.deepEqual(where(draw({state})), ['team:web']);
+  assert.deepEqual(where(draw({state, passed: [{module: 'classify:difficulty', branch: 'hard'}]})), ['team:web']);
+  assert.deepEqual(where(draw({state, passed: [{module: 'classify:difficulty', branch: 'easy'}]})).map(id => id?.split('@')[0]), ['direct']);
+  assert.equal(count(draw(), 'st'), 0);
+});
+
+test('a map that only shows names its boxes without "settings"; the team screen\'s keeps it', () => {
+  const labels = (html: string) => [...html.matchAll(/aria-label="([^"]*)"/g)].map(m => m[1]!);
+  const shown = labels(draw({onSelect: () => {}}));
+  assert.deepEqual(shown.filter(x => x.includes('설정')), []);
+  for (const name of ['목표', '난이도', '쉬움', '코디네이터', 'web', '쉬움 · web (한 명이 바로)', '합치기']) assert.ok(shown.includes(name), name + ' / ' + shown.join(', '));
+  const edited = labels(draw({onSelect: () => {}, onAddAgent: () => {}}));
+  for (const name of ['web 설정', '난이도 설정', '쉬움 갈래 설정']) assert.ok(edited.includes(name), name);
+});
+
+test('a way back that was taken does not light the way a goal without a classifier never recorded', () => {
+  const wiring = addReview(emptyWiring(), ['team:web', 'team:docs'], ['team:web'], {name: '검토', agent: 'antigravity'}).wiring;
+  const review = wiring.modules[0]!.id;
+  const taken = withClass(draw({wiring, passed: [{module: review, branch: 'back'}]}), 'passed');
+  assert.ok(taken.length > 0);
+  assert.ok(taken.every(x => x.split(' ').includes('back')), taken.join(' / '));
 });
 
 const three = [...teams, {key: 'team:api', name: 'api', agents: [{key: 'role:api-1', name: 'api-1', coord: false}]}];

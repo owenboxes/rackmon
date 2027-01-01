@@ -34,6 +34,8 @@ export type LayoutOptions = {
   vertical?: boolean;
   /** Buttons at least 44px. */
   touch?: boolean;
+  /** What closes a card: the "+ agent" button, or on a map that only shows, a line for the team's state. */
+  foot?: 'add' | 'state';
 };
 
 export const wayId = (module: string, branch: string) => `way|${module}|${branch}`;
@@ -44,14 +46,16 @@ export function readWay(id: string): {module: string; branch: string} | null {
 
 // ---- Team cards
 const TEAM_WIDTH = 152, LINES = 4;
+/** What a "one person, direct" box grows by where it may say the team's state as a third line. */
+const STATED = 8;
 /** The heights of the parts of a card; the map draws with the same ones. */
-export const cardParts = (touch: boolean) => ({pad: 5, head: touch ? 44 : 24, line: 18, plus: touch ? 44 : 22, note: 16});
+export const cardParts = (touch: boolean) => ({pad: 5, head: touch ? 44 : 24, line: 18, plus: touch ? 44 : 22, note: 16, state: 18});
 /** How many agents are named; past four lines the last one says how many more there are. */
 export const namedAgents = (agents: number) => agents > LINES ? LINES - 1 : agents;
-function cardHeight(team: TeamCard, note: boolean, touch: boolean) {
+function cardHeight(team: TeamCard, note: boolean, touch: boolean, foot: 'add' | 'state') {
   const part = cardParts(touch);
   // Two of padding and two of border.
-  return 2 * part.pad + 2 + part.head + (note ? part.note : 0) + Math.min(team.agents, LINES) * part.line + part.plus;
+  return 2 * part.pad + 2 + part.head + (note ? part.note : 0) + Math.min(team.agents, LINES) * part.line + (foot === 'add' ? part.plus : part.state);
 }
 
 // ---- The tree of the work
@@ -118,7 +122,7 @@ type Unit = {key: string; size: Size; c: number; before: number; after: number};
 const union = <T,>(lists: readonly (readonly T[])[]) => [...new Set(lists.flat())];
 const allSubs = (list: readonly {subs?: string[] | undefined}[]) => list.every(x => x.subs) ? union(list.map(x => x.subs!)) : undefined;
 
-export function layoutFlow(wiring: Wiring, teams: TeamCard[], {vertical = false, touch = false}: LayoutOptions = {}): Flow {
+export function layoutFlow(wiring: Wiring, teams: TeamCard[], {vertical = false, touch = false, foot = 'add'}: LayoutOptions = {}): Flow {
   const keys = teams.map(t => t.key), pairs = lowerOf(wiring), chains = reviewChains(wiring, keys);
   // One level only, as the rules have it: what breaks it is drawn as an ordinary team.
   const below = new Map([...pairs].filter(([t, u]) => keys.includes(t) && keys.includes(u) && !pairs.has(u)));
@@ -141,7 +145,7 @@ export function layoutFlow(wiring: Wiring, teams: TeamCard[], {vertical = false,
     const upper = below.get(key);
     if (upper !== undefined && reachedUp.has(upper)) lowers.set(upper, [...lowers.get(upper) ?? [], key]);
   }
-  const lowerSize = (key: string): Size => ({w: TEAM_WIDTH, h: cardHeight(team(key), true, touch)});
+  const lowerSize = (key: string): Size => ({w: TEAM_WIDTH, h: cardHeight(team(key), true, touch, foot)});
   /** Where the teams below stand, after the card of their team at c. Returns the end of the room they take. */
   const stack = (upper: string, c: number, edge: number): {units: Unit[]; from: number; to: number} => {
     const units = (lowers.get(upper) ?? []).map(key => unit(key, lowerSize(key), chainOf(key).length > 0));
@@ -157,7 +161,7 @@ export function layoutFlow(wiring: Wiring, teams: TeamCard[], {vertical = false,
   for (const leaf of leaves) if (leaf.to === 'team') {
     const kind = carded.has(leaf.team!) ? 'direct' as const : 'card' as const;
     carded.add(leaf.team!);
-    direct.set(leaf, {kind, size: {w: TEAM_WIDTH, h: kind === 'card' ? cardHeight(team(leaf.team!), true, touch) : touch ? 48 : 46}});
+    direct.set(leaf, {kind, size: {w: TEAM_WIDTH, h: kind === 'card' ? cardHeight(team(leaf.team!), true, touch, foot) : (touch ? 48 : 46) + (foot === 'state' ? STATED : 0)}});
   }
 
   // The group: cards whose results pass the same reviews share one way out, and teams with teams below come last.
@@ -179,7 +183,7 @@ export function layoutFlow(wiring: Wiring, teams: TeamCard[], {vertical = false,
         const placed: Unit[] = [], made: [number, number][] = [];
         let deepest: {c: number; reviewed: boolean} | null = null;
         for (const key of block.keys) {
-          const size = {w: TEAM_WIDTH, h: cardHeight(team(key), false, touch)};
+          const size = {w: TEAM_WIDTH, h: cardHeight(team(key), false, touch, foot)};
           const card: Unit = {key, size, c: at + cross(size) / 2, before: cross(size) / 2, after: cross(size) / 2};
           placed.push(card);
           at += cross(size);

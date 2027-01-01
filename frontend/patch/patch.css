@@ -20,9 +20,11 @@
 .fl-map button.fl-box:hover,.fl-map .fl-box.card:hover{background:var(--hover)}
 .fl-map .fl-box.pick{border:1px dashed var(--warn)}
 .fl-map .fl-box.bad{border-color:var(--bad)}
-.fl-map .fl-box.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--field)}
-.fl-map .fl-box.bad.on{border-color:var(--bad);box-shadow:inset 0 0 0 1px var(--bad)}
-.fl-map .fl-box.working{border-color:var(--on);box-shadow:0 0 0 1px var(--on)}
+/* Chosen: a second border standing apart, outside the box. Working: teal, doubled inwards. A box can be both. */
+.fl-map .fl-box.on{border-color:var(--ink);box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ink);background:var(--field)}
+.fl-map .fl-box.bad.on{border-color:var(--bad)}
+.fl-map .fl-box.working{border-color:var(--on);box-shadow:inset 0 0 0 1px var(--on)}
+.fl-map .fl-box.working.on{box-shadow:inset 0 0 0 1px var(--on),0 0 0 2px var(--bg),0 0 0 4px var(--ink)}
 .fl-title,.fl-note{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fl-title{font-size:13px;font-weight:600}
 .fl-note{font-size:10.5px;color:var(--mute)}
@@ -33,10 +35,16 @@
 .fl-map button.fl-card-name::after{content:"";position:absolute;inset:0;border-radius:7px}
 .fl-map button.fl-card-name:focus-visible{outline:none}
 .fl-map button.fl-card-name:focus-visible::after{outline:2px solid var(--on);outline-offset:1px}
+/* The keyboard's ring goes round the second border. */
+.fl-map button.fl-box.on:focus-visible{outline-offset:4px}
+.fl-map .fl-box.card.on button.fl-card-name:focus-visible::after{outline-offset:5px}
 .fl-map .fl-box.card>.fl-note{flex:none;text-align:center}
 .fl-agent{display:block;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;line-height:18px}
 .fl-agent.more{color:var(--mute)}
 .fl-agent.working{color:var(--on);font-weight:600}
+.fl-state{display:block;flex:none;max-width:100%;overflow:hidden;text-align:center}
+.fl-state .st{font-size:11.5px}
+.fl-box.card>.fl-state{line-height:18px}
 .fl-map .fl-card-add{position:relative;z-index:1;flex:none;width:100%;min-height:0;padding:0;font-size:11.5px;color:var(--mute);text-align:center;border-radius:5px}
 .fl-loose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 @media(max-width:779px),(max-height:500px){
