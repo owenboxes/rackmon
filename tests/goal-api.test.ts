@@ -140,6 +140,21 @@ test('a per-task check can only narrow the goal check to files', () => {
     assert.throws(() => narrow(bad), /check/);
 });
 
+test('goal view exposes the saved wiring and rule route', async t => {
+  const f = await fixture(t, {tasks: [work('price')]});
+  const org: any = organisation();
+  org.tenants[0].patch = {version: 1, modules: [{id: 'classify:test', kind: 'classify', name: '길 고르기',
+    branches: [{id: 'work', name: '개발', hint: ''}], by: {type: 'rule', rules: [{branch: 'work', words: ['기능']}]}}],
+    cables: [{from: 'goal', to: 'classify:test'}, {from: 'classify:test', out: 'work', to: 'coordinator'}, {from: 'coordinator', to: 'team:price'}]};
+  await writeFile(join(f.repo, 'data/org/org.json'), JSON.stringify(org));
+  const id = await f.start(), result = await f.settled(id, 'done');
+  assert.equal(result.wiring.cables[0].to, 'classify:test');
+  assert.deepEqual(result.route.map((r: any) => [r.module, r.branch, r.to]), [['classify:test', 'work', 'coordinator']]);
+  assert.ok(result.route[0].reason);
+  assert.equal(f.fake.asked.filter(a => a.properties.includes('tasks')).length, 1);
+  assert.equal(f.fake.runs.length, 1);
+});
+
 test('goal routes need the token, the app origin, JSON and known fields', async t => {
   const f = await fixture(t);
   const body = {tenant: 'tenant:main', text: '기능', check: ['node', '--test']};

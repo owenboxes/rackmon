@@ -20,7 +20,7 @@ export function roleModel(role: object, cli: keyof Models, policy?: ModelPolicy)
   // Nothing chose an effort: the CLI keeps the one it has been run with so far.
   return {model: modelArg ?? model, ...(effortArg && source.effort !== 'app' ? {effort: effortArg as Effort} : {})};
 }
-export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string; effort?: string}, prompt: string, schema: object) => Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
+export type Ask = (who: {role: string; cli: 'claude'|'antigravity'|'opencode'; model: string; effort?: string}, prompt: string, schema: object) => Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
 type Options = {
   spawn?: (file: string, args: string[], options: SpawnOptions) => ChildProcess;
   executable?: (cli: Cli) => Promise<string | null>;

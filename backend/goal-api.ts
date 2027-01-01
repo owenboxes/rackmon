@@ -5,7 +5,8 @@ import {join} from 'node:path';
 import type {Audit, Judge, TeamRunner} from './agent-runner.js';
 import {createApprovals} from './approval-flow.js';
 import {createAuditor} from './auditor.js';
-import {createCoordinator, redact, type Approve, type Command, type Coordinator, type Ended, type HostRunner, type LandingPort, type Project} from './coordinator.js';
+import * as classify from './classify.js';
+import {createCoordinator, redact, type Approve, type Classifier, type Command, type Coordinator, type Ended, type HostRunner, type LandingPort, type Project} from './coordinator.js';
 import {LandingError} from './landing.js';
 import {draftAndStore, findCandidates, loadLessons, selectLessons} from './lesson-flow.js';
 import {readOrg, saveOrg} from './org-store.js';
@@ -19,7 +20,7 @@ import {validateRun, type RunRecord} from '../shared/run-usage.mjs';
 type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'patch' | 'apply' | 'checkApplied' | 'changes' | 'recordAudit' | 'order' | 'model'>;
 export type ProjectSettings = {instructions?: string; setup?: string[] | null; check?: string[] | null};
 // host: the runner of teams without a container. landingDir holds the works' folders, outside the repository.
-type Deps = {repo: string; data?:string; runner: () => Runner; ask?: Ask; project?: Project; host?: HostRunner;
+type Deps = {classifier?: (signal: AbortSignal) => Classifier; prepareModel?: (model: string) => Promise<{name: string; context: number}>; repo: string; data?:string; runner: () => Runner; ask?: Ask; project?: Project; host?: HostRunner;
   landing?: LandingPort; landingDir?: string; command?: Command; settings?: () => ProjectSettings | undefined};
 class Reply extends Error {constructor(readonly status: number, message: string, readonly code?: ErrorCode) {super(message);}}
 const DIFF_LIMIT = 200_000;
@@ -48,7 +49,7 @@ const refused = (error: unknown) => {
     : /작업 중인|실행 중|이미 |기다리|결과와 다릅니다|커밋|조직 설정 파일이 없어|이어갈 수 없|저장하지 않은|마무리하는|git 저장소/.test(message) ? 409 : 400, message);
 };
 
-export function createGoalApi({repo, data=join(repo,'data'), runner, ask, project, host, landing, landingDir, command, settings}: Deps) {
+export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'data'), runner, ask, project, host, landing, landingDir, command, settings}: Deps) {
   const orgFile = join(data, 'org', 'org.json'), lessonsFile = join(data, 'lessons.json');
   const approvalsFile = join(data, 'approvals.jsonl'), shutdown = new AbortController();
   const fileExists = (path: string) => existsSync(join(repo, path));
@@ -146,7 +147,8 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
       dirty.clear();
     }, 50);
   };
-  const coordinator: Coordinator = createCoordinator({repo, data, ask: ask ?? createAsk({signal: shutdown.signal}), approve, readOrg,
+  const coordinator: Coordinator = createCoordinator({classifier: classifier ?? (signal => ({...classify,
+    localAsk: classify.createLocalAsk({prepare: prepareModel, signal: AbortSignal.any([signal, shutdown.signal])})})), repo, data, ask: ask ?? createAsk({signal: shutdown.signal}), approve, readOrg,
     lessons, ended, policy, changed, host, landing, landingDir, command, ...(project ? {project} : {}),
     settings: () => settings?.() ?? {}, runner: {
       run: (task, resume) => runner().run(task, resume),
@@ -213,7 +215,7 @@ export function createGoalApi({repo, data=join(repo,'data'), runner, ask, projec
     const resets = goal.tasks.flatMap(t => t.wait?.code === 'account-limit' ? [t.wait.resetsAt] : []);
     const limit = resets.length ? {resetsAt: resets.filter((at): at is number => at !== null).sort((a, b) => a - b)[0] ?? null}
       : status === 'stopped' && tasks.some(t => t.status === 'stopped' && /한도/.test(t.reason ?? '')) ? {resetsAt: null} : null;
-    return {id: goal.id, status, text: goal.text, question: tasks.some(t => t.status === 'needs-user') ? null : goal.question,
+    return {...(goal.wiring ? {wiring: goal.wiring} : {}), ...(goal.route ? {route: goal.route} : {}), id: goal.id, status, text: goal.text, question: tasks.some(t => t.status === 'needs-user') ? null : goal.question,
       summary: goal.summary, reason: goal.reason??(status==='running'?tasks.find(t=>t.status==='running'&&t.reason)?.reason??null:null), cost: {usd: Number(usd.toFixed(12)), tokens, partial}, tasks,
       queued: status === 'queued' ? tasks.find(t => t.queued)?.queued ?? null : null, hold: goal.hold, orders: goal.orders, limit};
   }

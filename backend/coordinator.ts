@@ -16,6 +16,7 @@ import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
 import type {OrderView, QueueInfo} from '../shared/app-api.js';
 import {appendRun, count, emptyUsage, positive, priceUsage, row as record, totalTokens, type RunRecord} from '../shared/run-usage.mjs';
 import {validateModelId, type ModelPolicy} from '../shared/model-settings.mjs';
+import {resolvePatch, reachableTeams, coordinatorTeams, type Classify, type ResolvedPatch} from '../shared/patch.mjs';
 import {effectiveLimits, type Org, type Team} from '../shared/org.mjs';
 
 export type Goal = {id: string; tenant: string; text: string; check: string[]; limits?: Task['limits']};
@@ -68,7 +69,16 @@ export type Project = {
   ready: () => void; files: (base: string) => string[];
   head?: () => string; sources?: (base: string) => Map<string, string>;
 };
+export type Classifier = {
+  classifyPrompt: (input: {text: string; answers?: {question: string; answer: string}[]; branches: Classify['branches']; files?: string[]}) => string;
+  classifySchema: (branches: Classify['branches']) => object;
+  readChoice: (value: unknown, branches: Classify['branches']) => {branch: string; reason: string};
+  chooseByRule: (text: string, rules: {branch: string; words: string[]}[], branches: Classify['branches']) => {branch: string; reason: string};
+  localAsk: Ask;
+};
+type Route = {module: string; name: string; branch: string; branchName: string; to: string; reason: string};
 type Deps = {
+  classifier?: (signal: AbortSignal) => Classifier;
   repo: string; data?:string; ask: Ask; runner: GoalRunner; approve: Approve; host?: HostRunner;
   landing?: LandingPort; landingDir?: string; command?: Command;
   settings?: () => {instructions?: string; setup?: string[] | null};
@@ -99,6 +109,7 @@ type Row = {
   runId?: string; restarts?: number;
 };
 type State = Goal & {
+  wiring?: ResolvedPatch; route?: Route[]; routing?: string[]; direct?: boolean;
   base: string; order: number;
   status: 'running' | 'needs-user' | 'done' | 'unchecked' | 'failed' | 'stopped';
   reason?: string; question?: string; summary?: string; notice?: string;
@@ -278,7 +289,7 @@ export function landingFolder(repo: string, storage: string) {
 
 export function createCoordinator({repo, data:storage=join(repo,'data'), ask, runner, host, approve, readOrg, lessons, ended, policy,
   project = repository(repo), landing: injected, landingDir, command = runCommand, settings, changed,
-  sleep = (ms, signal) => delay(ms, undefined, {signal})}: Deps) {
+  classifier, sleep = (ms, signal) => delay(ms, undefined, {signal})}: Deps) {
   const dir = join(storage, 'goals');
   let made = injected;
   const landing = () => made ??= new Landing({repo, dir: landingDir ?? landingFolder(repo, storage), project: hex(resolve(repo).toLowerCase()).slice(0, 12)});
@@ -322,6 +333,8 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   function view(state: State) {
     const job = jobs.get(state.id), lost = state.status === 'running' && !job;
     return {
+      ...(state.wiring ? {wiring: structuredClone(state.wiring)} : {}),
+      ...(state.route ? {route: structuredClone(state.route)} : {}),
       id: state.id, tenant: state.tenant, text: state.text, status: lost ? 'stopped' as const : state.status,
       reason: lost ? '앱이 종료되어 멈췄습니다. 재개하세요.' : state.reason ?? state.notice ?? null,
       question: state.question ?? null, summary: state.summary ?? null,
@@ -349,6 +362,23 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     if (tenant.topCoordinator.agent === 'codex') throw Error('Codex는 최상위 코디네이터를 맡을 수 없습니다.');
     return tenant;
   };
+  function wiredOrg(org: Org, state: State, planning = false): Org {
+    if (state.wiring === undefined) return org;
+    const wiring = state.wiring, tenant = tenantOf(org, state.tenant);
+    if (!wiring || wiring.errors || !Array.isArray(wiring.teams) || !Array.isArray(wiring.modules) || !Array.isArray(wiring.cables) ||
+      wiring.cables.some(c => !c || typeof c.normal !== 'boolean'))
+      throw Error('저장한 배선의 팀을 찾을 수 없습니다. 배선을 확인하세요.');
+    const normal = !wiring.modules.length && wiring.cables.every(c => c.normal);
+    if (!normal && wiring.teams.some(id => !tenant.teams.some(t => t.id === id))) throw Error('저장한 배선의 팀을 찾을 수 없습니다. 배선을 확인하세요.');
+    // A normal snapshot keeps its original team ids for validation, while execution uses today's teams.
+    const saved = {...tenant, teams: wiring.teams.map(id => tenant.teams.find(t => t.id === id) ?? {id, name: id, owns: [], members: []})};
+    const expanded = resolvePatch({version: wiring.version, modules: wiring.modules,
+      cables: wiring.cables.filter(c => !c.normal).map(({normal, ...c}) => c)}, saved);
+    if (expanded.errors || JSON.stringify(expanded) !== JSON.stringify(wiring)) throw Error('저장한 배선을 읽을 수 없습니다. 배선을 확인하세요.');
+    if (normal) return org;
+    const allowed = planning ? coordinatorTeams(wiring) : reachableTeams(wiring);
+    return {...org, tenants: org.tenants.map(t => t.id === state.tenant ? {...t, teams: t.teams.filter(team => allowed.includes(team.id))} : t)};
+  }
   const members = (team: Team) => [...team.coordinator ? [team.coordinator] : [], ...team.members];
   const runnerOf = (r: Row) => r.container !== false ? runner : host;
   const peek = (r: Row) => {
@@ -384,13 +414,15 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   // Every model call made for a goal is counted and recorded, also the ones that failed.
   async function measured(j: Job, who: Parameters<Ask>[0], prompt: string, schema: object, seen?: (run: RunRecord) => void, invoke: Ask = ask) {
     const state = j.state;
+    if (halted(j)) return {ok: false as const, reason: j.paused ?? '사용자가 정지했습니다.'};
     const started = Date.now(), startedAt = new Date(started).toISOString();
     let answer: Awaited<ReturnType<Ask>>;
     try {answer = await invoke(who, prompt, schema);}
     catch {answer = {ok: false, reason: '최상위 코디네이터를 호출하지 못했습니다.'};}
     const reported = record(answer.ok ? answer.usage : undefined), usage = emptyUsage();
     for (const key of Object.keys(usage) as (keyof typeof usage)[]) if (count(reported[key])) usage[key] = reported[key];
-    const cost = positive(reported.usd) ? {usd: reported.usd, usdSource: 'cli' as const} : priceUsage(who.model, usage, startedAt);
+    const cost = who.cli === 'opencode' ? {usd: 0, usdSource: 'local' as const}
+      : positive(reported.usd) ? {usd: reported.usd, usdSource: 'cli' as const} : priceUsage(who.model, usage, startedAt);
     const tokens = totalTokens(usage);
     state.usage.calls++;
     state.usage.tokens += tokens ?? 0;
@@ -470,7 +502,9 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       `\n[사용자의 목표]\n${state.text}` + (rules ? `\n\n[프로젝트 지침]\n${rules}` : '') +
       answered(state) +
       data('팀', teams) + data(`저장소 파일 이름${cut ? ` (${cut}개는 생략)` : ''}`, shown) + (notes ? data('이전 교훈', notes) : '') +
-      (lost.length ? '\n\n[다시 계획] 아래 실패하거나 멈춘 부분을 대신할 과제만 보내세요. 끝난 과제의 결과는 이미 파일에 반영되어 있고 after에 쓸 수 없습니다.' +
+      (lost.length && state.direct ? '\n\n[다시 계획] 바로 보낸 과제가 실패했습니다. 목표 전체를 처음부터 계획하세요. coverage에 모든 요구를 적으세요.' +
+        data('실패한 과제', lost.map(r => ({title: r.title, reason: r.reason}))) : '') +
+      (lost.length && !state.direct ? '\n\n[다시 계획] 아래 실패하거나 멈춘 부분을 대신할 과제만 보내세요. 끝난 과제의 결과는 이미 파일에 반영되어 있고 after에 쓸 수 없습니다.' +
         data('끝난 과제', state.rows.filter(r => r.status === 'done').map(r => ({title: r.title, owns: r.owns}))) +
         data('대신할 과제', lost.map(r => ({title: r.title, team: r.team, owns: r.owns, status: r.status, reason: r.reason}))) : '') +
       (state.errors.length ? data('직전 답의 오류. 고쳐서 다시 보내세요', state.errors) : '');
@@ -510,13 +544,50 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     });
   }
 
+  async function validateTasks(state: State, org: Org, body: Record<string, unknown>) {
+    const errors: string[] = [], checks = new Map<string, string[]>();
+    // checkPlan knows no per-task check, so it is taken out and checked here.
+    if (Array.isArray(body.tasks)) {
+      const files = project.files(state.base);
+      body.tasks = body.tasks.map(value => {
+        const {check, ...task} = record(value);
+        try {
+          const own = narrowedCheck(check, state.check, files, Array.isArray(task.owns) ? task.owns.map(String) : []);
+          if (own) checks.set(String(task.id), own);
+        } catch (error) {errors.push(`${scrub(task.id, 60)}: ${plain(error, '과제의 check를 확인하세요.')}`);}
+        return task;
+      });
+    }
+    const result = checkPlan(org, state.tenant, body);
+    if (!result.ok) return {errors: [...errors, ...planErrors(tenantOf(org, state.tenant).teams, body.tasks, result.errors)], added: [] as Row[]};
+    for (const task of result.plan.tasks) {
+      const team = tenantOf(org, state.tenant).teams.find(t => t.id === task.team)!;
+      for (const agent of task.agents) if (!members(team).some(m => m.id === agent.role && m.kind !== 'advisor'))
+        errors.push(`${scrub(task.title, 80)}: 팀에 없는 역할입니다(${scrub(agent.role, 60)}).`);
+      // Only the app writes its own folder.
+      if (task.owns.some(path => /^data(\/|$)/i.test(path))) errors.push(`${scrub(task.title, 80)}: data 폴더는 담당할 수 없습니다.`);
+    }
+    if (errors.length) return {errors, added: [] as Row[]};
+    const added = await rows(state, org, result.plan.tasks, state.round === 1, checks);
+    for (const r of added) {
+      try {
+        if (r.container) await configuredTask(repo, build(state, r), storage);
+        else {
+          const task = await hosted(state, r, build(state, r));
+          for (const a of [...task.agents, ...(task.coordinator ? [task.coordinator] : [])]) if (!validateModelId(a.cli, a.model).ok) throw Error('에이전트와 모델 이름을 확인하세요.');
+        }
+      } catch (error) {errors.push(`${r.title}: ${plain(error, '과제 설정을 확인하세요.')}`);}
+    }
+    return {errors, added};
+  }
+
   // Two paid attempts per round. The counter is saved before each call, so a restart cannot add attempts.
   async function plan(j: Job, lost: Row[]) {
     const state = j.state;
     if (lost.length && state.round === 0) Object.assign(state, {round: 1, attempts: 0, errors: []});
     while (state.attempts < 2) {
       if (halted(j)) return false;
-      const org = await organisation(), prompt = await planPrompt(j, org, lost);
+      const org = wiredOrg(await organisation(), state, true), prompt = await planPrompt(j, org, lost);
       state.attempts++;
       save(state);
       const answer = await call(j, prompt, planSchema);
@@ -532,46 +603,18 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         state.errors = ['question과 tasks를 함께 보낼 수 없습니다.'];
         continue;
       }
-      const errors: string[] = [], checks = new Map<string, string[]>();
-      // checkPlan knows no per-task check, so it is taken out and checked here.
-      if (Array.isArray(body.tasks)) {
-        const files = project.files(state.base);
-        body.tasks = body.tasks.map(value => {
-          const {check, ...task} = record(value);
-          try {
-            const own = narrowedCheck(check, state.check, files, Array.isArray(task.owns) ? task.owns.map(String) : []);
-            if (own) checks.set(String(task.id), own);
-          } catch (error) {errors.push(`${scrub(task.id, 60)}: ${plain(error, '과제의 check를 확인하세요.')}`);}
-          return task;
-        });
-      }
-      const result = checkPlan(org, state.tenant, body);
-      if (!result.ok) {state.errors = planErrors(tenantOf(org, state.tenant).teams, body.tasks, result.errors); continue;}
-      for (const task of result.plan.tasks) {
-        const team = tenantOf(org, state.tenant).teams.find(t => t.id === task.team)!;
-        for (const agent of task.agents) if (!members(team).some(m => m.id === agent.role && m.kind !== 'advisor'))
-          errors.push(`${scrub(task.title, 80)}: 팀에 없는 역할입니다(${scrub(agent.role, 60)}).`);
-        // Only the app writes its own folder.
-        if (task.owns.some(path => /^data(\/|$)/i.test(path))) errors.push(`${scrub(task.title, 80)}: data 폴더는 담당할 수 없습니다.`);
-      }
+      const {errors, added} = await validateTasks(state, org, body);
       // The model lists what the goal asks for, so that a dropped part is sent back instead of ending as success.
-      if (!lost.length) {
-        const ids = new Set(result.plan.tasks.map(t => t.id)), listed = Array.isArray(coverage) ? coverage.map(record) : [];
+      if (!lost.length || state.direct) {
+        const ids = new Set((Array.isArray(body.tasks) ? body.tasks : []).map(t => record(t).id)), listed = Array.isArray(coverage) ? coverage.map(record) : [];
         if (!listed.length || !listed.every(c => typeof c.request === 'string' && c.request.trim() &&
           Array.isArray(c.tasks) && c.tasks.length && c.tasks.every(id => ids.has(String(id)))))
           errors.push('coverage: 목표의 요구를 하나도 빼지 말고 적고, 요구마다 그 일을 하는 과제 id를 1개 이상 연결하세요.');
         else state.requests = listed.map(c => scrub(c.request, 300));
       }
       if (errors.length) {state.errors = errors; continue;}
-      const added = await rows(state, org, result.plan.tasks, state.round === 1, checks);
-      // The runner's own check is stricter than the plan check (letter case, team roles, prices).
-      for (const r of added) {
-        if (!r.container) continue;
-        try {await configuredTask(repo, build(state, r),storage);}
-        catch (error) {errors.push(`${r.title}: ${plain(error, '과제 설정을 확인하세요.')}`);}
-      }
       const covers = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
-      for (const r of lost) if (!added.some(n => n.owns.some(a => r.owns.some(b => covers(a.toLowerCase(), b.toLowerCase())))))
+      for (const r of state.direct ? [] : lost) if (!added.some(n => n.owns.some(a => r.owns.some(b => covers(a.toLowerCase(), b.toLowerCase())))))
         errors.push(`${r.title}: 실패한 담당 파일(${r.owns.join(', ')})을 대신 맡는 과제가 없습니다.`);
       if (errors.length) {state.errors = errors; continue;}
       for (const r of lost) {r.was = r.status; r.status = 'replaced';}
@@ -588,7 +631,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   async function repair(j: Job, files: string[], reason: string, replaced?: Row) {
     const state = j.state;
     if (state.repaired) return false;
-    const tenant = tenantOf(await organisation(), state.tenant);
+    const tenant = tenantOf(wiredOrg(await organisation(), state), state.tenant);
     const done = state.rows.filter(r => r.status === 'done');
     let team: Team | undefined, owns: string[] = [];
     if (replaced) {team = tenant.teams.find(t => t.id === replaced.team); owns = replaced.owns;}
@@ -778,6 +821,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
 
   async function execute(j: Job, r: Row) {
     const goalState = j.state;
+    wiredOrg(await organisation(), goalState);
     while (!halted(j)) {
       const engine = runnerOf(r);
       if (!engine) return pause(j, NO_HOST);
@@ -810,7 +854,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
           // Orders kept for a role that had no task are used when it gets one.
           const orders = (goalState.orders ?? []).filter(o => !o.delivered && r.agents.some(a => a.role === o.role));
           const built = build(goalState, r);
-          if(!r.container)r.hostApproval=!!tenantOf(await organisation(),goalState.tenant).teams.find(t=>t.id===r.team)?.approvals;
+          if(!r.container)r.hostApproval=goalState.direct && r.id === rowId(goalState, '_direct') || !!tenantOf(await organisation(),goalState.tenant).teams.find(t=>t.id===r.team)?.approvals;
           r.task = {...built, lessons: notes.text ? notes.ids : [], agents: built.agents.map(a => ({...a, prompt: a.prompt + marked +
             orders.filter(o => o.role === a.role).map(o => '\n\n' + ORDER + o.text).join('') + (notes.text ? data('이전 교훈', notes.text) : '')}))};
           for (const order of orders) {order.delivered = true; order.reason = null;}
@@ -897,6 +941,10 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   // The team's coordinator leads the host session; a lead without workers does the work itself.
   async function hosted(state: State, r: Row, task: GoalTask): Promise<HostTask> {
     const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===r.team)!,rules=effectiveLimits(org,r.team);
+    if (!team || team.coordinator && team.coordinator.id !== task.agents[0]?.role ||
+      !task.agents.every(a => members(team).some(m => m.id === a.role && m.agent === a.cli && m.kind !== 'advisor')) ||
+      !task.owns.every(path => team.owns.some(root => path === root || path.startsWith(root.replace(/\/$/, '') + '/'))))
+      throw Error('팀 설정과 담당 범위를 확인하세요.');
     const cap=(a:number|null|undefined,b:number|null)=>a==null?b:b==null?a:Math.min(a,b);
     task={...task,limits:{...task.limits,tokens:cap(task.limits?.tokens,rules.tokensPerTask.value),usd:cap(task.limits?.usd,rules.usdPerTask.value)}};r.hostLimits=task.limits;
     const leadId = team.coordinator?.id;
@@ -1016,6 +1064,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
 
   // Lands the work's line. Returns true when the goal has ended, false when a repair task was added.
   async function land(j: Job): Promise<boolean> {
+    wiredOrg(await organisation(), j.state);
     const state = j.state;
     let broke = false;
     // Work of host teams alone already ran on this PC, so its check does too. Anything a container wrote is only run in a sandbox.
@@ -1102,11 +1151,73 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     }
   };
 
+  async function firstTasks(j: Job) {
+    const state = j.state;
+    const limited = () => {
+      if (!(['tokens', 'usd'] as const).some(key => state.limits?.[key] != null && state.usage[key] >= state.limits[key]!)) return false;
+      pause(j, '분류 사용량 한도에 닿았습니다.'); return true;
+    };
+    const org = await organisation();
+    wiredOrg(org, state);
+    let node = 'coordinator';
+    const wiring = state.wiring;
+    const classify = wiring?.modules.some(m => m.kind === 'classify') ? classifier?.(j.abort.signal) : undefined;
+    if (wiring) {
+      node = wiring.cables.find(c => c.from === 'goal')!.to;
+      while (node.startsWith('classify:')) {
+        const module = wiring.modules.find(m => m.id === node);
+        if (!module || module.kind !== 'classify' || !classify) throw Error('분류기를 사용할 수 없어 배선을 실행할 수 없습니다.');
+        let route = state.route?.find(r => r.module === node);
+        const previous = route;
+        if (previous && !wiring.cables.some(c => c.from === node && c.out === previous.branch && c.to === previous.to))
+          throw Error('저장한 분류 결과가 배선과 다릅니다.');
+        if (!route) {
+          let choice = {branch: 'unknown', reason: '이전 분류 시도의 답이 없어 모르겠음으로 갑니다.'};
+          if (!state.routing?.includes(node)) {
+            (state.routing ??= []).push(node); save(state);
+            try {
+              if (module.by.type === 'rule') choice = classify.chooseByRule(state.text, module.by.rules, module.branches);
+              else {
+                const by = module.by;
+                if (limited()) return false;
+                const answer = await measured(j, {role: 'role:classify_' + hex(module.id).slice(0, 16), cli: by.agent as Parameters<Ask>[0]['cli'], ...await chosen(by, by.agent)},
+                  classify.classifyPrompt({text: state.text, answers: state.answers, branches: module.branches, files: project.files(state.base)}),
+                  classify.classifySchema(module.branches), undefined, by.agent === 'opencode' ? classify.localAsk : ask);
+                if (halted(j) || limited()) return false;
+                choice = answer.ok ? classify.readChoice(answer.value, module.branches) : {branch: 'unknown', reason: scrub(answer.reason) || '분류 모델 호출이 실패했습니다.'};
+              }
+              if (!choice || typeof choice.reason !== 'string' || !['unknown', ...module.branches.map(b => b.id)].includes(choice.branch))
+                choice = {branch: 'unknown', reason: '분류 답의 형식을 확인할 수 없습니다.'};
+            } catch {choice = {branch: 'unknown', reason: '분류 답을 확인하지 못했습니다.'};}
+          }
+          if (halted(j)) return false;
+          const cable = wiring.cables.find(c => c.from === node && c.out === choice.branch);
+          if (!cable) throw Error('저장한 배선의 분류 출력을 찾을 수 없습니다.');
+          route = {module: node, name: module.name, branch: choice.branch,
+            branchName: module.branches.find(b => b.id === choice.branch)?.name ?? '모르겠음', to: cable.to, reason: scrub(choice.reason) || '분류 이유를 확인할 수 없습니다.'};
+          (state.route ??= []).push(route); save(state);
+        }
+        node = route.to;
+      }
+    }
+    if (node === 'coordinator') return plan(j, []);
+    const team = tenantOf(org, state.tenant).teams.find(t => t.id === node);
+    const lead = team && (team.coordinator ?? team.members.find(m => m.kind === 'worker'));
+    if (!team || !lead) throw Error('바로 보낼 팀의 작업자를 찾을 수 없습니다.');
+    const note = (await learned({tenant: state.tenant, goal: state.text})).text;
+    const {errors, added} = await validateTasks(state, org, {summary: '직접 전달', tasks: [{id: 'task:direct', team: team.id, title: scrub(state.text, 200),
+      risk: 'high', difficulty: 'high', owns: team.owns, after: [], agents: [{role: lead.id, prompt: '[사용자의 목표]\n' + state.text + answered(state) + (note ? data('이전 교훈', note) : '')}]}]});
+    if (errors.length) {end(j, 'failed', scrub(errors.join(' / '), 1000)); return false;}
+    state.direct = true; state.rows.push(...added); save(state);
+    return true;
+  }
+
   async function drive(j: Job) {
     const state = j.state;
     // The runner knows what reached the work's line, also when the app ended before the goal was saved.
     for (const r of state.rows) if (!['done', 'replaced'].includes(r.status) && peek(r)?.applied) finished(j, r);
-    if (!state.rows.length && !await plan(j, [])) return;
+    wiredOrg(await organisation(), state);
+    if (!state.rows.length && !await firstTasks(j)) return;
     for (;;) {
       // A stopped or halted goal ends only after every running team has returned.
       if (halted(j)) {await Promise.allSettled(j.running.values()); return;}
@@ -1197,13 +1308,16 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       starting.add(id);
       try {
         const submittedAt = order();
-        const teams = tenantOf(await organisation(), tenant).teams;
+        const configured = tenantOf(await organisation(), tenant), teams = configured.teams;
+        const wiring = resolvePatch(configured.patch, configured);
+        if (wiring.errors) throw Error('배선을 확인하세요. 저장한 배선을 실행할 수 없습니다.');
+        if (wiring.modules.some(m => m.kind === 'classify') && !classifier) throw Error('분류기가 없어 저장한 배선을 실행할 수 없습니다.');
         if (!host && teams.length && teams.every(t => t.container === false)) throw Error(NO_HOST);
         project.ready();
         const opened = await landing().open(id.slice(5));
         if (closed) throw Error('서버를 종료하는 중입니다.');
         return await launch({id, tenant, text: goal.text.trim(), base: opened.base, order: submittedAt, check, limits, status: 'running',
-          round: 0, attempts: 0, errors: [], replanned: false, answers: [], rows: [], ...(opened.unsaved ? {notice: UNSAVED} : {}),
+          wiring, round: 0, attempts: 0, errors: [], replanned: false, answers: [], rows: [], ...(opened.unsaved ? {notice: UNSAVED} : {}),
           usage: {calls: 0, tokens: 0, usd: 0, partial: false}}, launched).done;
       } finally {starting.delete(id);}
     },
