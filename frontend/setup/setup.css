@@ -1,0 +1,10 @@
+.su-progress{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;min-width:0}
+.su-progress>.grow{flex:1 1 200px;display:grid;gap:4px}
+.su-code{font-size:17px;letter-spacing:.04em;white-space:nowrap}
+.su-progress a,.su-problem a,.su-links a,.su-detail a,.su-list a{color:inherit}
+.su-problem{color:var(--warn);overflow-wrap:anywhere}
+.su-detail{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;min-width:0}
+.su-detail>.grow{flex:1 1 200px}
+.su-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.su-list li{display:grid;gap:3px}
+.su-links{display:flex;flex-wrap:wrap;gap:4px 14px}

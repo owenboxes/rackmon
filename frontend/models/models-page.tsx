@@ -11,6 +11,7 @@ import {
   formatReleaseShort, isDownloaded, memoryBreakdown, needsPolling, ollamaState, type SortOrder, type UseFilter,
 } from './logic.js';
 import {OLLAMA_DOWNLOAD_URL, words} from './words.js';
+import {OllamaSetup} from '../setup/setup.js';
 
 type DeleteState = {row: ModelRow; inUse: {teams: {project: string; team: string}[]; reason: string} | null};
 
@@ -179,7 +180,7 @@ export function ModelsPage() {
       <h3>{t.missingTitle}</h3>
       <p className="mute">{t.missingBody}</p>
       <div className="md-act">
-        <Button kind="pri" onClick={() => window.open(OLLAMA_DOWNLOAD_URL, '_blank', 'noopener,noreferrer')}>{t.openInstall}</Button>
+        <OllamaSetup done={() => void load(true)} page={{label: t.openInstall, url: OLLAMA_DOWNLOAD_URL}} />
         <Button kind="sec" onClick={() => void load(true)}>{t.checkAgain}</Button>
       </div>
     </div>}

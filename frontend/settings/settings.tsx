@@ -17,6 +17,7 @@ import {SignIn} from './sign-in.js';
 import {words} from './words.js';
 import {UpdateSettings} from './updates.js';
 import {AgentUpdateSettings} from './agent-updates.js';
+import {SetupSettings} from '../setup/setup.js';
 
 export function Settings() {
   const {api, lang, setLang, theme, setTheme, snapshot, auth} = useApp(), t = useWords(words), shared = useWords(common);
@@ -47,6 +48,8 @@ export function Settings() {
             options={[{value: 'system', label: t.system}, {value: 'dark', label: t.dark}, {value: 'light', label: t.light}]} /></div></div>
       </div>
     </div>
+
+    <SetupSettings />
 
     <div className="st-group">
       <h2>{t.accounts}</h2>
