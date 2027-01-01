@@ -6,6 +6,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const next = fileURLToPath(new URL('../', import.meta.url));
 const passed = [{name: 'tests', pass: true, count: 10}, {name: 'build', pass: true, count: null}];
@@ -20,9 +21,8 @@ function sandbox(t, checks = passed.map(({name}) => ({name}))) {
   const home = path.join(project, 'data', 'home');
   fs.mkdirSync(runDir, {recursive: true});
   fs.mkdirSync(path.dirname(agent));
-  fs.mkdirSync(path.join(project, 'shared'));
+  copyModelSettings(project);
   fs.mkdirSync(path.join(home, 'appdata'), {recursive: true});
-  fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(project, 'shared/model-settings.mjs'));
   for (const file of ['queue.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs', 't6-fixtures/agent.mjs']) {
     fs.copyFileSync(path.join(next, file), path.join(here, file));
   }

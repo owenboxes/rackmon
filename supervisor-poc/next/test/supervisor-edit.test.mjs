@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import * as dispatch from '../dispatch.mjs';
 import {appServer, runCli} from './approval-fixture.mjs';
+import {copyModelSettings} from './copy-shared.mjs';
 const {validate} = dispatch;
 
 const next = fileURLToPath(new URL('../', import.meta.url));
@@ -46,8 +47,7 @@ function sandbox(t) {
   t.after(() => fs.rmSync(project, {recursive: true, force: true, maxRetries: 5, retryDelay: 100}));
   const here = path.join(project, 'supervisor-poc', 'next');
   fs.mkdirSync(here, {recursive: true});
-  fs.mkdirSync(path.join(project, 'shared'));
-  fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(project, 'shared/model-settings.mjs'));
+  copyModelSettings(project);
   fs.mkdirSync(path.join(here, 't6-fixtures'));
   for (const file of ['queue.mjs', 'dispatch.mjs', 'supervisor.mjs', 'qa-report.mjs', 'qa-static-check.mjs', 'check-output.mjs', 'codex-report.mjs', 'agy-text.mjs', 'qa-sandbox.mjs', 't6-fixtures/sandbox.mjs', 'review-brief.mjs']) fs.copyFileSync(path.join(next, file), path.join(here, file));
   fs.copyFileSync(path.join(fixtures, 'agent.mjs'), path.join(here, 't6-fixtures', 'agent.mjs'));

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as audit from '../audit.mjs';
+import {copyModelSettings} from './copy-shared.mjs';
 
 const since = new Date('2026-11-16T00:00:00Z'), now = new Date('2026-11-16T01:00:00Z');
 const message = (id, usage, content = [], timestamp = since.toISOString()) => JSON.stringify({type: 'assistant', timestamp, message: {id, role: 'assistant', usage, content}});
@@ -90,8 +91,7 @@ function sandbox(t) {
   const dir = fs.mkdtempSync(path.join(next, 't6-audit-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 100}));
   const scriptDir = path.join(dir, 'supervisor-poc/next'); fs.mkdirSync(scriptDir, {recursive: true});
-  fs.mkdirSync(path.join(dir, 'shared'));
-  fs.copyFileSync(path.join(next, '../../shared/model-settings.mjs'), path.join(dir, 'shared/model-settings.mjs'));
+  copyModelSettings(dir);
   const agentDir = path.join(scriptDir, 't6-agent'); fs.mkdirSync(agentDir);
   fs.copyFileSync(path.join(next, 't6-fixtures/agent.mjs'), path.join(agentDir, 'agent.mjs'));
   fs.mkdirSync(path.join(dir, 'artifacts'));
