@@ -17,8 +17,11 @@ import {createGoalApi} from '../backend/goal-api.js';
 import {saveOrg} from '../backend/org-store.js';
 import type {Ask} from '../backend/top-agent.js';
 import {checkOrg} from './fakes/app-api.js';
-import {addMember, addTeam, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, presetDraft, PRESETS, readDraft,
-  rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Draft} from '../frontend/team/logic.js';
+import {addMember, addTeam, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, isAdvisor, isCodingTeam, isExtraAgent,
+  localModelRow, memoryGB, parseFolders, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent,
+  type Draft} from '../frontend/team/logic.js';
+import {words as teamWords} from '../frontend/team/words.js';
+import type {ModelRow, ModelsView} from '../shared/models.js';
 
 const top = (agent: Draft['top']['agent'] = 'claude'): Draft['top'] => ({agent, name: '', model: '', effort: ''});
 
@@ -308,4 +311,82 @@ test('DEFAULT_GOAL_MODELS are the models backend/goal-api.ts hands out', {timeou
   assert.ok(ran, 'the task never reached the runner');
   assert.deepEqual(Object.fromEntries(Object.entries(used).map(([cli, models]) => [cli, [...models]])),
     Object.fromEntries((['claude','codex','antigravity'] as const).map(agent => [agent, [DEFAULT_GOAL_MODELS[agent]]])));
+});
+
+test('team dictionary has matching Korean and English keys', () => {
+  assert.deepEqual(Object.keys(teamWords.en).sort(), Object.keys(teamWords.ko).sort());
+});
+
+test('OpenCode and Copilot rules: worker-only in containerless teams, container switch blocks saving', () => {
+  assert.equal(isExtraAgent('opencode'), true);
+  assert.equal(isExtraAgent('copilot'), true);
+  assert.equal(isExtraAgent('claude'), false);
+
+  const org = saved(), draft = readDraft(org);
+  const web = draft.teams[0]!, docs = draft.teams[1]!;
+  // Container team members cannot use extra agents; advisor cannot either.
+  assert.equal(canUseExtraAgent(web, web.members[0]!), false);
+  assert.equal(canUseExtraAgent(web, web.members[1]!), false);
+  assert.equal(isAdvisor(web.members[2]!), true);
+  assert.equal(canUseExtraAgent({...web, container: false}, web.members[2]!), false);
+  // Containerless worker CAN use extra agents.
+  assert.equal(canUseExtraAgent(docs, docs.members[0]!), true);
+
+  // Set docs worker to OpenCode with a local model: valid and saves cleanly.
+  draft.teams[1] = setAgent(docs, 'role:docs-1', 'opencode');
+  draft.teams[1]!.members[0]!.model = 'ornith-1.5:9b';
+  assert.deepEqual(check(draft), []);
+  const savedOpenCode = applyDraft(org, draft);
+  assert.deepEqual(checkOrg(savedOpenCode), []);
+  assert.deepEqual(savedOpenCode.tenants[0]!.teams[1]!.members[0],
+    {id: 'role:docs-1', kind: 'worker', agent: 'opencode', model: 'ornith-1.5:9b'});
+  // OpenCode cannot be switched on as coordinator.
+  assert.equal(setCoordinator(draft.teams[1]!, 'role:docs-1', true).members[0]!.coord, false);
+
+  // Switching container ON with OpenCode member flags containerAgent and blocks saving.
+  draft.teams[1]!.container = true;
+  assert.ok(codes(draft).includes('containerAgent'));
+  assert.ok(checkOrg(applyDraft(org, draft)).length > 0);
+
+  // Switching to Copilot in a containerless team saves with no model or effort.
+  draft.teams[1]!.container = false;
+  draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'copilot');
+  assert.deepEqual(check(draft), []);
+  const savedCopilot = applyDraft(org, draft);
+  assert.deepEqual(checkOrg(savedCopilot), []);
+  assert.deepEqual(savedCopilot.tenants[0]!.teams[1]!.members[0], {id: 'role:docs-1', kind: 'worker', agent: 'copilot'});
+
+  // Top coordinator cannot be OpenCode or Copilot.
+  assert.ok(codes({...draft, top: top('opencode')}).includes('topAgent'));
+  assert.ok(codes({...draft, top: top('copilot')}).includes('topAgent'));
+});
+
+test('pickableLocalModels filters to installed Ollama models with tools, and isCodingTeam separates docs from code', () => {
+  const mk = (over: Partial<ModelRow>): ModelRow => ({
+    id: 'm:1', server: 'ollama', info: null,
+    installed: {bytes: 1e9, vision: false, tools: true, context: 32768},
+    fit: 'good', needBytes: 2e9, usedBy: [], download: null, testing: false, testError: null, measured: null, ...over,
+  });
+  const view: ModelsView = {
+    pc: {gpu: null, memory: 16e9, diskFree: 100e9}, servers: [], recommended: [],
+    models: [
+      mk({id: 'granite4.2:3b', info: {coding: {passed: 2, runs: 6}} as never}),
+      mk({id: 'ornith-1.5:9b', info: {coding: {passed: 6, runs: 6}} as never}),
+      mk({id: 'no-tools:7b', installed: {bytes: 1e9, vision: false, tools: false, context: 32768}}),
+      mk({id: 'not-installed:7b', installed: null}),
+      mk({id: 'downloading:7b', download: {state: 'running', done: 1, total: 2, secondsLeft: 5, reason: null}}),
+      mk({id: 'lm/model', server: 'lmstudio'}),
+    ],
+  };
+  const pickable = pickableLocalModels(view);
+  assert.deepEqual(pickable.map(m => m.id), ['granite4.2:3b', 'ornith-1.5:9b']);
+  assert.equal(defaultLocalModel(pickable), 'ornith-1.5:9b');
+  assert.equal(defaultLocalModel([pickable[0]!]), 'granite4.2:3b');
+  assert.equal(localModelRow(view, 'GRANITE4.2:3B')?.id, 'granite4.2:3b');
+
+  assert.equal(isCodingTeam({name: '개발 팀', folders: 'src\ntests'}), true);
+  assert.equal(isCodingTeam({name: 'web', folders: 'web'}), true);
+  assert.equal(isCodingTeam({name: '조사 팀', folders: 'docs'}), false);
+  assert.equal(isCodingTeam({name: 'docs', folders: 'docs'}), false);
+  assert.equal(isCodingTeam({name: '코딩 팀', folders: 'docs'}), true);
 });

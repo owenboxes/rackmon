@@ -209,6 +209,9 @@ export const repeatsStatus = (reason: string, statusLabel: string): boolean =>
 
 export function goalReason(goal: GoalView, statusLabel: string, lang: Lang, now = Date.now()): string | null {
   if (goal.status === 'queued') return goal.queued?.message || goal.reason || null;
+  if (goal.status === 'running') {
+    return goal.reason || goal.tasks.find(t => (t.status === 'running' || t.status === 'waiting') && t.reason)?.reason || null;
+  }
   if (goal.status === 'waiting') {
     const base = goal.reason || goal.tasks.find(t => t.status === 'waiting' && t.reason)?.reason || null;
     if (goal.limit?.resetsAt) {

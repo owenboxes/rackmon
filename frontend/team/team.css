@@ -34,6 +34,7 @@
 .aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(140px,190px) minmax(0,1fr) 130px;gap:14px}
 [data-layout=rack] .tm-top-choice{grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);align-items:center}
 [data-layout=rack] .tm-top-choice>.tm-more{grid-column:2/-1}
+[data-screen=team][data-layout=rack] .tm-topnode>:is(.note,.err,.mute){grid-column:1/-1}
 [data-layout=rack] .tm-box>.err,[data-layout=rack] .tm-box>.mute,[data-layout=rack] .tm-box>.tm-add{grid-column:1/-1}
 @media(max-width:1200px){.aw [data-layout=rack] .tm-box,.aw [data-screen=team][data-layout=rack] .tm-topnode{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-limits{display:flex;flex-wrap:wrap}}
 @media(max-width:779px){[data-layout=rack] .tm-scroll{padding:8px 12px}[data-layout=rack] .tm-scroll:before{left:4px}[data-layout=rack] .tm-scroll:after{right:4px}[data-layout=rack] .tm-members,[data-layout=rack] .tm-top-choice{grid-template-columns:minmax(0,1fr)}[data-layout=rack] .tm-top-choice>.tm-more{grid-column:auto}}

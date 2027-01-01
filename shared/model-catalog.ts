@@ -15,14 +15,14 @@ const LABELS: Record<string, Text> = {
   'Terminal-Bench 2.1': t('터미널 작업', 'Terminal tasks'),
 };
 
-type Entry = {id: string; use: ModelUse; gb: number; context: 128 | 256; maker: string; date: string; registered?: true; vision?: true;
+type Entry = {id: string; use: ModelUse; gb?: number; bytes?: number; context: 128 | 256; maker: string; date: string; registered?: true; vision?: true;
   parameters: Text; korean: Text | null; license: [string, Text?]; summary: Text; scores: [test: string, value: string, by: string][];
   downloads: number; likes: number; hf: string; coding?: [passed: number, runs: number]};
 
 const model = (e: Entry): CatalogModel => ({
   id: e.id, use: e.use, maker: e.maker, summary: e.summary, vision: !!e.vision,
   released: {date: e.date, basis: e.registered ? 'registered' : 'announced'},
-  parameters: e.parameters, korean: e.korean, tools: true, context: e.context * 1024, bytes: Math.round(e.gb * 1e9),
+  parameters: e.parameters, korean: e.korean, tools: true, context: e.context * 1024, bytes: e.bytes ?? Math.round(e.gb! * 1e9),
   license: {name: e.license[0], note: e.license[1] ?? null},
   scores: e.scores.map(([test, value, by]) => ({test, label: LABELS[test]!, value, by})),
   downloads: {count: e.downloads, readAt: CHECKED}, likes: {count: e.likes, readAt: CHECKED},
@@ -34,18 +34,18 @@ const listed = t('지원 언어에 있음', 'Listed as a supported language');
 const apache: [string] = ['Apache 2.0'];
 
 export const MODEL_CATALOG: readonly CatalogModel[] = [
-  model({id: 'granite4.2:3b', use: 'summary', gb: 2.24, context: 128, maker: 'IBM', date: '2026-08-25',
-    parameters: t('37억', '3.7B'), korean: listed, license: apache,
-    summary: t('작고 가벼우며 도구 호출과 여러 언어 대화를 다룹니다. 영어가 아닌 언어는 성능이 다를 수 있습니다.',
-      'Small and light; handles tool calls and several languages. Quality may differ outside English.'),
-    scores: [['MMLU-Pro', '67.8', 'IBM'], ['LiveCodeBench v6', '69.7', 'IBM']],
-    downloads: 480200, likes: 155, hf: 'ibm-granite/granite-4.2-3b', coding: [2, 6]}),
+  model({id: 'qwen3.5:4b', use: 'summary', bytes: 3_324_173_757, context: 256, maker: 'Alibaba (Qwen)', date: '2026-02', vision: true,
+    parameters: t('40억', '4B'), korean: t('201개 언어라고만 밝힘', 'Only says 201 languages'), license: apache,
+    summary: t('요약과 분류, 간단한 대화에 맞는 작은 모델입니다. 이미지도 이해합니다.',
+      'A small model for summary, triage, and light chat. It also understands images.'),
+    scores: [['MMLU-Pro', '79.1', 'Qwen'], ['GPQA Diamond', '76.2', 'Qwen'], ['LiveCodeBench v6', '55.8', 'Qwen']],
+    downloads: 32900000, likes: 1486, hf: 'Qwen/Qwen3.5-4B', coding: [4, 6]}),
   model({id: 'qwen3.5:9b', use: 'chat', gb: 6.55, context: 256, maker: 'Alibaba (Qwen)', date: '2026-02', vision: true,
     parameters: t('90억', '9B'), korean: t('201개 언어라고만 밝힘', 'Only says 201 languages'), license: apache,
     summary: t('여러 언어로 대화하고 이미지도 이해하는 범용 모델입니다.', 'A general model that chats in many languages and understands images.'),
     scores: [['MMLU-Pro', '82.5', 'Qwen'], ['GPQA Diamond', '81.7', 'Qwen'],
       ['SWE-bench Verified', '53.2', 'Ornith'], ['SWE-bench Verified', '60.0', 'Xiaomi']],
-    downloads: 32900000, likes: 2647, hf: 'Qwen/Qwen3.5-9B'}),
+    downloads: 32900000, likes: 2647, hf: 'Qwen/Qwen3.5-9B', coding: [4, 6]}),
   model({id: 'ornith-1.5:9b', use: 'coding', gb: 6.55, context: 256, maker: 'Ornith', date: '2026-08-19', vision: true,
     parameters: t('90억', '9B'), korean: null, license: ['MIT'],
     summary: t('코드 수정과 도구 사용에 맞춘 모델입니다. 답하기 전에 생각하는 단계를 거칩니다.',
@@ -60,6 +60,12 @@ export const MODEL_CATALOG: readonly CatalogModel[] = [
       'A very small model. Its maker does not recommend it for long coding work or complex reasoning.'),
     scores: [['GPQA Diamond', '63.4', 'Liquid AI'], ['SWE-bench Verified', '43.4', 'Liquid AI']],
     downloads: 230200, likes: 1586, hf: 'LiquidAI/LFM3-1.7B'}),
+  model({id: 'granite4.2:3b', use: 'summary', gb: 2.24, context: 128, maker: 'IBM', date: '2026-08-25',
+    parameters: t('37억', '3.7B'), korean: listed, license: apache,
+    summary: t('작고 빠르며 도구 호출을 지원합니다. 다만 우리 한국어 확인 8개 중 2개만 통과해 요약과 분류 추천에서는 뺐습니다.',
+      'Small and fast with tool support, but it passed only 2 of 8 of our Korean checks, so it is not recommended for summary and triage.'),
+    scores: [['MMLU-Pro', '67.8', 'IBM'], ['LiveCodeBench v6', '69.7', 'IBM']],
+    downloads: 480200, likes: 155, hf: 'ibm-granite/granite-4.2-3b', coding: [2, 6]}),
   model({id: 'gemma4:e4b', use: 'chat', gb: 6.58, context: 128, maker: 'Google DeepMind', date: '2026-03-31', vision: true,
     parameters: t('45억(실효)', '4.5B effective'), korean: t('140개 이상 언어라고만 밝힘', 'Only says over 140 languages'), license: apache,
     summary: t('개인 기기에서 쓰도록 만든 모델로 이미지를 이해합니다. 소리 입력은 Ollama에서 되는지 확인이 필요합니다.',

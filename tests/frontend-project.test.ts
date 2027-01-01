@@ -246,6 +246,15 @@ test('progress never counts unchecked as done and reasons stay concise', () => {
     tasks: [sampleTask({status: 'unchecked', container: false, reason: '검사 명령이 없습니다.'})],
   }), 'Finished, not checked', 'en', now), '검사 명령이 없습니다.');
   assert.equal(goalReason(sampleGoal({status: 'done', summary: '완료'}), '완료', 'ko', now), null);
+  // Waiting reasons from the server are shown as they are, including local-model turns during a running goal.
+  assert.equal(goalReason(sampleGoal({
+    status: 'running',
+    tasks: [sampleTask({status: 'running', container: false, reason: '다른 로컬 모델 작업이 끝나기를 기다립니다.'})],
+  }), '진행 중', 'ko', now), '다른 로컬 모델 작업이 끝나기를 기다립니다.');
+  assert.equal(goalReason(sampleGoal({
+    status: 'waiting',
+    reason: '다른 로컬 모델 작업이 끝나기를 기다립니다.',
+  }), 'Waiting', 'en', now), '다른 로컬 모델 작업이 끝나기를 기다립니다.');
 });
 
 test('display helpers format folder, model, limits summary and roi totals', () => {

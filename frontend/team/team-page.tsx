@@ -1,7 +1,8 @@
 // Team builder: presets, then the graph edited in place. Nothing is saved until the rules hold.
 import {useEffect, useRef, useState} from 'react';
-import type {AppOrg, OrgView} from '../../shared/app-api.js';
+import type {AgentInfo, AppOrg, OrgView} from '../../shared/app-api.js';
 import type {Agent, Effort} from '../../shared/model-settings.mjs';
+import type {Fit, ModelRow, ModelsView} from '../../shared/models.js';
 import type {ModelSettingsView, ProviderId} from '../../shared/workplace.js';
 import {blockedBy, modelLabel} from '../chat/logic.js';
 import {aiLetter} from '../core/ai.js';
@@ -9,10 +10,11 @@ import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
+import {failedMostCoding} from '../models/logic.js';
 import {Button, Confirm, Failed, FolderButton, Select, Switch} from '../ui/index.js';
-import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, check, DEFAULT_GOAL_MODELS, effortsFor, memoryGB, parseFolders, pickedFolder,
-  presetDraft, PRESETS, readDraft, rebase, roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member,
-  type Preset} from './logic.js';
+import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, EXTRA_AGENTS,
+  isAdvisor, isCodingTeam, isExtraAgent, localModelRow, memoryGB, parseFolders, pickableLocalModels, pickedFolder, presetDraft, PRESETS, readDraft, rebase,
+  roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member, type Preset} from './logic.js';
 import {Tree} from './tree.js';
 import {useTeamView, ViewSwitch} from './view-switch.js';
 import {words} from './words.js';
@@ -65,17 +67,28 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
   // Teams whose difference was already explained on this visit.
   const explained = useRef(new Set<string>());
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
+  const agentsLoad = useLoad('agents', () => api.call('GET /api/agents'));
+  const localModelsLoad = useLoad('local-models', () => api.call('GET /api/models'));
   const models = catalog.data?.catalog ?? [];
-  const missing = AGENTS.filter(agent => {
+  const agentInfoMap = new Map((agentsLoad.data?.agents ?? []).map(a => [a.id, a]));
+  const installedExtra = EXTRA_AGENTS.filter(id => agentInfoMap.get(id)?.installed === true);
+  const extraNames = installedExtra.map(id => AGENT_NAMES[id]).join(', ');
+  const pickableLocal = pickableLocalModels(localModelsLoad.data);
+  const missingBuiltIn = AGENTS.filter(agent => {
     const provider = snapshot?.providers.find(p => p.id === PROVIDERS[agent]);
     return provider && blockedBy(provider, auth.status[provider.id]) === 'missing';
   });
+  const isMissingAgent = (agent: Agent) =>
+    isExtraAgent(agent) ? agentsLoad.data !== undefined && agentInfoMap.get(agent)?.installed !== true : missingBuiltIn.includes(agent);
   const options = (current: Agent, list: readonly Agent[]) => (list.includes(current) ? list : [...list, current]).map(agent => ({value: agent,
-    label: AGENT_NAMES[agent] + (missing.includes(agent) ? ` (${t.notInstalled})` : ''), disabled: missing.includes(agent) || !list.includes(agent)}));
+    label: AGENT_NAMES[agent] + (isMissingAgent(agent) ? ` (${t.notInstalled})` : ''), disabled: isMissingAgent(agent) || !list.includes(agent)}));
   const text = (issue: Issue) => issue.code === 'badFolder' || issue.code === 'overlap' ? t[issue.code](issue.value!)
+    : issue.code === 'coordinatorAgent' ? t.coordinatorAgent(issue.value ?? 'Antigravity')
+    : issue.code === 'containerAgent' ? t.containerAgent(issue.value ?? '')
     : t[issue.code === 'teamName' ? 'teamNameIssue' : issue.code];
   const errors = (at: string, codes?: Issue['code'][], not = false) => issues.filter(i => i.at === at && (!codes || codes.includes(i.code) !== not))
     .map((i, n) => <span key={n} role="alert" className="err sm">{text(i)}</span>);
+  const usedExtra = EXTRA_AGENTS.filter(id => draft.teams.some(team => team.members.some(m => m.agent === id)));
 
   const edit = (next: Draft) => {setNotice(null); setError(null); setEditor({...editor, draft: next, touched: true, custom: true});};
   const editTeam = (next: DraftTeam) => edit({...draft, teams: draft.teams.map(x => x.key === next.key ? next : x)});
@@ -140,16 +153,23 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
           onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
         <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
         </div><div className="tm-limits">{limit !== undefined && <><b>{t.totalLimits}</b><span>{t.concurrentTeams} {limit === null ? t.noLimit : limit}</span></>}</div>
-        {missing.includes(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
+        {isMissingAgent(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
+        {installedExtra.length > 0 && <span className="mute sm">{t.extraTopOnly(extraNames)}</span>}
         {errors('top')}
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} />} team={team} teams={draft.teams} root={root} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
+        <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} members={team.members} />} team={team} teams={draft.teams} root={root}
+          extraNames={extraNames} onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
           onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
-            options={options(member.agent, AGENTS)} models={models} missing={missing.includes(member.agent)} />} />}))} />
+            options={options(member.agent, canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS)}
+            models={models} missing={isMissingAgent(member.agent)} extraNames={extraNames}
+            agentInfo={isExtraAgent(member.agent) ? agentInfoMap.get(member.agent) : undefined}
+            localModels={localModelsLoad.data} localModelsError={localModelsLoad.error} reloadLocalModels={() => void localModelsLoad.reload()}
+            pickableLocal={pickableLocal} openModels={() => navigate({view: 'models'})} />} />}))} />
     </fieldset>
     <div className="tm-notes mute sm">
-      {missing.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
+      {usedExtra.length > 0 && <span className="note" data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
+      {missingBuiltIn.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
     </div>
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
@@ -182,21 +202,25 @@ type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.Reac
 type Models = ModelSettingsView['catalog'];
 const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
 
-function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
-  onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
-  const t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
+function TeamBox({team, teams, root, limits, extraNames, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
+  extraNames: string; onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
+  const {lang} = useApp(), t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   function add(path: string) {
     const picked = pickedFolder(root!, path);
     setRefused(picked.ok ? null : picked.reason === 'bad' ? t.badFolder(picked.folder) : picked.reason === 'whole' ? t.wholeFolder : t.outsideFolder);
     if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
   }
+  const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)) : [];
+  const memberName = (m: Member) => m.name.trim() || roleLabel(m.id ?? 'role:' + m.slug, lang);
   return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName}>
     <div className="tm-team-info"><div className="tm-head">
       <input className="tm-grow" aria-label={t.teamName} maxLength={80} value={team.name} onChange={event => onChange({...team, name: event.target.value})} />
       <Button className="sm mute" aria-label={t.removeTeam(team.name)} onClick={onRemove}>{shared.remove}</Button>
     </div>
     <Switch label={t.container} checked={team.container} onChange={onContainer} />
+    {incompatible.length > 0 && <span role="alert" className="err sm">{t.containerNeedsChange(incompatible.map(memberName).join(', '))}</span>}
+    {team.container && incompatible.length === 0 && extraNames && <span className="mute sm">{t.extraContainerOnly(extraNames)}</span>}
     {!team.container && <span className="note sm">{t.hostNote}</span>}
     <div className="tm-head">
       <span className="tm-grow mute sm">{t.folders}: {parseFolders(team.folders).join(', ') || t.none}</span>
@@ -218,11 +242,31 @@ function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, er
   </div>;
 }
 
-function AgentCard({team, member, onChange, errors, options, models, missing}: {team: DraftTeam; member: Member; onChange(next: DraftTeam): void;
-  errors: Errors; options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean}) {
+function AgentCard({team, member, onChange, errors, options, models, missing, extraNames, agentInfo, localModels, localModelsError, reloadLocalModels, pickableLocal, openModels}: {
+  team: DraftTeam; member: Member; onChange(next: DraftTeam): void; errors: Errors;
+  options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean; extraNames: string;
+  agentInfo: AgentInfo | undefined; localModels: ModelsView | undefined; localModelsError: unknown; reloadLocalModels(): void;
+  pickableLocal: ModelRow[]; openModels(): void;
+}) {
   const {lang} = useApp(), t = useWords(words), shared = useWords(common);
   const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
   const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
+  const extra = isExtraAgent(member.agent);
+  const modelsKind = extra ? (agentInfo?.models ?? (member.agent === 'opencode' ? 'local' : 'own')) : null;
+  const agentMeta = extra && agentInfo ? [agentInfo.version ? `v${agentInfo.version}` : null, agentInfo.verdict === 'partial' ? t.verdictPartial : null].filter(Boolean).join(' · ') : '';
+
+  function pickAgent(value: Agent) {
+    const next = setAgent(team, member.key, value);
+    if (value === 'opencode') {
+      const initial = defaultLocalModel(pickableLocal);
+      if (initial) {
+        onChange({...next, members: next.members.map(m => m.key === member.key ? {...m, model: initial} : m)});
+        return;
+      }
+    }
+    onChange(next);
+  }
+
   return <div className="tm-node" role="group" aria-label={label}>
     <div className="tm-head">
       <span className="tm-ai" aria-hidden="true">{aiLetter(member.agent, AGENT_NAMES[member.agent])}</span>
@@ -231,14 +275,61 @@ function AgentCard({team, member, onChange, errors, options, models, missing}: {
       <Button className="sm mute" aria-label={t.removeAgent(label)}
         onClick={() => onChange({...team, members: team.members.filter(m => m.key !== member.key)})}>{shared.remove}</Button>
     </div>
-    <Select label={t.ai(label)} value={member.agent} options={options} onChange={value => onChange(setAgent(team, member.key, value as Agent))} />
-    <ModelChoice label={label} choice={member} catalog={models} onChange={patch} />
+    <Select label={t.ai(label)} value={member.agent} options={options} onChange={value => pickAgent(value as Agent)} />
+    {agentMeta && <span className="mute sm">{agentMeta}</span>}
+    {modelsKind === 'local' ? (
+      <LocalModelChoice label={label} team={team} member={member} localModels={localModels} error={localModelsError}
+        reload={reloadLocalModels} pickable={pickableLocal} onChange={patch} openModels={openModels} />
+    ) : modelsKind === 'own' ? (
+      <span className="mute sm">{t.copilotModelNote}</span>
+    ) : (
+      <ModelChoice label={label} choice={member} catalog={models} onChange={patch} />
+    )}
+    {modelsKind === 'local' && <span className="mute sm">{t.opencodeLimits}</span>}
+    {modelsKind === 'own' && <span className="mute sm">{t.copilotLimits}</span>}
     {missing && <span className="note sm">{t.notHere}</span>}
-    <Switch label={t.coordinator} checked={member.coord} disabled={member.agent === 'antigravity' && !member.coord}
+    <Switch label={t.coordinator} checked={member.coord} disabled={(member.agent === 'antigravity' || extra) && !member.coord}
       onChange={on => onChange(setCoordinator(team, member.key, on))} />
     {member.agent === 'antigravity' && <span className="mute sm">{t.textOnly}</span>}
+    {extra && <span className="mute sm">{t.extraWorkerOnly(AGENT_NAMES[member.agent])}</span>}
+    {!team.container && extraNames && member.coord && <span className="mute sm">{t.extraCoordOnly(extraNames)}</span>}
+    {!team.container && extraNames && isAdvisor(member) && <span className="mute sm">{t.extraAdvisorOnly(extraNames)}</span>}
     {errors(member.key)}
   </div>;
+}
+
+function LocalModelChoice({label, team, member, localModels, error, reload, pickable, onChange, openModels}: {
+  label: string; team: DraftTeam; member: Member; localModels: ModelsView | undefined; error: unknown; reload(): void;
+  pickable: ModelRow[]; onChange(next: Partial<Member>): void; openModels(): void;
+}) {
+  const t = useWords(words);
+  const fitText = (fit: Fit) => fit === 'good' ? t.fitGood : fit === 'fair' ? t.fitFair
+    : fit === 'slow' ? t.fitSlow : fit === 'hard' ? t.fitHard : t.fitUnknown;
+  const loaded = localModels !== undefined;
+  const effective = member.model || (member.id !== null ? DEFAULT_GOAL_MODELS.opencode : '');
+  const matched = effective ? pickable.find(m => m.id.toLowerCase() === effective.toLowerCase()) : undefined;
+  const missingSaved = loaded && Boolean(effective) && !matched;
+  const currentValue = matched ? matched.id : effective;
+  const opts: {value: string; label: string; disabled?: boolean}[] = pickable.map(m => ({value: m.id, label: `${m.id} (${fitText(m.fit)})`}));
+  if (missingSaved) opts.unshift({value: effective, label: `${effective} (${t.notDownloadedModel})`, disabled: true});
+  else if (!loaded && effective && !opts.some(o => o.value === effective)) opts.push({value: effective, label: effective});
+  const chosenRow = localModelRow(localModels, currentValue);
+  const warnCoding = Boolean(chosenRow && failedMostCoding(chosenRow) && isCodingTeam(team));
+
+  return <>
+    {opts.length > 0 && <Select label={t.modelOf(label)} value={currentValue} options={opts}
+      onChange={model => onChange({model, effort: ''})} />}
+    {loaded && pickable.length === 0 && <>
+      <span className="note sm">{missingSaved ? t.savedMissingHint : t.noLocalModels}</span>
+      <Button kind="sec" className="sm tm-more" onClick={openModels}>{t.openModels}</Button>
+    </>}
+    {loaded && pickable.length > 0 && missingSaved && <>
+      <span className="note sm">{t.savedMissingHint}</span>
+      <Button kind="sec" className="sm tm-more" onClick={openModels}>{t.openModels}</Button>
+    </>}
+    {warnCoding && chosenRow?.info?.coding && <span className="note sm" data-coding-warn="">{t.codingWarn(chosenRow.info.coding.passed, chosenRow.info.coding.runs)}</span>}
+    {error !== undefined && <Failed error={error} retry={reload} />}
+  </>;
 }
 
 /** The model of one role. Effort sits behind a step of its own, and only where the model takes one. */
@@ -267,12 +358,29 @@ function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {labe
   </>;
 }
 
-function LimitValues({limits}: {limits: OrgView['limits'][string] | undefined}) {
+function LimitValues({limits, members}: {limits: OrgView['limits'][string] | undefined; members: Member[]}) {
   const t = useWords(words);
-  const rows = ([['usdPerTask', t.cost], ['tokensPerTask', t.tokens]] as const).flatMap(([key, label]) => {
-    const limit = limits?.[key];
-    return !limit || limit.state === 'undecided' ? [] : [<span key={key}>{label} {limit.state === 'released' ? t.noLimit :
-      (key === 'usdPerTask' ? '$' : '') + limit.value}</span>];
-  });
+  const hasOpenCode = members.some(m => m.agent === 'opencode');
+  const hasCopilot = members.some(m => m.agent === 'copilot');
+  const hasExtra = hasOpenCode || hasCopilot;
+  const hasMetered = members.some(m => m.agent === 'claude' || m.agent === 'codex');
+  const rows: React.ReactNode[] = [];
+  const cost = limits?.usdPerTask;
+  if (hasExtra && !hasMetered) {
+    rows.push(<span key="usdPerTask">{t.cost} {hasOpenCode && !hasCopilot ? t.localZeroCost : t.notApplied}</span>);
+  } else if (cost && cost.state !== 'undecided') {
+    rows.push(<span key="usdPerTask">{t.cost} {cost.state === 'released' ? t.noLimit : '$' + cost.value}</span>);
+  }
+  const tokens = limits?.tokensPerTask;
+  if (tokens && tokens.state !== 'undecided') {
+    rows.push(<span key="tokensPerTask">{t.tokens} {tokens.state === 'released' ? t.noLimit : tokens.value}</span>);
+  }
+  if (hasExtra && hasMetered) {
+    if (hasOpenCode) rows.push(<span key="oc">OpenCode: {t.localZeroCost}</span>);
+    if (hasCopilot) rows.push(<span key="cp">Copilot: {t.cost} {t.notApplied}</span>);
+  }
+  if (hasExtra && tokens && tokens.state === 'set') {
+    rows.push(<span key="tok-note">{t.tokens}: {t.tokenWhenReported}</span>);
+  }
   return rows.length ? <><b>{t.taskLimits}</b>{rows}</> : null;
 }
