@@ -57,7 +57,7 @@ export function createTeamApi({repo, data=join(repo,'data'), admissionData=data,
   let instance = injected, goals: GoalApi | undefined;
   const runner = () => instance ??= createRunner(repo, {data,admissionData,audit: goals?.audit, judge: goals?.judge});
   // Teams without a container run on this PC, only ever in the folder landing made for the task.
-  goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner, settings, landingDir: landingFolder(repo, admissionData),
+  goals = makeGoals?.({repo,data, runner: () => runner() as TeamRunner, settings, prepareModel: prepareLocal, landingDir: landingFolder(repo, admissionData),
     host: host ?? (injected ? undefined : createHostRunner({data: join(data, 'teams'),prepareLocal,acpEvent, folder: task => {
       if (!task.folder) throw Error('작업 폴더가 없습니다.');
       return task.folder;

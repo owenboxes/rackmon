@@ -190,7 +190,7 @@ test('matching counts the npm package only, and counts what it cannot read', t =
 });
 
 test('the real process list finds a program in a folder with a Korean name', async t => {
-  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip('no process list here');
+  if (!['win32', 'linux', 'darwin'].includes(process.platform)) return t.skip('no process list here');
   const f = fixture(t, {}, '한글 폴더');
   const child = spawn(process.execPath, [f.one.cli, 'idle'], {stdio: 'ignore', windowsHide: true});
   t.after(async () => {if (child.exitCode === null) {child.kill(); await new Promise(r => child.once('close', r));}});

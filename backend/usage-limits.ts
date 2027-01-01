@@ -37,6 +37,8 @@ export type UsageLimitsSpawn = (
   options: SpawnOptions & { stdio: ['pipe', 'pipe', 'ignore'] },
 ) => UsageChild;
 
+type Kill = (pid: number, signal: 'SIGKILL') => void;
+
 interface UsageLimitsOptions {
   executable: string | null;
   cwd?: string;
@@ -44,6 +46,8 @@ interface UsageLimitsOptions {
   now?: () => number;
   timeoutMs?: number;
   ttlMs?: number;
+  platform?: NodeJS.Platform;
+  kill?: Kill;
 }
 
 interface RateLimitPayload {
@@ -78,19 +82,23 @@ function parseWindows(rateLimits: RateLimitsPayload | undefined): UsageWindowsIn
   return windows;
 }
 
-function terminate(child: UsageChild): void {
+function terminate(child: UsageChild, platform: NodeJS.Platform, kill?: Kill): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const killChild = () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   };
-  if (process.platform === 'win32' && child.pid !== undefined) {
+  if (platform === 'win32' && child.pid !== undefined) {
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
     execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 1000 }, (error) => {
       if (error) killChild();
     });
-  } else {
-    killChild();
+    return;
   }
+  // Off Windows the reader leads its own group: the npm launcher's native Codex ends with it.
+  if (platform !== 'win32' && kill && child.pid !== undefined && child.pid > 1) {
+    try { kill(-child.pid, 'SIGKILL'); return; } catch { /* No such group: end the child itself. */ }
+  }
+  killChild();
 }
 
 export class UsageLimits {
@@ -177,12 +185,16 @@ export class UsageLimits {
   }
 
   private readCodex(executable: string): Promise<Failure | { ok: true; windows: UsageWindowsInput }> {
+    const platform = this.options.platform ?? process.platform;
+    // A test that hands in its own child must not signal a real group.
+    const kill = this.options.kill ?? (this.options.spawn ? undefined : (pid: number, signal: 'SIGKILL') => { process.kill(pid, signal); });
     return new Promise((resolve) => {
       let child: UsageChild;
       try {
         child = (this.options.spawn ?? nodeSpawn)(executable, ['app-server'], {
           cwd: this.options.cwd ?? tmpdir(),
           shell: false, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+          ...(platform !== 'win32' ? { detached: true } : {}),
         });
       } catch {
         resolve({ ok: false, reason: 'process-error' });
@@ -199,7 +211,7 @@ export class UsageLimits {
         clearTimeout(timer);
         buffer = '';
         child.stdout.off('data', receive);
-        terminate(child);
+        terminate(child, platform, kill);
         child.stdout.destroy();
         child.stdin.destroy();
         resolve(reading);

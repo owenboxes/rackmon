@@ -1,3 +1,4 @@
+import {keys} from '../core/shortcut.js';
 import {dict} from '../i18n/dict.js';
 import type {Preset} from '../../shared/org.mjs';
 
@@ -5,7 +6,7 @@ export const words = dict({
   projects: '프로젝트',
   notFound: '프로젝트를 찾을 수 없습니다. 왼쪽 목록에서 다른 프로젝트를 고르세요.',
   newWork: '새 작업',
-  workPlaceholder: (name: string) => `${name}에 맡길 일을 적어 주세요 (Ctrl+Enter로 시작)`,
+  workPlaceholder: (name: string) => `${name}에 맡길 일을 적어 주세요 (${keys('Enter')}로 시작)`,
   start: '맡기기',
   starting: '시작하는 중…',
   folderInline: (label: string) => `폴더: ${label}`,
@@ -23,7 +24,7 @@ export const words = dict({
   needsDecision: '확인이 필요해요',
   questionTag: '질문',
   answerLabel: '답변',
-  answerPlaceholder: '답을 적어 주세요 (Ctrl+Enter로 보내기)',
+  answerPlaceholder: `답을 적어 주세요 (${keys('Enter')}로 보내기)`,
   sendAnswer: '답 보내기',
   sendingAnswer: '보내는 중…',
   approvalTag: '승인 필요',
@@ -122,7 +123,7 @@ export const words = dict({
   projects: 'Projects',
   notFound: 'Project not found. Pick another project from the left list.',
   newWork: 'New work',
-  workPlaceholder: name => `Describe the work for ${name} (Ctrl+Enter to start)`,
+  workPlaceholder: name => `Describe the work for ${name} (${keys('Enter')} to start)`,
   start: 'Start',
   starting: 'Starting…',
   folderInline: label => `Folder: ${label}`,
@@ -140,7 +141,7 @@ export const words = dict({
   needsDecision: 'Needs your decision',
   questionTag: 'Question',
   answerLabel: 'Answer',
-  answerPlaceholder: 'Type your answer (Ctrl+Enter to send)',
+  answerPlaceholder: `Type your answer (${keys('Enter')} to send)`,
   sendAnswer: 'Send answer',
   sendingAnswer: 'Sending…',
   approvalTag: 'Approval',

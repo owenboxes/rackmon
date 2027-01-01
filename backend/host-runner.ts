@@ -13,6 +13,8 @@ import {childEnvironment,discoverProviders,redactTerminal,type Provider} from '.
 import {createAsk,type Ask} from './top-agent.js';
 import {cliGate,waitingText} from './agent-updates.js';
 import {toArgs,validateModelId,type Effort} from '../shared/model-settings.mjs';
+import {parsePsProcesses} from './platform.js';
+import {setTimeout as delay} from 'node:timers/promises';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
 
 export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string};
@@ -58,17 +60,23 @@ export function hostChanges(folder:string,base:string,commit?:string){
   if(!commit)for(const path of files)if(!git(['ls-tree',base,'--',path]).length){const content=readFileSync(join(folder,path));diff+='\n'+(content.includes(0)?'Binary files '+JSON.stringify(path):'New file '+JSON.stringify(path)+'\n'+content.toString('utf8'));}
   return {hash:hash.digest('hex'),files,diff};
 }
-type ProcessIdentity={pid:number;parent:number;start:string};
+type ProcessIdentity={pid:number;parent:number;start:string;group?:number};
+type Run=(file:string,args:string[],options:{encoding:'utf8';timeout:number;maxBuffer:number;env:Record<string,string>})=>Promise<{stdout:string}>;
 // A busy PC can take far more than 10 seconds to answer, or to end a process tree.
 const processLimit=30000;
 const unreadable='컴퓨터가 바빠 실행 중인 프로그램 목록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.';
 // One asynchronous query reads identities and parentage together, with no command lines.
-export async function processList(limit:number):Promise<ProcessIdentity[]>{
-  if(process.platform==='win32'){
+export async function processList(limit:number,platform:NodeJS.Platform=process.platform,run:Run=execute):Promise<ProcessIdentity[]>{
+  if(platform==='win32'){
     const script='$ErrorActionPreference=\'Stop\'; $starts=@{}; Get-Process | ForEach-Object {try {$starts[$_.Id]=$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {}}; @(Get-CimInstance Win32_Process | ForEach-Object {if($starts.ContainsKey([int]$_.ProcessId)){[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;start=$starts[[int]$_.ProcessId]}}}) | ConvertTo-Json -Compress';
     const {stdout}=await execute(ps,['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:limit,maxBuffer:4*2**20});
     const parsed:unknown=JSON.parse(stdout||'[]'),rows=(Array.isArray(parsed)?parsed:[parsed]) as ProcessIdentity[];
     return rows.filter(p=>Number.isSafeInteger(p.pid)&&Number.isSafeInteger(p.parent)&&typeof p.start==='string'&&/^\d+$/.test(p.start));
+  }
+  if(platform==='darwin'){
+    // UTC and the C locale, so that a stored start time still matches after the PC's settings change.
+    const {stdout}=await run('/bin/ps',['-A','-ww','-o','pid=,ppid=,pgid=,state=,lstart='],{encoding:'utf8',timeout:limit,maxBuffer:4*2**20,env:{LC_ALL:'C',TZ:'UTC'}});
+    return parsePsProcesses(stdout);
   }
   const rows=await Promise.all((await readdir('/proc')).filter(pid=>/^\d+$/.test(pid)).map(async pid=>{try{const fields=(await readFile(`/proc/${pid}/stat`,'utf8')).split(') ').at(-1)!.split(' ');return {pid:Number(pid),parent:Number(fields[1]),start:fields[19]};}catch{return;}}));
   return rows.filter((p):p is ProcessIdentity=>!!p);
@@ -79,18 +87,49 @@ async function processes(list:typeof processList){
   catch{throw Error(unreadable);}
 }
 /** ended keeps what an earlier try killed, so another try still confirms it after the members forgot their pid. */
-async function endTrees(list:typeof processList,members:Member[],before?:Map<number,ProcessIdentity>,ended:ProcessIdentity[]=[]){
+type Ending={platform?:NodeJS.Platform;live?:boolean;kill?:(pid:number,signal:'SIGKILL')=>void;wait?:(ms:number)=>Promise<unknown>};
+/** live: this run started the members and has not let them go, so what an exited one left in its group is its own. */
+export async function endTrees(list:typeof processList,members:Pick<Member,'pid'|'start'>[],before?:Map<number,ProcessIdentity>,ended:ProcessIdentity[]=[],
+  {platform=process.platform,live=false,kill=(pid,signal)=>{process.kill(pid,signal);},wait=delay}:Ending={}){
   const targets=members.filter(m=>m.pid&&m.start);if(!targets.length&&!ended.length)return;
   if(targets.length)before??=await processes(list);
+  const signal=(pid:number)=>{if(Math.abs(pid)>1&&pid!==process.pid)try{kill(pid,'SIGKILL');}catch{}};
+  // The groups signalled here, each with the start of the CLI that led it.
+  const groups=new Map<number,number>();
   for(const member of targets){
-    const root=before!.get(member.pid!);if(!root||root.start!==member.start)continue;
-    const family=new Set([root.pid]);let found=true;while(found){found=false;for(const p of before!.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
+    const root=before!.get(member.pid!);if(root&&root.start!==member.start)continue;
+    const mine=(p:ProcessIdentity)=>p.group===member.pid&&p.pid!==process.pid&&Number(p.start)>=Number(member.start);
+    // A number kept on disk may lead someone else's group by now, so an exited CLI is followed only while live.
+    if(!root&&!(platform!=='win32'&&live))continue;
+    const family=new Set([...root?[root.pid]:[],...[...before!.values()].filter(mine).map(p=>p.pid)]);if(!family.size)continue;
+    let found=true;while(found){found=false;for(const p of before!.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
     ended.push(...[...family].map(pid=>before!.get(pid)!));
-    if(process.platform==='win32')await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:processLimit}).catch(async()=>{if((await processes(list)).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
-    else{try{process.kill(-root.pid,'SIGKILL');}catch{try{process.kill(root.pid,'SIGKILL');}catch{}}}
+    if(platform==='win32'&&root)await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:processLimit}).catch(async()=>{if((await processes(list)).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
+    // Off Windows: the group, and each descendant, since a tool may have started a group of its own.
+    else{groups.set(member.pid!,Number(member.start));signal(-member.pid!);for(const pid of family)signal(pid);}
   }
   if(!ended.length)return;
-  const after=await processes(list);if(ended.some(p=>after.get(p.pid)?.start===p.start))throw Error('하위 프로세스 종료를 확인하지 못했습니다.');
+  // Off Windows a signalled process is listed a little longer, so the list is read again for up to about five seconds.
+  for(let tries=0;;tries++){
+    const after=await processes(list),alive=ended.filter(p=>after.get(p.pid)?.start===p.start);
+    // Started between the list and the signal.
+    const late=platform==='win32'?[]:[...after.values()].filter(p=>p.pid!==process.pid&&!ended.some(e=>e.pid===p.pid&&e.start===p.start)&&
+      (alive.some(a=>a.pid===p.parent)||Number(p.start)>=(groups.get(p.group!)??Infinity)));
+    if(!alive.length&&!late.length)return;
+    if(platform==='win32'||tries===50)throw Error('하위 프로세스 종료를 확인하지 못했습니다.');
+    ended.push(...late);for(const p of [...alive,...late])signal(p.pid);
+    await wait(100);
+  }
+}
+/** A terminal off Windows: it is hung up as before, and after a moment whatever it had started is ended too. */
+export async function endTerminal(pty:{pid?:number;kill():void},{list=processList,...ending}:Ending&{list?:typeof processList}={}){
+  // Read before the hang-up: afterwards what it started no longer shows who started it.
+  const before=await processes(list).catch(()=>undefined);
+  pty.kill();
+  await (ending.wait??delay)(1000);
+  const root=before?.get(pty.pid!);
+  if(root)await endTrees(list,[{pid:root.pid,start:root.start}],before,[],{...ending,live:true});
+  else if(!before&&pty.pid!==undefined&&pty.pid>1)try{(ending.kill??((pid,signal)=>{process.kill(pid,signal);}))(-pty.pid,'SIGKILL');}catch{}
 }
 function unlessStopped<T>(j:Job,value:Promise<T>|T):Promise<T>{
   if(j.stopped)return Promise.reject(Error('사용자가 정지했습니다.'));
@@ -113,7 +152,7 @@ export function createHostRunner(deps:Deps){
   const load=(id:string):HostState=>JSON.parse(readFileSync(file(id),'utf8'));
   const list=deps.processList??processList;
   // A stop that failed is tried again by the next one; one under way or done is shared.
-  const end=(j:Job)=>{const attempt=async()=>{await j.ownership;await endTrees(list,j.state.agents,undefined,j.ending??=[]);};return j.stop=j.stop?j.stop.catch(attempt):attempt();};
+  const end=(j:Job)=>{const attempt=async()=>{await j.ownership;await endTrees(list,j.state.agents,undefined,j.ending??=[],{live:true});};return j.stop=j.stop?j.stop.catch(attempt):attempt();};
   async function waitLocal(id:string,agent:HostAgent,j:Job){
     if(!localBusy)return acquireLocalTurn(j.abort.signal);
     const member=j.state.agents.find(m=>m.role===agent.role)!;
@@ -122,9 +161,11 @@ export function createHostRunner(deps:Deps){
     finally{delete member.active;delete member.doing;delete j.state.reason;save(id,j.state);}
   }
   const status=(id:string):HostState=>{const live=jobs.get(id);const s=live?.state??load(id);return structuredClone(!live&&s.status==='running'?{...s,status:'stopped',reason:'앱이 종료되어 멈췄습니다. 재개하세요.'}:s);};
+  // Off Windows a child leads its own group, so what it started ends with it. A test's own child is left as it is.
+  const killChild=(child:ChildProcess)=>{if(process.platform!=='win32'&&!deps.spawn&&child.pid!==undefined&&child.pid>1)try{process.kill(-child.pid,'SIGKILL');return;}catch{}child.kill('SIGKILL');};
   function own(child:ChildProcess,member:Member,j:Job,id:string){
     j.child=child;member.pid=child.pid;child.once('error',()=>{});
-    j.ownership=(async()=>{try{const snapshot=await processes(list);member.start=member.pid?snapshot.get(member.pid)?.start:undefined;if(!member.start)throw Error();save(id,j.state);if(j.stopped)await endTrees(list,[member],snapshot);}catch(error){child.kill('SIGKILL');throw Error((error as Error).message===unreadable?unreadable:'프로세스 소유권을 확인하지 못해 시작을 중단했습니다.');}})();
+    j.ownership=(async()=>{try{const snapshot=await processes(list);member.start=member.pid?snapshot.get(member.pid)?.start:undefined;if(!member.start)throw Error();save(id,j.state);if(j.stopped)await endTrees(list,[member],snapshot);}catch(error){killChild(child);throw Error((error as Error).message===unreadable?unreadable:'프로세스 소유권을 확인하지 못해 시작을 중단했습니다.');}})();
     return j.ownership;
   }
   function git(folder:string,args:string[]){return execFileSync('git',['--no-replace-objects','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',...args],{cwd:folder,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],maxBuffer:16*2**20,env:{...childEnvironment(),GIT_OPTIONAL_LOCKS:'0'}});}
@@ -162,7 +203,7 @@ export function createHostRunner(deps:Deps){
         if(j.stopped)throw Error('사용자가 정지했습니다.');
         const result=await client.prompt('명령을 실행할 수 없습니다. 명령 실행을 요청하지 마세요. 파일을 수정하고 무엇을 검사해야 하는지 알려 주세요.\n'+text);answer=result.answer;usage=result.usage;usd=agent.cli==='opencode'?0:undefined;ok=true;
       }catch(error){const issue=row(error),modelError=typeof issue.code==='string'&&typeof issue.status==='number'&&typeof issue.message==='string';reason=modelError?clean(issue.message as string):error instanceof Error&&/^[가-힣 .]+$/.test(error.message)?error.message:'에이전트 작업을 완료하지 못했습니다.';}
-      finally{client?.dispose();await j.ownership;await endTrees(list,[member]);j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
+      finally{client?.dispose();await j.ownership;await endTrees(list,[member],undefined,[],{live:true});j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
     }else if(agent.cli==='antigravity'){
       // top-agent owns strict text-only mode and validates that tools were unavailable.
       j.askAbort=new AbortController();
@@ -171,7 +212,7 @@ export function createHostRunner(deps:Deps){
         if(j.stopped)throw Error('사용자가 정지했습니다.');
         const stdinPrompt=args.at(-1)!;const child=(deps.spawn??spawn)(file,args.slice(0,-1),options);
         const ownership=own(child,member,j,task.id);
-        const input=child.stdin!;const end=input.end.bind(input);input.end=(()=>{void ownership.then(()=>{if(!j.stopped)end(stdinPrompt);},()=>{child.kill('SIGKILL');});return input;}) as typeof input.end;return child;
+        const input=child.stdin!;const end=input.end.bind(input);input.end=(()=>{void ownership.then(()=>{if(!j.stopped)end(stdinPrompt);},()=>{killChild(child);});return input;}) as typeof input.end;return child;
       }});
       if(j.stopped)return {ok:false,answer:''};
       const result=await ask({role:agent.role,cli:'antigravity',model:agent.model},text,{type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false});
@@ -211,14 +252,14 @@ export function createHostRunner(deps:Deps){
           }
           if(e.type==='turn.failed'){completed=true;finalFailed=true;}
         }
-        function read(text:string){buffer+=text;if(buffer.length>2**20){failed=true;buffer='';cleanup??=ownership.then(()=>endTrees(list,[member]));void cleanup.catch(()=>{reason='프로세스 종료를 확인하지 못했습니다.';});return;}let end:number;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())try{receive(JSON.parse(line));}catch{failed=true;}}}
+        function read(text:string){buffer+=text;if(buffer.length>2**20){failed=true;buffer='';cleanup??=ownership.then(()=>endTrees(list,[member],undefined,[],{live:true}));void cleanup.catch(()=>{reason='프로세스 종료를 확인하지 못했습니다.';});return;}let end:number;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())try{receive(JSON.parse(line));}catch{failed=true;}}}
         child.stdout!.on('data',(b:Buffer)=>read(decoder.write(b)));
         child.stderr!.on('data',(b:Buffer)=>{stderr=(stderr+b.toString()).slice(-4096);stderrHint=classify(stderr)??stderrHint;});
         child.once('error',()=>resolve(false));
         child.once('close',code=>{read(decoder.end()+'\n');const pass=code===0&&valid&&completed&&!finalFailed&&!failed&&!j.stopped;
           if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;}}stderr='';resolve(pass);});
         child.stdin!.on('error',()=>{failed=true;});
-        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;child.kill('SIGKILL');});
+        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;killChild(child);});
       });
       await ownership;
       await cleanup;

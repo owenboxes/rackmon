@@ -6,7 +6,7 @@ import {mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, re
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {Admission} from '../backend/admission.js';
+import {freeBytes, Admission} from '../backend/admission.js';
 
 const GB = 2 ** 30;
 const minimum = 9 * GB + Math.ceil(0.7 * GB);
@@ -201,3 +201,14 @@ if (process.argv[2] === 'takeover') {
     assert.deepEqual(await admission.reserve({tenant: 'b', teamsRunning: null}), {ok: false, reason: 'CPU 부족'});
   });
 }
+
+const vmStat = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages active: 999.\nPages inactive: 200.\nPages speculative: 30.\n';
+
+test('macOS counts free memory by vm_stat; unread it keeps the smaller untouched count', () => {
+  assert.equal(freeBytes('darwin', () => vmStat, () => 7), 330 * 16384);
+  assert.equal(freeBytes('darwin', () => {throw Error('no vm_stat');}, () => 7), 7);
+  assert.equal(freeBytes('darwin', () => 'unexpected', () => 7), 7);
+  for (const platform of ['win32', 'linux'] as const) {
+    assert.equal(freeBytes(platform, () => {throw Error('must not be read');}, () => 7), 7);
+  }
+});

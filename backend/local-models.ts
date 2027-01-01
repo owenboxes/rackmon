@@ -6,11 +6,12 @@ import {existsSync} from 'node:fs';
 import {mkdir, readFile, rename, statfs, writeFile} from 'node:fs/promises';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {freemem, homedir, totalmem} from 'node:os';
-import {delimiter, dirname, join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {MODEL_CATALOG} from '../shared/model-catalog.js';
 import type {DownloadView, Fit, Measured, ModelRow, ModelsView, ModelUse} from '../shared/models.js';
 import type {ErrorCode} from '../shared/app-api.js';
 import {tokenEquals} from './token-compare.js';
+import {parseVmStat, searchFolders} from './platform.js';
 
 export const OLLAMA = 'http://127.0.0.1:11434', LMSTUDIO = 'http://127.0.0.1:1234', HUGGING_FACE = 'https://huggingface.co';
 const CONTEXT = 32768;
@@ -73,15 +74,18 @@ async function show(base: string, model: string): Promise<Shown> {
 }
 /** The loaded size at 32K: measured on this PC, else by us, else estimated. */
 const loadSize = (key: string, bytes: number, measured?: number | null) => measured || (LOADED[key] ?? bytes + CONTEXT_BYTES);
-/** macOS reports only untouched pages as free, so there it is unknown and nothing is refused. */
-const freeNow = () => process.platform === 'darwin' ? null : freemem();
-type Room = {gpu?: () => Promise<Gpu | null>; freeMemory?: () => number | null};
+/** macOS reports only untouched pages as free, so there vm_stat is read; unread is null and nothing is refused. */
+const freeNow = (platform: NodeJS.Platform): number | Promise<number | null> => platform !== 'darwin' ? freemem() : new Promise(done => {
+  execFile('/usr/bin/vm_stat', [], {timeout: 3000, env: {LC_ALL: 'C'}}, (error, out) => done(error ? null : parseVmStat(String(out))));
+});
+type Room = {gpu?: () => Promise<Gpu | null>; freeMemory?: () => number | null | Promise<number | null>; platform?: NodeJS.Platform};
 /** The rating is by all of the memory, so that it stays put. A load is by what is free now; a loaded model gives its memory back. */
-async function requireRoom(size: number, loaded: Loaded[], {gpu = readGpu, freeMemory = freeNow}: Room) {
-  const free = freeMemory();
+async function requireRoom(size: number, loaded: Loaded[], {gpu = readGpu, platform = process.platform, freeMemory = () => freeNow(platform)}: Room) {
+  const free = await freeMemory();
   if (free === null) return;
-  const card = await gpu();
-  const held = loaded.reduce((sum, m) => sum + (m.size_vram ?? 0), 0), heldBeside = loaded.reduce((sum, m) => sum + Math.max(0, (m.size ?? 0) - (m.size_vram ?? 0)), 0);
+  // On macOS graphics memory is the memory of the PC, so a loaded model gives its whole size back there.
+  const shared = platform === 'darwin', card = shared ? null : await gpu();
+  const held = loaded.reduce((sum, m) => sum + (m.size_vram ?? 0), 0), heldBeside = loaded.reduce((sum, m) => sum + Math.max(0, (m.size ?? 0) - (shared ? 0 : m.size_vram ?? 0)), 0);
   const short = size - (card ? Math.min(card.total, card.free + held) : 0) - free - heldBeside;
   if (short > 0) throw new ModelError(409, 'NO_SPACE', `메모리가 약 ${(Math.ceil(short / 1e8) / 10).toFixed(1)}GB 부족합니다. 다른 프로그램을 닫고 다시 시도하세요.`);
 }
@@ -131,9 +135,10 @@ export function prepareModel(model: string, {ollama = OLLAMA, signal, measured, 
 const found = (paths: (string | undefined)[]) => paths.some(path => path !== undefined && existsSync(path));
 function installedServer(id: 'ollama' | 'lmstudio') {
   const local = process.env.LOCALAPPDATA, under = (...parts: string[]) => local ? join(local, 'Programs', ...parts) : undefined;
-  if (id === 'lmstudio') return found([under('LM Studio', 'LM Studio.exe'), under('lm-studio', 'LM Studio.exe'), '/Applications/LM Studio.app', join(homedir(), '.lmstudio')]);
+  const apps = (name: string) => ['/Applications/' + name, join(homedir(), 'Applications', name)];
+  if (id === 'lmstudio') return found([under('LM Studio', 'LM Studio.exe'), under('lm-studio', 'LM Studio.exe'), ...apps('LM Studio.app'), join(homedir(), '.lmstudio')]);
   const file = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
-  return found([under('Ollama', 'ollama.exe'), '/Applications/Ollama.app', ...(process.env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, file))]);
+  return found([under('Ollama', 'ollama.exe'), ...apps('Ollama.app'), ...searchFolders().map(dir => join(dir, file))]);
 }
 const readGpu = () => new Promise<Gpu | null>(done => {
   execFile('nvidia-smi', ['--query-gpu=name,memory.total,memory.free', '--format=csv,noheader,nounits'], {timeout: 5000, windowsHide: true}, (error, out) => {

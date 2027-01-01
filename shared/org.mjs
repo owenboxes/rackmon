@@ -48,7 +48,7 @@ const presets = {
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
 function pathKey(value) {
   if (!nonempty(value) || /^[\\/]|:|\0/.test(value)) return null;
-  const parts = value.toLowerCase().split(/[\\/]+/).filter(p => p && p !== '.');
+  const parts = value.normalize('NFC').toLowerCase().split(/[\\/]+/).filter(p => p && p !== '.');
   if (!parts.length || parts.some(part => /[. ]$/.test(part))) return null;
   return parts.join('/') + '/';
 }

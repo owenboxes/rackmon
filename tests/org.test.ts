@@ -506,3 +506,21 @@ test('role field errors are plain Korean sentences that do not repeat the value'
     assert.ok(!message.includes('secret'), message);
   }
 });
+
+test('a Korean folder written composed or decomposed is one folder for overlap and ownership', () => {
+  const composed = 'src/한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  assert.notEqual(composed, decomposed);
+  for (const [first, second] of [[composed, decomposed], [decomposed, composed]]) {
+    const org = fixture();
+    org.tenants[0].teams[0].owns = [first];
+    org.tenants[0].teams[1].owns = [second];
+    assert.ok(validateOrg(org).errors.some(e => e.path === 'tenants.0.teams.1.owns.0' && e.message.includes('겹칩니다')));
+    org.tenants[0].teams[1].owns = ['src/web-api'];
+    org.tenants[0].teams[0].approvals = {ownLow: 'top'};
+    assert.equal(requiredApprover(org, {...change, paths: [second + '/a.ts']}).level,
+      requiredApprover(org, {...change, paths: [first + '/a.ts']}).level);
+    assert.equal(requiredApprover(org, {...change, paths: [second + '/a.ts']}).level, 'top');
+    assert.deepEqual(requiredApprover(org, {...change, paths: [second + '/a.ts']}).teamIds,
+      requiredApprover(org, {...change, paths: [first + '/a.ts']}).teamIds);
+  }
+});

@@ -1,8 +1,10 @@
+import {execFileSync} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
 import {mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {cpus, freemem} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {parseVmStat} from './platform.js';
 import {sandboxName, sandboxSize, type SandboxStatus, type Size} from './sandbox.js';
 
 const GB = 2 ** 30;
@@ -96,6 +98,17 @@ async function lockFolder(dir: string, deadline: number) {
   }
 }
 
+const vmStat = () => execFileSync('/usr/bin/vm_stat', [], {encoding: 'utf8', timeout: 1000, env: {LC_ALL: 'C'}, stdio: ['ignore', 'pipe', 'ignore']});
+/** macOS reports only untouched pages as free, so there vm_stat is read. Unread, that smaller count stays: a team may
+ *  be refused, but never one started without room. Synchronous, to be measured under the lock with what teams use. */
+export function freeBytes(platform = process.platform, read: () => string = vmStat, untouched: () => number = freemem) {
+  if (platform === 'darwin') try {
+    const free = parseVmStat(read());
+    if (free !== null) return free;
+  } catch {}
+  return untouched();
+}
+
 export class Admission {
   private readonly dir: string;
   private readonly status: (name: string) => Promise<SandboxStatus>;
@@ -104,7 +117,7 @@ export class Admission {
   private readonly project:string;
 
   constructor(dir: string, status: Admission['status'],
-    capacity = () => ({freeBytes: freemem(), cpus: cpus().length}), timeoutMs = 5000, project=dir) {
+    capacity = () => ({freeBytes: freeBytes(), cpus: cpus().length}), timeoutMs = 5000, project=dir) {
     this.dir = locations.get(dir)??dir;
     this.project = project;
     this.status = status;

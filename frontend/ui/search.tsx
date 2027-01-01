@@ -1,4 +1,5 @@
 // Ctrl+K: find a project, work or chat by name among what the app has read. No search on the server.
+import {isApple} from '../core/shortcut.js';
 import {useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {useTopics} from '../chat/list.js';
@@ -11,7 +12,7 @@ import {useWorks} from './use-works.js';
 
 export function SearchButton() {
   const {openSearch} = useApp(), t = useWords(shellWords);
-  return <button type="button" className="aw-find-open" onClick={openSearch}><Icon name="find" /><span>{t.find}</span><kbd>Ctrl K</kbd></button>;
+  return <button type="button" className="aw-find-open" onClick={openSearch}><Icon name="find" /><span>{t.find}</span><kbd>{isApple() ? '⌘K' : 'Ctrl K'}</kbd></button>;
 }
 
 export function Search({onClose}: {onClose(): void}) {

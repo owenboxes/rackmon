@@ -54,7 +54,7 @@ function parsePath(raw: unknown): string[] | null {
   const out: string[] = [];
   for (const part of parts) {
     if (part === '' || part === '.' || part === '..') return null;
-    out.push(part.toLowerCase());
+    out.push(part.normalize('NFC').toLowerCase());
   }
   return out;
 }

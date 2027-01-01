@@ -4,6 +4,7 @@ import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rename
   truncateSync, unlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {validateModelId} from '../shared/model-settings.mjs';
+import {bootSessionId} from './platform.js';
 import {count, normalizeUsage, positive, priceUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
 
 export type Limits = {tokens?: number | null; usd?: number | null; taskMs?: number | null; callMs?: number | null};
@@ -31,13 +32,21 @@ const price = (model: string, u: Usage, at: number) => priceUsage(model, u, new 
 
 // Wall time minus uptime can change while a writer is still alive. Use only
 // boot identifiers supplied by the OS. Missing or unreadable IDs prove nothing.
-function bootIdentity() {
+type Read = (file: string, args: readonly string[]) => string;
+const readProgram: Read = (file, args) => execFileSync(file, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000});
+
+export function bootIdentity(platform: NodeJS.Platform = process.platform, read: Read = readProgram) {
   try {
-    if (process.platform === 'linux') {
+    if (platform === 'darwin') {
+      // Made once at each boot. kern.boottime would not do: it moves when the clock is set.
+      const id = bootSessionId(read('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']));
+      if (id) return hash(id);
+    }
+    if (platform === 'linux') {
       const id = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
       if (/^[0-9a-f-]{36}$/.test(id)) return hash(id);
     }
-    if (process.platform === 'win32' && process.env.SystemRoot) {
+    if (platform === 'win32' && process.env.SystemRoot) {
       const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters';
       const result = execFileSync(join(process.env.SystemRoot, 'System32', 'reg.exe'), ['query', key, '/v', 'BootId'],
         {windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000});

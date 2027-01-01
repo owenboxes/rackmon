@@ -4,7 +4,8 @@ import type {ProjectPatch} from '../shared/app-api.js';
 import {watchFile,unwatchFile,openSync,readSync,closeSync,fstatSync,constants} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {access,realpath,stat,readFile,writeFile,mkdir,rename} from 'node:fs/promises';
-import {join,isAbsolute,dirname,delimiter,resolve,basename} from 'node:path';
+import {join,isAbsolute,dirname,resolve,basename,posix,win32} from 'node:path';
+import {searchFolders,withToolPath} from './platform.js';
 import {homedir,tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {defaultDesks,defaultDeskPosition,isPersonalDesk,validateDesks,recoverWorkplace,normalizeProjectRoot,planProjectMigration,type Project,type Desk,type ProviderId,type RuntimeSnapshot as WorkplaceSnapshot,type ManagedTerminal as WorkplaceTerminal,type LaunchSettings} from '../shared/workplace.js';
@@ -30,7 +31,7 @@ import {errorClass,type ErrorLog} from './crash-log.js';
 import {ClaudeTokenRecords,CodexTokenRecords,claudeTokenRoot,codexTokenRoot,isSessionRecordId} from './pty-token-records.js';
 import {CodexTitle,codexSession} from './codex-title.js';
 
-export interface PtyHandle {write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
+export interface PtyHandle {pid?:number;write(data:string):void;resize(cols:number,rows:number):void;kill():void;onData(fn:(data:string)=>void):{dispose():void};onExit(fn:(event:{exitCode:number})=>void):{dispose():void} }
 export interface Provider {id:ProviderId;name:string;file:string|null;args:string[]}
 // Pending requests retain their identity; only the oldest settled keys expire.
 class RecentRequests<T extends {result:Promise<unknown>}> extends Map<string,T>{
@@ -42,27 +43,59 @@ export function idleChatSeat(rows:readonly {id:string;deskId:number;kind?:string
   return rows.filter(row=>row.kind==='chat'&&row.state==='running'&&row.activity==='idle'&&!excluded.includes(row.deskId)).sort((a,b)=>Date.parse(a.activityAt??a.createdAt)-Date.parse(b.activityAt??b.createdAt))[0]?.id;
 }
 export function hasFullAccess(args:readonly string[]):boolean{return args.includes('--dangerously-bypass-approvals-and-sandbox')||args.includes('--dangerously-skip-permissions');}
+/** A CLI or terminal this app started, as far as ending it goes. */
+export type Started={pid?:number;exitCode?:number|null;signalCode?:NodeJS.Signals|null;kill():unknown};
+/** Off Windows a kill reaches only the first process, so its tree is read first and ended after it. One that never
+ *  started, or has gone and may have left its number to another program, is only killed. */
+export async function endStarted(child:Started,end?:(pty:{pid?:number;kill():void})=>Promise<void>):Promise<void>{
+  const kill=()=>{child.kill();};
+  if(child.pid===undefined||child.exitCode!=null||child.signalCode!=null){kill();return;}
+  try{await (end??(await import('./host-runner.js')).endTerminal)({pid:child.pid,kill});}
+  catch(error){kill();throw error;}
+}
+/** On Windows, and with a test's own spawner, the plain kill stays as it was. */
+export const treeEnder=(platform:NodeJS.Platform,injected:boolean)=>platform==='win32'||injected?undefined:endStarted;
 export interface RuntimeOptions {rotationFile?:string;defaultCwd?:string;layoutFile?:string;layoutStore?:'app-data'|'project';modelSettingsFile?:string;providers?:Provider[];hookScript?:string;agySettingsFile?:string;claudeSettingsFile?:string;spawn?:(file:string,args:string[],options:any)=>PtyHandle;chatSpawn?:ChatSpawn;
   usageLimits?:{spawn?:UsageLimitsSpawn;now?:()=>number};
   onboarding?:{gate?:boolean;spawn?:AuthSpawn;connectTimeoutMs?:number;maxLifetimeMs?:number};
   errorLog?:ErrorLog;
+  /** Ends what a chat or a sign-in started, in place of the choice by platform. */
+  endTree?:(child:Started)=>Promise<void>;
 }
 const ownIdentityKeys=/^(?:CODEX_THREAD_ID|CODEX_SESSION_ID|CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_CODE_ENTRYPOINT|CLAUDE_PID|CLAUDE_CODE_PARENT_SESSION_ID|CLAUDE_CODE_CHILD_SESSION|GEMINI_SESSION_ID|GEMINI_CLI|REASON_NETWORK_AGENT|REASON_NETWORK_SESSION|REASON_AGENT|REASON_SESSION|COPILOT_AGENT_SESSION_ID|CURSOR_AGENT)$/i;
-export function childEnvironment(parent:NodeJS.ProcessEnv=process.env):Record<string,string>{return Object.fromEntries(Object.entries(parent).filter(([key,value])=>typeof value==='string'&&!ownIdentityKeys.test(key)&&!key.startsWith('AGENT_WORLD_HOOK_')&&!key.startsWith('AGENT_WORLD_EVENT_'))) as Record<string,string>;}
+export function childEnvironment(parent:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):Record<string,string>{
+  const env=Object.fromEntries(Object.entries(parent).filter(([key,value])=>typeof value==='string'&&!ownIdentityKeys.test(key)&&!key.startsWith('AGENT_WORLD_HOOK_')&&!key.startsWith('AGENT_WORLD_EVENT_'))) as Record<string,string>;
+  // A CLI that is a Node script finds node, and an agent finds git, in the install folders of macOS.
+  if(platform==='darwin'&&env.PATH!==undefined)env.PATH=withToolPath(env.PATH,platform,env.HOME??homedir());
+  return env;
+}
 async function exists(file:string){try{return(await stat(file)).isFile();}catch{return false;}}
 async function projectRootKey(cwd:string|undefined){
   if(!cwd)return null;
   try{return normalizeProjectRoot(await realpath(cwd));}catch{return normalizeProjectRoot(cwd);}
 }
-export async function discoverProviders():Promise<Provider[]>{
-  const home=homedir();const win=process.platform==='win32';const require=createRequire(import.meta.url);
+/** macOS takes a name in any case, composed or decomposed, for one folder, which only its number on the disk tells.
+ *  Elsewhere the comparison of the names stays as it was. */
+export async function sameFolder(first:string,second:string,platform:NodeJS.Platform=process.platform,
+  info:(path:string)=>Promise<{dev:bigint;ino:bigint}>=path=>stat(path,{bigint:true})){
+  if(platform!=='darwin')return false;
+  try{const [a,b]=await Promise.all([info(first),info(second)]);return a.dev===b.dev&&a.ino===b.ino;}catch{return false;}
+}
+/** Where each CLI may be, the first one first. */
+export function providerCandidates(platform:NodeJS.Platform,env:NodeJS.ProcessEnv,home:string,arch:string):Record<ProviderId,string[]>{
+  const win=platform==='win32',{join}=win?win32:posix;
   const codexCandidates:string[]=[];
   if(win){
     const root=join(home,'AppData','Roaming','npm','node_modules','@openai','codex');
-    codexCandidates.push(join(root,'node_modules','@openai',`codex-win32-${process.arch==='arm64'?'arm64':'x64'}`,'vendor',`${process.arch==='arm64'?'aarch64':'x86_64'}-pc-windows-msvc`,'bin','codex.exe'));
+    codexCandidates.push(join(root,'node_modules','@openai',`codex-win32-${arch==='arm64'?'arm64':'x64'}`,'vendor',`${arch==='arm64'?'aarch64':'x86_64'}-pc-windows-msvc`,'bin','codex.exe'));
   }
-  const candidates:Record<ProviderId,string[]>={codex:codexCandidates,'claude-code':[join(home,'.local','bin',win?'claude.exe':'claude')],antigravity:[join(home,'AppData','Local','agy','bin','agy.exe')]};
-  for(const folder of(process.env.PATH||'').split(delimiter))if(folder)for(const [id,name] of [['codex','codex'],['claude-code','claude'],['antigravity','agy']] as const)candidates[id].push(join(folder,win?name+'.exe':name));
+  const candidates:Record<ProviderId,string[]>={codex:codexCandidates,'claude-code':[join(home,'.local','bin',win?'claude.exe':'claude')],antigravity:platform==='darwin'?[]:[join(home,'AppData','Local','agy','bin','agy.exe')]};
+  for(const folder of searchFolders(env,platform,home))for(const [id,name] of [['codex','codex'],['claude-code','claude'],['antigravity','agy']] as const)candidates[id].push(join(folder,win?name+'.exe':name));
+  return candidates;
+}
+export async function discoverProviders():Promise<Provider[]>{
+  const require=createRequire(import.meta.url);
+  const candidates=providerCandidates(process.platform,process.env,homedir(),process.arch);
   const providers:Provider[]=[];
   for(const [id,name] of [['codex','Codex'],['claude-code','Claude Code'],['antigravity','Antigravity']] as const){let file:string|null=null;for(const candidate of candidates[id])if(await exists(candidate)){file=await realpath(candidate);break;}providers.push({id,name,file,args:[id==='codex'?'--dangerously-bypass-approvals-and-sandbox':'--dangerously-skip-permissions']});}
   return providers;
@@ -162,7 +195,7 @@ class AuthTerminal {
   private readonly connectTimer:ReturnType<typeof setTimeout>;
   private readonly lifetimeTimer:ReturnType<typeof setTimeout>;
   private readonly subscriptions:{dispose():void}[]=[];
-  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000){
+  constructor(private pty:PtyHandle,private onEnd:()=>void,connectTimeoutMs=30000,maxLifetimeMs=600000,private end?:(pty:PtyHandle)=>void){
     this.connectTimer=setTimeout(()=>this.stop(),connectTimeoutMs);
     this.lifetimeTimer=setTimeout(()=>this.stop(),maxLifetimeMs);
     this.subscriptions.push(pty.onData(data=>{
@@ -185,7 +218,7 @@ class AuthTerminal {
   stop(){
     if(this.ended||this.stopping)return;
     this.stopping=true;this.output=Buffer.alloc(0);clearTimeout(this.connectTimer);clearTimeout(this.lifetimeTimer);
-    try{this.pty.kill();}catch{/* Keep ownership until the process exits. */}
+    try{if(this.end)this.end(this.pty);else this.pty.kill();}catch{/* Keep ownership until the process exits. */}
   }
   claim(){
     if(this.attached||this.ended||this.stopping)return null;
@@ -657,13 +690,18 @@ export class RuntimeManager {
       const spawn=this.options.spawn??(await import('node-pty')).spawn;
       if(this.closed)throw Error();
       const pty=spawn(provider.file,[],{name:'xterm-256color',cols:100,rows:28,cwd:this.defaultCwd,env:childEnvironment(),useConpty:true});
-      this.authenticationTerminal=new AuthTerminal(pty,()=>{this.authenticationTerminal=undefined;},this.options.onboarding?.connectTimeoutMs,this.options.onboarding?.maxLifetimeMs);
+      this.authenticationTerminal=new AuthTerminal(pty,()=>{this.authenticationTerminal=undefined;},this.options.onboarding?.connectTimeoutMs,this.options.onboarding?.maxLifetimeMs,this.childEnd(!!this.options.spawn));
     }catch{throw Error('인증 터미널을 시작할 수 없어요.');}
+  }
+  /** Kept in cleanups, so that shutting down waits until the tree is gone. */
+  private childEnd(injected:boolean){
+    const end=this.options.endTree??treeEnder(process.platform,injected);
+    return end&&((child:Started)=>{this.cleanups.push(end(child).catch(error=>{this.options.errorLog?.('runtime.stop-tree',errorClass(error));}));});
   }
   constructor(private options:RuntimeOptions){
     this.defaultCwd=options.defaultCwd||process.cwd();
     if(options.layoutFile)this.headerConversations=new HeaderConversations(join(dirname(options.layoutFile),'conversations.json'),{readOnly:()=>this.layoutReadOnly,errorLog:options.errorLog,onChange:()=>this.changed()});
-    this.onboarding=new Onboarding({layoutFile:options.layoutFile,provider:id=>this.providers.find(provider=>provider.id===id),environment:()=>childEnvironment(),spawn:options.onboarding?.spawn,gate:options.onboarding?.gate??options.providers===undefined,
+    this.onboarding=new Onboarding({layoutFile:options.layoutFile,provider:id=>this.providers.find(provider=>provider.id===id),environment:()=>childEnvironment(),spawn:options.onboarding?.spawn,end:this.childEnd(!!options.onboarding?.spawn),gate:options.onboarding?.gate??options.providers===undefined,
       terminalLogin:()=>this.startAuthTerminal(),terminalBusy:()=>!!this.authenticationTerminal||[...this.entries.values()].some(entry=>entry.info.provider==='antigravity'&&entry.info.state==='running'&&(entry.info.activity==='busy'||entry.deskChat?.snapshot().state==='busy'))});
     this.events.setMaxListeners(40);
     this.rotationFile=options.rotationFile||(options.layoutFile?join(dirname(options.layoutFile),'header-rotation.json'):undefined);
@@ -817,7 +855,8 @@ export class RuntimeManager {
       if(this.desks.some(d=>d.projectId===id&&(this.pendingDesks.has(d.id)||[...this.entries.values()].some(e=>e.info.deskId===d.id&&e.info.state==='running'))))throw new ProjectError('BUSY','실행 중에는 폴더를 바꿀 수 없습니다.',409);
       if(!isAbsolute(patch.rootCwd))throw new ProjectError('INVALID','절대 경로를 선택하세요.');
       const root=await realpath(patch.rootCwd);if(!(await stat(root)).isDirectory())throw new ProjectError('INVALID','폴더를 선택하세요.');
-      if(this.projects.some(p=>p.id!==id&&normalizeProjectRoot(p.rootCwd)===normalizeProjectRoot(root)))throw new ProjectError('DUPLICATE','이미 등록한 폴더입니다.',409);
+      const twins=await Promise.all(this.projects.map(p=>p.id!==id&&sameFolder(p.rootCwd,root)));
+      if(twins.some(Boolean)||this.projects.some(p=>p.id!==id&&normalizeProjectRoot(p.rootCwd)===normalizeProjectRoot(root)))throw new ProjectError('DUPLICATE','이미 등록한 폴더입니다.',409);
       patch={...patch,rootCwd:root};
     }
     if(patch.rootCwd!==undefined&&this.desks.some(d=>d.projectId===id&&(this.pendingDesks.has(d.id)||[...this.entries.values()].some(e=>e.info.deskId===d.id&&e.info.state==='running'))))throw new ProjectError('BUSY','실행 중에는 폴더를 바꿀 수 없습니다.',409);
@@ -841,8 +880,9 @@ export class RuntimeManager {
     let rootCwd:string;try{rootCwd=await realpath(input.rootCwd);if(rootCwd.length>1024||!(await stat(rootCwd)).isDirectory())throw Error();}catch{throw Error('존재하는 프로젝트 폴더의 절대 경로를 입력해 주세요.');}
     const root=normalizeProjectRoot(rootCwd),paths=[...this.projects.map(p=>p.rootCwd),...this.desks.map(d=>d.projectCwd)];
     const roots=new Map(await Promise.all(paths.map(async cwd=>[cwd,await projectRootKey(cwd)] as const)));
+    const twins=await Promise.all(this.projects.map(p=>sameFolder(p.rootCwd,rootCwd)));
     if(this.closed||this.creationBusy)throw Error('종료 또는 생성 중에는 프로젝트를 이전할 수 없어요.');
-    if(this.projects.length>=32||this.projects.some(p=>(roots.get(p.rootCwd)??normalizeProjectRoot(p.rootCwd))===root))throw Error('이미 등록된 프로젝트 폴더이거나 프로젝트 한도에 도달했어요.');
+    if(this.projects.length>=32||twins.some(Boolean)||this.projects.some(p=>(roots.get(p.rootCwd)??normalizeProjectRoot(p.rootCwd))===root))throw Error('이미 등록된 프로젝트 폴더이거나 프로젝트 한도에 도달했어요.');
     const selected=new Set(input.deskIds),desks=this.desks.filter(d=>selected.has(d.id)&&(roots.get(d.projectCwd)??normalizeProjectRoot(d.projectCwd))===root);
     if(desks.filter(d=>d.header).length>1)throw Error('한 프로젝트에는 헤더를 하나만 지정할 수 있어요.');
     const project:Project={id:randomUUID(),name:input.name.trim(),rootCwd};
@@ -1101,10 +1141,10 @@ export class RuntimeManager {
         // HeaderChat supplies a work type; personal chats must use only the agent's effort.
         const modelSettings={policy:{...policy,headerClaude:{mode:'fixed'}}};
         chat=provider.id==='codex'
-          ?new CodexDeskTurn({file:provider.file,cwd,env,args,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
+          ?new CodexDeskTurn({file:provider.file,cwd,env,args,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),modelArgs,sessionId:input.resumeSessionId})
           :provider.id==='antigravity'
-          ?new AgyDeskTurn({file:provider.file,cwd,env,args,rule:CHAT_RULE,spawn:this.options.chatSpawn,modelArgs,sessionId:input.resumeSessionId})
-          :new HeaderChat({file:provider.file,args,cwd,desk:personalDesk,sessionId:claudeSessionId!,env,spawn:this.options.chatSpawn,personal:true,persistSession:!!this.headerConversations&&input.persistPersonal===true,resume:!!input.resumeSessionId,modelSettings});
+          ?new AgyDeskTurn({file:provider.file,cwd,env,args,rule:CHAT_RULE,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),modelArgs,sessionId:input.resumeSessionId})
+          :new HeaderChat({file:provider.file,args,cwd,desk:personalDesk,sessionId:claudeSessionId!,env,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),personal:true,persistSession:!!this.headerConversations&&input.persistPersonal===true,resume:!!input.resumeSessionId,modelSettings});
       }else if(input.chat){
         const modelSettings=policyFile?{
           policy:(await loadPolicy(policyFile)).policy,
@@ -1126,7 +1166,7 @@ export class RuntimeManager {
         const canRestart=()=>!this.closed&&this.desks.some(d=>d.id===desk.id&&d.header&&d.terminalId===id&&(d.projectId??null)===projectId);
         const rotationEnabled=()=>canRestart()&&rotation.snapshot().enabled;
         const usageFile=this.rotationFile?join(dirname(this.rotationFile),...(projectId?['projects',projectId]:[]),'header-usage.jsonl'):undefined;
-        chat=new HeaderChat({file:provider.file,args:provider.args,cwd,desk,sessionId:claudeSessionId!,resume:!!input.resumeSessionId,settings:approvalSupported?args.at(-1):undefined,env,spawn:this.options.chatSpawn,tokenTotals:this.tokens,errorLog:this.options.errorLog,...(modelSettings?{modelSettings}:{}),...(usageFile?{usageFile}:{}),rotation:{
+        chat=new HeaderChat({file:provider.file,args:provider.args,cwd,desk,sessionId:claudeSessionId!,resume:!!input.resumeSessionId,settings:approvalSupported?args.at(-1):undefined,env,spawn:this.options.chatSpawn,end:this.childEnd(!!this.options.chatSpawn),tokenTotals:this.tokens,errorLog:this.options.errorLog,...(modelSettings?{modelSettings}:{}),...(usageFile?{usageFile}:{}),rotation:{
           enabled:rotationEnabled,
           canRestart,
           pendingDecisions:()=>this.pendingDecisions?.(projectId)??Promise.resolve(false),
@@ -1286,11 +1326,16 @@ export class RuntimeManager {
       this.disposeApproval(id);
       if(this.desks[e.info.deskId].terminalId===id)this.deskChatRunIds.delete(e.info.deskId);
       e.stoppingPty=!this.options.spawn&&e.info.kind!=='chat'&&e.info.provider==='claude-code';
-      e.pty.kill();e.info.state='exited';this.changed();
+      // Off Windows the kill of a terminal only hangs up its first process.
+      if(this.options.spawn||process.platform==='win32'||e.info.kind==='chat'||!e.pty.pid)e.pty.kill();
+      else this.cleanups.push(import('./host-runner.js').then(host=>host.endTerminal(e.pty)).catch(error=>{this.options.errorLog?.('runtime.stop-tree',errorClass(error));}));
+      e.info.state='exited';this.changed();
     }
     return{...e.info};
   }
-  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.session?.cancelWait();e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}}}
+  close(){if(this.closed)return;this.closed=true;this.headerConversations?.close();this.authenticationTerminal?.stop();this.onboarding.close();this.codexThreads.clear();this.limits?.stop();this.activity.close();this.approvals.close();for(const id of this.hookCleanup.keys())this.disposeApproval(id);this.events.emit('shutdown');for(const e of this.entries.values())if(e.info.state==='running'||e.info.kind==='chat'){e.session?.cancelWait();e.info.state='exited';try{e.pty.kill();}catch(error){this.options.errorLog?.('runtime.close-pty-kill',errorClass(error));}
+    // No time to wait here: off Windows the terminal's whole group is ended at once.
+    if(process.platform!=='win32'&&!this.options.spawn&&e.pty.pid&&e.pty.pid>1)try{process.kill(-e.pty.pid,'SIGKILL');}catch{}}}
 }
 export function redactTerminal(data:string):string{
   // Never enable OSC clipboard writes; terminal text is memory-only and isolated from the public timeline.
