@@ -5,6 +5,7 @@ import type {EffectiveLimit, Org, OrgIssue, Team, TeamLimit, Tenant} from './org
 import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, ProviderId, RuntimeSnapshot} from './workplace.js';
 import type {AuthResult, OnboardingRead, OnboardingResult, OnboardingState} from './onboarding.js';
 import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic} from './conversations.js';
+import type {ModelsView} from './models.js';
 
 // ---- Organisation
 export type AppTeam = Team;
@@ -127,6 +128,7 @@ export const ERROR_CODES = [
   'CURRENT_SESSION', 'NOT_LINKABLE', 'HEADER_EXISTS', 'READ_ONLY', 'NOT_OPEN', 'EXTERNAL_CHANGE', 'FILE_LIMIT', 'WRITE_FAILED',
   'DUPLICATE', 'LIMIT', 'ORG_INVALID', 'ORG_CONFLICT', 'ORG_MISSING', 'NOT_GIT', 'GIT_READY', 'NOT_HELD', 'UNSAVED_FILES',
   'NOT_RUNNING', 'NOT_RESUMABLE', 'DECISION_PENDING', 'NO_APPROVAL', 'HASH_MISMATCH',
+  'IN_USE', 'NO_SERVER', 'NO_SPACE',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 /** New routes always send code. */
@@ -185,6 +187,12 @@ export interface ApiMap {
   'POST /api/workplace/auth/login': Route<{provider: ProviderId}, AuthResult>;
   'POST /api/workplace/auth/logout': Route<{provider: ProviderId}, AuthResult>;
   'GET /api/workplace/usage-limits': Route<null, UsageLimitsView>;
+  'GET /api/models': Route<null, ModelsView>;
+  'POST /api/models/download': Route<{model: string}, {ok: true}>;
+  'POST /api/models/download/stop': Route<{model: string}, {ok: true}>;
+  'POST /api/models/test': Route<{model: string}, {ok: true}>;
+  /** 409 IN_USE while a team uses it, unless confirmed is true. */
+  'POST /api/models/delete': Route<{model: string; confirmed?: boolean}, {ok: true}>;
 }
 export type ApiRoute = keyof ApiMap;
 export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
@@ -207,6 +215,8 @@ const routes: Record<ApiRoute, true> = {
   'GET /api/workplace/model-settings': true, 'POST /api/workplace/model-settings': true,
   'GET /api/workplace/onboarding': true, 'POST /api/workplace/onboarding': true, 'POST /api/workplace/auth/status': true,
   'POST /api/workplace/auth/login': true, 'POST /api/workplace/auth/logout': true, 'GET /api/workplace/usage-limits': true,
+  'GET /api/models': true, 'POST /api/models/download': true, 'POST /api/models/download/stop': true,
+  'POST /api/models/test': true, 'POST /api/models/delete': true,
 };
 export const API_ROUTES = Object.keys(routes) as ApiRoute[];
 
