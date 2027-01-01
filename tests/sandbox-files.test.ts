@@ -249,3 +249,14 @@ test('the diff is built from the patch and its headers satisfy the approval rule
   assert.ok(!decision.reason.includes('일치하지'), decision.reason);
   assert.match(readFileSync(join(dir, 'approvals.jsonl'), 'utf8'), /deleteTests/);
 });
+
+test('ownership reads a composed and a decomposed Korean name as one, and hands the path on as written', async () => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  assert.notEqual(composed, decomposed);
+  for (const [owned, written] of [[composed, decomposed], [decomposed, composed]]) {
+    const scoped = new SandboxFiles('.', base, ['Tests/' + owned]), path = 'tests/' + written + '/[id].tsx';
+    const bytes = await scoped.collect(fake(Buffer.concat([wire(add(path)), Buffer.from('\n0')])), 'work');
+    assert.equal((scoped as any).parse(bytes)[0][0], path);
+    await assert.rejects(scoped.collect(fake(Buffer.concat([wire(add('tests/' + written + '-other/a')), Buffer.from('\n0')])), 'work'), /담당 범위/);
+  }
+});

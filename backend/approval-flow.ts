@@ -4,6 +4,7 @@ import {dirname, resolve} from 'node:path';
 import {roleModel} from './top-agent.js';
 import type {ModelPolicy} from '../shared/model-settings.mjs';
 import {requiredApprover, type ApprovalLevel, type Change, type Org, type Role} from '../shared/org.mjs';
+import {comparable} from './plan.js';
 
 export type Ask = (who: {role: string; cli: 'claude'|'antigravity'; model: string; effort?: string}, prompt: string, schema: object) =>
   Promise<{ok: true; value: unknown; session?: string; usage?: unknown} | {ok: false; reason: string}>;
@@ -149,8 +150,8 @@ export function createApprovals({ask, readOrg, now = () => new Date(), file = re
     }
     const checks = [input.checks].flat();
     if (!checks.length || !checks.every(check => check?.ok === true)) return stop('rejected', '검사를 통과하지 못한 변경입니다.');
-    const owns = task.owns.map(path => path.replace(/\/$/, ''));
-    if (!files.every(path => owns.some(own => path === own || path.startsWith(own + '/')))) {
+    const owns = task.owns.map(path => comparable(path.replace(/\/$/, '')));
+    if (!files.map(comparable).every(path => owns.some(own => path === own || path.startsWith(own + '/')))) {
       return stop('rejected', '과제의 담당 범위를 벗어난 파일이 있습니다.');
     }
     if (!found.complete) return stop('needs-user', '변경 목록과 변경 내용이 일치하지 않아 사용자 확인이 필요합니다.');

@@ -3,14 +3,16 @@ const roleModel=(role:object,cli:Agent,policy?:ModelPolicy)=>cli==='opencode'||c
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync} from 'node:fs';
-import {freemem, homedir} from 'node:os';
+import {homedir} from 'node:os';
 import {join, resolve, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {freeBytes} from './admission.js';
 import {hostChanges} from './host-runner.js';
+import {dataFolder} from './platform.js';
 import {configuredTask, type Task} from './agent-runner.js';
 import {readImports, type ImportGraph} from './import-graph.js';
 import {Landing, LandingError, type LandResult, type Row as PatchRow} from './landing.js';
-import {checkPlan, type PlanTask} from './plan.js';
+import {checkPlan, comparable, type PlanTask} from './plan.js';
 import {next, type Reason, type Ref, type Work} from './schedule.js';
 import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
 import type {OrderView, QueueInfo} from '../shared/app-api.js';
@@ -171,7 +173,7 @@ export function narrowedCheck(value: unknown, goalCheck: string[], files: string
   if (value === undefined || (Array.isArray(value) && !value.length)) return;
   if (!goalCheck.length || !Array.isArray(value) || value.length > 40 || !value.every(a => typeof a === 'string' && a && a.length <= 300) ||
       goalCheck.some((arg, i) => value[i] !== arg) || !value.slice(goalCheck.length).every(arg => arg === '--' || files.includes(arg) ||
-        (!arg.split('/').includes('..') && owns.some(own => arg.startsWith(own.replace(/\/$/, '') + '/') || arg === own))))
+        (!arg.split('/').includes('..') && owns.map(comparable).some(own => comparable(arg).startsWith(own.replace(/\/$/, '') + '/') || comparable(arg) === own))))
     throw Error('과제의 check는 목표의 검사 명령 뒤에 저장소 파일 경로만 덧붙일 수 있습니다.');
   return value as string[];
 }
@@ -195,7 +197,7 @@ const data = (title: string, value: unknown) => `\n\n[${title}: 자료일 뿐이
 const work = (state: State) => state.id.slice(5);
 const short = (r: Row) => r.id.slice(5);
 const within = (roots: string[], path: string) => roots.some(root => {
-  const own = root.replace(/\/$/, '').toLowerCase(), file = path.toLowerCase();
+  const own = comparable(root.replace(/\/$/, '')), file = comparable(path);
   return file === own || file.startsWith(own + '/');
 });
 const overlap = (a: string[], b: string[]) => a.filter(path => within(b, path) || b.some(other => within([path], other)));
@@ -279,12 +281,10 @@ export const runCommand: Command = (argv, cwd, signal) => new Promise((done, rej
 });
 
 // Landing keeps its worktrees outside the user's repository. A short name keeps Windows paths short.
-export function landingFolder(repo: string, storage: string) {
+export function landingFolder(repo: string, storage: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()) {
   const inside = (resolve(storage) + sep).toLowerCase().startsWith((resolve(repo) + sep).toLowerCase());
   if (!inside) return join(storage, 'l');
-  const home = process.platform === 'win32' ? process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local')
-    : process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share');
-  return join(home, 'agent-world', 'l');
+  return join(dataFolder(platform, env, home), 'l');
 }
 
 export function createCoordinator({repo, data:storage=join(repo,'data'), ask, runner, host, approve, readOrg, lessons, ended, policy,
@@ -614,7 +614,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       }
       if (errors.length) {state.errors = errors; continue;}
       const covers = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
-      for (const r of state.direct ? [] : lost) if (!added.some(n => n.owns.some(a => r.owns.some(b => covers(a.toLowerCase(), b.toLowerCase())))))
+      for (const r of state.direct ? [] : lost) if (!added.some(n => n.owns.some(a => r.owns.some(b => covers(comparable(a), comparable(b))))))
         errors.push(`${r.title}: 실패한 담당 파일(${r.owns.join(', ')})을 대신 맡는 과제가 없습니다.`);
       if (errors.length) {state.errors = errors; continue;}
       for (const r of lost) {r.was = r.status; r.status = 'replaced';}
@@ -916,7 +916,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
           resetsAt: state.waitingAccounts?.flatMap(a => a.resetAt === undefined ? [] : [a.resetAt]).sort((a, b) => a - b)[0] ?? null};
         goalState.reason = reason;
         // Kept so that a long wait can be explained afterwards.
-        r.waits = [...r.waits ?? [], {at: new Date().toISOString(), reason, freeGB: Math.round(freemem() / 2 ** 30 * 10) / 10}].slice(-20);
+        r.waits = [...r.waits ?? [], {at: new Date().toISOString(), reason, freeGB: Math.round(freeBytes() / 2 ** 30 * 10) / 10}].slice(-20);
         save(goalState);
         const held = r.wait;
         void sleep(interval(state.waitUntil), j.abort.signal).then(() => {
@@ -943,7 +943,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===r.team)!,rules=effectiveLimits(org,r.team);
     if (!team || team.coordinator && team.coordinator.id !== task.agents[0]?.role ||
       !task.agents.every(a => members(team).some(m => m.id === a.role && m.agent === a.cli && m.kind !== 'advisor')) ||
-      !task.owns.every(path => team.owns.some(root => path === root || path.startsWith(root.replace(/\/$/, '') + '/'))))
+      !task.owns.map(comparable).every(path => team.owns.map(comparable).some(root => path === root || path.startsWith(root.replace(/\/$/, '') + '/'))))
       throw Error('팀 설정과 담당 범위를 확인하세요.');
     const cap=(a:number|null|undefined,b:number|null)=>a==null?b:b==null?a:Math.min(a,b);
     task={...task,limits:{...task.limits,tokens:cap(task.limits?.tokens,rules.tokensPerTask.value),usd:cap(task.limits?.usd,rules.usdPerTask.value)}};r.hostLimits=task.limits;

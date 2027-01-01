@@ -1169,3 +1169,17 @@ test('a resumed team asks for the CLI set it started with', async t => {
   await f.restart().run(f.task, true);
   assert.deepEqual(f.installs, [false, true]);
 });
+
+test('a team owns a Korean folder however the task writes its name and case', async t => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  const f = fixture(t), dir = join(f.dir, 'data', 'org');
+  mkdirSync(dir, {recursive: true});
+  for (const [owned, written] of [[composed, decomposed], [decomposed, composed]]) {
+    writeFileSync(join(dir, 'org.json'), JSON.stringify({version: 1, tenants: [{id: 'tenant:x', name: 'X',
+      topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude'},
+      teams: [{id: 'team:x', name: 'X', owns: ['A/' + owned], coordinator: {id: 'role:x', kind: 'team-coordinator', agent: 'claude'}, members: []}]}]}));
+    const task = await configuredTask(f.dir, {...f.task, owns: ['a/' + written + '/b']});
+    assert.deepEqual(task.owns, ['a/' + written + '/b']);
+    await assert.rejects(configuredTask(f.dir, {...f.task, owns: ['a/' + written + '-other']}));
+  }
+});

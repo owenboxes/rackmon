@@ -102,7 +102,9 @@ export async function endTrees(list:typeof processList,members:Pick<Member,'pid'
     // A number kept on disk may lead someone else's group by now, so an exited CLI is followed only while live.
     if(!root&&!(platform!=='win32'&&live))continue;
     const family=new Set([...root?[root.pid]:[],...[...before!.values()].filter(mine).map(p=>p.pid)]);if(!family.size)continue;
-    let found=true;while(found){found=false;for(const p of before!.values())if(family.has(p.parent)&&!family.has(p.pid)){family.add(p.pid);found=true;}}
+    // Windows keeps a parent's number after it has gone, so a process older than its holder is not a child of it.
+    let found=true;while(found){found=false;for(const p of before!.values())if(family.has(p.parent)&&!family.has(p.pid)&&
+      (platform!=='win32'||Number(p.start)>=Number(before!.get(p.parent)!.start))){family.add(p.pid);found=true;}}
     ended.push(...[...family].map(pid=>before!.get(pid)!));
     if(platform==='win32'&&root)await execute(join(process.env.SystemRoot??'C:\\Windows','System32','taskkill.exe'),['/PID',String(root.pid),'/T','/F'],{windowsHide:true,timeout:processLimit}).catch(async()=>{if((await processes(list)).get(root.pid)?.start===root.start)throw Error('프로세스 종료를 확인하지 못했습니다.');});
     // Off Windows: the group, and each descendant, since a tool may have started a group of its own.

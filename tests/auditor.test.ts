@@ -116,3 +116,16 @@ test('root owns and trailing directory separators include descendants without pe
     w.changed(['../outside']); assert.equal(stops.length, 1, own);
   }
 });
+
+test('a changed file under a Korean folder is owned however its name and case were written', async () => {
+  const composed = '한글'.normalize('NFC'), decomposed = composed.normalize('NFD');
+  for (const [owned, written] of [[composed, decomposed], [decomposed, composed]]) {
+    const stops: string[] = [];
+    const watch = createAuditor({who, ask: async () => ({ok: true, value: {findings: []}}), onStop: (_id, row) => {stops.push(row.reason);}})
+      .watch({id: 'task:one', title: '', owns: ['SRC/' + owned], difficulty: 'low'});
+    await watch.changed(['src/' + written + '/a.ts']);
+    assert.deepEqual(stops, []);
+    await watch.changed(['src/' + written + '-other/a.ts']);
+    assert.equal(stops.length, 1);
+  }
+});

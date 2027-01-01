@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {Admission} from './admission.js';
 import type {Sandbox} from './sandbox.js';
+import {comparable} from './plan.js';
 
 type Runner = Pick<Sandbox, 'exec'>;
 type Row = [string, string, string];
@@ -107,7 +108,8 @@ function readPatch(bytes: Buffer, base: string, files: Files, owns: string[]): R
       register(path);
       if (seen.has(path)) throw new Error('경로가 중복됩니다.');
       seen.add(path);
-      if (!owns.some(owner => path === owner || path.startsWith(owner + '/'))) {
+      const file = comparable(path);
+      if (!owns.map(comparable).some(owner => file === owner || file.startsWith(owner + '/'))) {
         throw new Error('담당 범위를 벗어난 경로입니다.');
       }
       const old = files.get(path);
