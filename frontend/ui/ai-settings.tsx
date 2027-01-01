@@ -42,8 +42,16 @@ export function AiSettings<A extends string>({choice,agents,catalog=[],models,on
  useLayoutEffect(()=>{
   if(!open)return;
   if(!box.current!.open)box.current!.showModal();
+  if(matchMedia('(max-width:700px),(max-height:500px)').matches){setPosition({});return;}
   const rect=trigger.current!.getBoundingClientRect(),width=Math.min(328,innerWidth-24),height=box.current!.getBoundingClientRect().height;
-  setPosition({left:Math.max(12,Math.min(rect.left,innerWidth-width-12)),top:rect.bottom+8+height>innerHeight?Math.max(12,rect.top-height-8):rect.bottom+8});
+  const below=innerHeight-12-rect.bottom-8,above=rect.top-8-12;
+  const upward=below<height&&above>below;
+  // Anchor once per opening. Growing a list keeps this edge and uses the space on the same side.
+  setPosition({left:Math.max(12,Math.min(rect.left,innerWidth-width-12)),
+   ...(upward?{bottom:innerHeight-rect.top+8}:{top:rect.bottom+8}),maxHeight:Math.max(0,upward?above:below)});
+ },[open]);
+ useLayoutEffect(()=>{
+  if(!open)return;
   box.current!.focus();
  },[open,step]);
  function choose(value:string){

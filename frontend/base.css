@@ -22,9 +22,11 @@ select:disabled{opacity:.5;cursor:not-allowed}
 .rn-model>.ai-settings-trigger{justify-self:stretch;width:100%}
 .ai-setting-summary{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ai-setting-chevron{width:7px;height:7px;border-right:1px solid var(--mute);border-bottom:1px solid var(--mute);transform:rotate(45deg);flex:none;margin:-4px 3px 0 auto}
-dialog.ai-settings-box{position:fixed;inset:auto;margin:0;width:328px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto;padding:16px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 40px color-mix(in srgb,var(--ink) 18%,transparent);animation:ai-settings-in .12s ease-out}
+dialog.ai-settings-box{position:fixed;inset:auto;margin:0;width:328px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto;padding:16px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 40px rgba(0,0,0,.22);animation:ai-settings-in .12s ease-out}
+dialog.ai-settings-box:focus{outline:none}
+dialog.ai-settings-box[open]{display:flex;flex-direction:column}
 .ai-settings-box::backdrop{background:transparent}
-.ai-setting-head{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.ai-setting-head{display:flex;align-items:center;gap:10px;margin-bottom:16px;flex:none}
 .ai-setting-head h2{flex:1;text-align:center;margin:0;font-size:17px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ai-setting-head>button,.ai-setting-logo{width:36px;height:36px;display:grid;place-items:center;flex:none;padding:0;border-radius:50%;font-size:20px}
 .ai-setting-logo{font-size:14px;color:var(--mute);border:1px solid var(--line)}
@@ -34,7 +36,7 @@ dialog.ai-settings-box{position:fixed;inset:auto;margin:0;width:328px;max-width:
 .ai-setting-value{color:var(--mute);margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%}
 .ai-setting-row>button:disabled{opacity:1;cursor:default}
 .ai-setting-row>small{display:block;padding:0 12px 10px;line-height:1.4}
-.ai-setting-options{max-height:min(400px,60dvh);overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--field)}
+.ai-setting-options{max-height:min(400px,60dvh);min-height:0;flex:1 1 auto;overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--field)}
 .ai-setting-options button{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:44px;padding:10px 12px;border-radius:0;text-align:left}
 .ai-setting-options button[aria-pressed=true]{background:var(--hover)}
 .ai-setting-options small{display:block;color:var(--mute)}
@@ -43,7 +45,7 @@ dialog.ai-settings-box{position:fixed;inset:auto;margin:0;width:328px;max-width:
 @keyframes ai-settings-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media(max-width:700px),(max-height:500px){
  .ai-settings-trigger{min-height:44px}
- dialog.ai-settings-box{left:0!important;top:auto!important;bottom:0;width:100%;max-width:none;max-height:85dvh;border-radius:22px 22px 0 0;padding:22px 16px calc(18px + env(safe-area-inset-bottom))}
+ dialog.ai-settings-box{left:0!important;top:auto!important;bottom:0!important;width:100%;max-width:none;max-height:85dvh!important;border-radius:22px 22px 0 0;padding:22px 16px calc(18px + env(safe-area-inset-bottom))}
  .ai-settings-box:before{content:'';display:block;width:36px;height:4px;border-radius:4px;background:var(--line);margin:-10px auto 18px}
  .ai-settings-box::backdrop{background:color-mix(in srgb,var(--ink) 20%,transparent)}
  .ai-setting-head>button{width:44px;height:44px;min-width:44px;min-height:44px}
