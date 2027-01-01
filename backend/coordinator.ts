@@ -851,10 +851,12 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (state.status === 'pass') {
         delete r.followUp;
         if (r.container) continue;
-        // Check the host result before its approval and collection.
-        if (goalState.check.length) {
+        // Check the host result before its approval and collection: its own narrower check when the task has one, as
+        // its record and approval say. The whole check runs on the combined result before the goal is done.
+        const check = r.check ?? goalState.check;
+        if (check.length) {
           let passed = false;
-          try {passed = await command(goalState.check, cwd!, j.abort.signal);}
+          try {passed = await command(check, cwd!, j.abort.signal);}
           catch (error) {return pause(j, plain(error, '검사 명령을 실행하지 못했습니다.'));}
           if (halted(j)) return;
           if (!passed) return failed(j, r, '작업 폴더에서 검사를 통과하지 못했습니다.');
