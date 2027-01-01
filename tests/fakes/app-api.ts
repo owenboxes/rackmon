@@ -7,6 +7,7 @@ import type {AddressInfo} from 'node:net';
 import {extname, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
+import type {LocalChatView, LocalMessage} from '../../shared/conversations.js';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
   type AccountView, type AgentInfo, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
   type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView,
@@ -389,6 +390,10 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     fit: 'good', needBytes: gib(4.6), usedBy: [], download: null, testing: false, testError: null, measured: null,
   });
   const modelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const localChats = new Map<string, LocalChatView>();
+  const localChat = (id: string | undefined) => localChats.get(id!) ?? fail(404, 'NOT_FOUND', '저장된 대화를 찾을 수 없습니다.');
+  const localItem = ({id, kind, customName, title, lastUsedAt, unreadable, busy}: LocalChatView) =>
+    ({id, kind, customName, title, lastUsedAt, unreadable, busy});
   const modelsView = (): ModelsView => ({
     pc: {gpu: {name: 'RTX 5060 Laptop', total: gib(8), free: gib(6)}, memory: gib(31), diskFree: gib(618)},
     servers: [
@@ -830,6 +835,45 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       clearTimeout(modelTimers.get('test:' + name));
       if (row.info === null) modelRows.splice(index, 1);
       else Object.assign(row, {installed: null, measured: null, usedBy: [], testError: null, testing: false});
+      return {ok: true};
+    },
+    // Chat with a model on this PC. The answer comes after replyMs.
+    'GET /api/local-chat-models': () => ({server: ollamaReady ? 'ready' : 'missing',
+      models: ollamaReady ? modelRows.filter(m => m.server === 'ollama' && m.installed).map(m => m.id) : []}),
+    'GET /api/local-chats': () => ({chats: [...localChats.values()].map(localItem).sort((a, b) => b.lastUsedAt!.localeCompare(a.lastUsedAt!))}),
+    'GET /api/local-chats/:id': ({params}) => structuredClone(localChat(params.id)),
+    'POST /api/local-chats/:id/send': ({params, body}) => {
+      const input = fields(body, ['model', 'text', 'key', 'create']), id = params.id!;
+      if (!text(input.model, 200) || !text(input.text, 100_000)) return fail(400, 'INVALID', '요청 항목을 확인하세요.');
+      const chat = localChats.get(id) ?? (input.create === true ? {id, kind: 'local' as const, customName: null,
+        title: Array.from(input.text.trim()).slice(0, 24).join(''), lastUsedAt: '', unreadable: false, busy: false,
+        model: input.model, messages: [], phase: null, noticeAt: null} : localChat(id));
+      if (chat.busy) return fail(409, 'CONVERSATION_BUSY', '답하는 중인 대화입니다.');
+      localChats.set(id, chat);
+      const reply: LocalMessage = {role: 'assistant', text: '', state: 'answering'};
+      chat.messages.push({role: 'user', text: input.text}, reply);
+      Object.assign(chat, {model: input.model, lastUsedAt: new Date().toISOString(), busy: true, phase: 'answering'});
+      modelTimers.set('chat:' + id, setTimeout(() => {
+        Object.assign(reply, {text: '이 PC의 가짜 답입니다.', state: 'done', tokens: {input: 12, output: 7}});
+        Object.assign(chat, {busy: false, phase: null});
+      }, replyMs));
+      return structuredClone(chat);
+    },
+    'POST /api/local-chats/:id/stop': ({params}) => {
+      const chat = localChat(params.id);
+      clearTimeout(modelTimers.get('chat:' + chat.id));
+      if (chat.busy) Object.assign(chat.messages.at(-1)!, {state: 'stopped'});
+      Object.assign(chat, {busy: false, phase: null});
+      return {ok: true};
+    },
+    'POST /api/local-chats/:id/name': ({params, body}) => {
+      const {customName} = fields(body, ['customName']);
+      localChat(params.id).customName = typeof customName === 'string' ? customName.trim() || null : null;
+      return {ok: true};
+    },
+    'POST /api/local-chats/:id/delete': ({params}) => {
+      if (localChat(params.id).busy) return fail(409, 'CONVERSATION_BUSY', '답하는 중인 대화입니다.');
+      localChats.delete(params.id!);
       return {ok: true};
     },
   };

@@ -1,4 +1,5 @@
 // Chat without a project or a folder. The server's default folder is used.
+// A chat with a model on this PC is another view (local.tsx); Chat picks one of the two.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {ChatItem, ProviderId} from '../../shared/workplace.js';
 import {AI_NAMES} from '../core/auth.js';
@@ -7,19 +8,46 @@ import {useApp, useLoad, useWords} from '../core/context.js';
 import {readPref, writePref} from '../core/prefs.js';
 import {SignIn} from '../settings/sign-in.js';
 import {Button, Failed, Select} from '../ui/index.js';
+import type {LocalModelChoices} from '../../shared/conversations.js';
 import {common} from '../i18n/common.js';
 import {ApprovalCard} from './approval.js';
-import {blockedBy, ChatProblem, createSender, droppedFront, historyItems, modelLabel, sessionDesk, trimOverlap, type Session} from './logic.js';
+import {LocalChat, ModelSelect} from './local.js';
+import {blockedBy, ChatProblem, createSender, drafts, droppedFront, historyItems, modelLabel, sessionDesk, trimOverlap, type Session} from './logic.js';
 import {Messages} from './messages.js';
 import {words} from './words.js';
 
-// Unsent text survives going to another chat and back.
-const drafts = new Map<string, string>();
 type Past = {items: ChatItem[]; cursor: string | null; state: 'ok' | 'loading' | 'unsupported' | 'unreadable'; error?: unknown};
 const MODEL_AGENT = {'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity'} as const;
 
 export function Chat({conversation: id}: {conversation: string | undefined}) {
-  const {api, lang, snapshot, chats, auth, adoptChat} = useApp(), t = useWords(words), shared = useWords(common);
+  const {api, chats, route} = useApp(), shared = useWords(common);
+  const [opened] = useState(id);
+  const choices = useLoad('local-models', () => api.call('GET /api/local-chat-models'));
+  // This view stays while another screen shows: a model downloaded or deleted there appears on the way back.
+  const onScreen = route.view === 'chat', left = useRef(false);
+  useEffect(() => {
+    if (!onScreen) left.current = true;
+    else if (left.current) void choices.reload();
+  }, [onScreen]);
+  // The model of this PC chosen for new chats; empty: a cloud AI. Kept until the user picks otherwise,
+  // so that a message meant to stay on this PC never goes out because Ollama was off.
+  const [local, setLocal] = useState(() => readPref('local-model') ?? '');
+  const choose = (model: string) => {writePref('local-model', model); setLocal(model);};
+  // Decided once for a saved chat, so that the view is not swapped under a running one.
+  const kind = useRef<'cli' | 'local'>(undefined);
+  if (opened && !kind.current) {
+    const item = chats.items?.find(c => c.id === opened);
+    if (item || chats.items || chats.error !== undefined) kind.current = item?.kind === 'local' ? 'local' : 'cli';
+  }
+  if (opened && !kind.current) return <div className="chat talking"><div className="mute sm" role="status">{shared.loading}</div></div>;
+  return (opened ? kind.current === 'local' : !!local)
+    ? <LocalChat conversation={id} choices={choices} model={local} onModel={choose} />
+    : <CliChat conversation={id} choices={choices.data} onLocal={choose} />;
+}
+
+function CliChat({conversation: id, choices, onLocal}:
+  {conversation: string | undefined; choices: LocalModelChoices | undefined; onLocal(model: string): void}) {
+  const {api, lang, snapshot, chats, auth, adoptChat, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const [opened] = useState(id);
   const [session, setSession] = useState<Session | null>(null), [skipRun, setSkipRun] = useState<string>();
   const [past, setPast] = useState<Past>({items: [], cursor: null, state: opened ? 'loading' : 'ok'});
@@ -34,7 +62,8 @@ export function Chat({conversation: id}: {conversation: string | undefined}) {
   latestId.current = id;
   const before = useRef<{runId: string; items: ChatItem[]}>(null);
 
-  const conversation = chats.items?.find(c => c.id === id) ?? null;
+  const found = chats.items?.find(c => c.id === id);
+  const conversation = found && found.kind !== 'local' ? found : null;
   const desk = !snapshot ? undefined : session ? sessionDesk(snapshot, session)
     : id ? snapshot.desks.find(d => d.conversationId === id && d.chat) : undefined;
   const chat = desk?.chat && desk.chat.runId !== skipRun ? desk.chat : undefined;
@@ -177,8 +206,10 @@ export function Chat({conversation: id}: {conversation: string | undefined}) {
                 const why = blocked(p);
                 return {value: p.id, label: AI_NAMES[p.id] + (why ? ` (${t[why]})` : ''), disabled: !!why};
               })} />
-            <Select label={t.model} value={model} title={t.modelHint} disabled={!settings.data?.available} options={models}
-              onChange={value => void chooseModel(value)} />
+            <ModelSelect value={model} title={t.modelHint} cloud={models} cloudDisabled={!settings.data?.available}
+              // Only a new chat can still move to this PC.
+              local={id || session || sending ? [] : choices?.models ?? []}
+              onCloud={value => void chooseModel(value)} onLocal={onLocal} />
           </div>
           <span className="sp" />
           {answering ? <Button kind="sec" onClick={() => void stop()}>{t.stop}</Button>
@@ -186,6 +217,8 @@ export function Chat({conversation: id}: {conversation: string | undefined}) {
         </div>
       </div>
       {settings.error !== undefined && <Failed error={settings.error} retry={() => void settings.reload()} />}
+      {!id && !session && choices?.models.length === 0 && <div className="mute sm">
+        <a href="#models" onClick={event => {event.preventDefault(); navigate({view: 'models'});}}>{t.getModels}</a></div>}
       {providers.map(p => {
         const why = blocked(p);
         return why && <div key={p.id} className="blocked sm">

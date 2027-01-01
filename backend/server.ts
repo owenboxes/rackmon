@@ -11,6 +11,7 @@ import {createConversationApi} from './conversation-api.js';
 import type {TeamApi} from './team-api.js';
 import type {ProjectApi} from './project-api.js';
 import type {LocalModels} from './local-models.js';
+import type {LocalChat} from './local-chat.js';
 import { readSupervisorQueue, SupervisorFeed, SupervisorFeedError } from './supervisor-feed.js';
 import { readSupervisorDashboard } from './supervisor-dashboard.js';
 import { SupervisorActions, type SupervisorActionsOptions } from './supervisor-actions.js';
@@ -51,7 +52,7 @@ function deskHistoryTarget(runtime: RuntimeManager, desk: Desk | undefined, sess
   if (session === null && desk?.provider === 'antigravity') return {agent: 'agy'};
   return null;
 }
-export interface Options extends Partial<SupervisorActionsOptions> { store: WorldStore; teams?:TeamApi; projects?:ProjectApi; models?:LocalModels;
+export interface Options extends Partial<SupervisorActionsOptions> { store: WorldStore; teams?:TeamApi; projects?:ProjectApi; models?:LocalModels; localChat?:LocalChat;
   runtime?:RuntimeManager; staticRoot?:string; supervisorRequestsFile?:string; userApproval?:UserApproval; approvalDataRoot?:string; approvalEndpointRoot?:string; devMiddleware?: (req: any, res: any, next: () => void) => void;
   sessionHistoryRoots?: {claude?: string; codex?: string};
   agentUpdates?: AgentUpdates;
@@ -67,7 +68,7 @@ function scopedFile(file:string,projectId:string|null){
   if(!validProjectId(projectId))throw Error('Invalid project');
   return join(dirname(file),'projects',projectId,basename(file));
 }
-export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,agentUpdates }: Options): WorldServer {
+export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,localChat,agentUpdates }: Options): WorldServer {
   const token = randomBytes(32).toString('hex');
   const configuredRoots = sessionHistoryRoots ?? {claude: claudeTokenRoot(process.env), codex: codexTokenRoot(process.env)};
   const historyRoots = {claude: configuredRoots.claude, codex: configuredRoots.codex};
@@ -300,6 +301,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
       if(conversationRequest&&await conversationRequest(req,res,supervisorPath,url.searchParams,token))return;
       if(projects&&await projects.request(req,res,supervisorPath,url.searchParams,token))return;
       if(models&&await models.request(req,res,supervisorPath,token))return;
+      if(localChat&&await localChat.request(req,res,supervisorPath,token))return;
       if(teams&&await teams.request(req,res,supervisorPath,url.searchParams,token))return;
       const selectSupervisor=async(write=false,allowAmbiguous=false)=>{
         const ids=url.searchParams.getAll('projectId'),id=ids[0];
@@ -559,7 +561,7 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   server.once('listening',()=>{if(!closed)updates?.start();});
   const close=server.close;
   const shutdown=()=>{
-    closed=true;runtime?.events.off('change',onRuntimeChange);runtime?.events.off('change',keepUsage);void teams?.close();void projects?.close();void models?.close();
+    closed=true;runtime?.events.off('change',onRuntimeChange);runtime?.events.off('change',keepUsage);void teams?.close();void projects?.close();void models?.close();void localChat?.close();
     for(const resource of resources.values()){resource.actions.close();stopSupervisorPoll(resource);}
     stopUsageSnapshot();updates?.close();eventClients.clear();
   };

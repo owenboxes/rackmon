@@ -3,6 +3,7 @@ import {homedir} from 'node:os';
 import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createLocalModels} from './local-models.js';
+import {createLocalChat} from './local-chat.js';
 import {createProjectApi,projectData} from './project-api.js';
 import {createTeamApi,type TeamApi} from './team-api.js';
 import { WorldStore } from './store.js';
@@ -42,13 +43,14 @@ export async function startWorld(options:StartOptions){
   });
   const teams=options.projectRoot?projects.forProject(runtime.projectList().find(p=>resolve(p.rootCwd)===resolve(options.projectRoot!))!):undefined;
   // Nothing is asked of a model server until the screen or a team needs it.
-  const models=createLocalModels({data:join(appData,'models'),busy:()=>projects.activityCount(),organisations:()=>runtime.projectList().map(project=>{
+  const models=createLocalModels({data:join(appData,'models'),busy:()=>projects.activityCount()+localChat.active(),organisations:()=>runtime.projectList().map(project=>{
     // The start folder may keep its settings in its own data folder, as createProjectApi's forProject does.
     const own=join(projectData(appData,project.id),'org','org.json'),old=join(project.rootCwd,'data','org','org.json');
     const legacy=options.projectRoot&&resolve(project.rootCwd)===resolve(options.projectRoot)&&!existsSync(own)&&existsSync(old);
     return {project:project.name,file:legacy?old:own};
   })});
-  const server=createWorldServer({store,runtime,teams,projects,models,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
+  const localChat=createLocalChat({dir:join(appData,'local-chats'),models});
+  const server=createWorldServer({store,runtime,teams,projects,models,localChat,supervisorDir:options.supervisorDir,supervisorDispatchFile:options.supervisorDispatchFile,supervisorNodePath:options.supervisorNodePath,dashboardActionsFile:options.dashboardActionsFile,supervisorRequestsFile:options.supervisorRequestsFile,projectRoot:options.projectRoot,approvalDataRoot:options.approvalDataRoot,approvalEndpointRoot:options.approvalEndpointRoot,staticRoot:options.staticRoot?resolve(options.staticRoot):undefined,devMiddleware:options.devMiddleware,errorLog});
   await server.supervisorReady();
   let closing:Promise<void>|undefined;
   try{await new Promise<void>((accept,reject)=>{server.once('error',reject);server.listen(options.port,'127.0.0.1',()=>{server.removeListener('error',reject);accept();});});}
@@ -58,7 +60,7 @@ export async function startWorld(options:StartOptions){
   // Count from live owners, never persisted statuses (a crashed run is not active).
   const activityCount=async()=>{
     const source=projects as typeof projects&{activityCount?:()=>number};
-    return countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
+    return localChat.active()+await countActivity(runtime.snapshot().terminals,source,async()=>(await Promise.all([...liveTeams].map(api=>api.busy()))).filter(Boolean).length);
   };
-  return{store,runtime,server,url,activityCount,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close(),stoppedModels=models.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;await stoppedModels;}})();}};
+  return{store,runtime,server,url,activityCount,userApproval:server.userApproval,get supervisorActions(){return server.supervisorActions;},get supervisorRequests(){return server.supervisorRequests;},supervisorState:()=>server.supervisorState(),updateProjectRoot:()=>server.updateProjectRoot(),close(){return closing??=(async()=>{const stoppedTeams=projects.close(),stoppedModels=models.close(),stoppedChat=localChat.close();try{server.supervisorActions?.close();runtime.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await runtime.cleanup();await server.userApproval.removeEndpoint();}finally{await stoppedTeams;await stoppedModels;await stoppedChat;}})();}};
 }

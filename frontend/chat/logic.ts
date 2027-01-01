@@ -6,6 +6,9 @@ import type {Client} from '../core/client.js';
 /** The server runs this many at once today; above it the longest-idle chat is closed (its record stays). */
 const OPEN_LIMIT = 8;
 
+// Unsent text survives going to another chat and back.
+export const drafts = new Map<string, string>();
+
 export type Block = {code: boolean; text: string};
 /** AI text is shown as text. Only fenced code gets its own box; an open fence runs to the end. */
 export function splitBlocks(text: string): Block[] {

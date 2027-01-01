@@ -4,7 +4,8 @@ import type {Agent, PolicyChange} from './model-settings.mjs';
 import type {EffectiveLimit, Org, OrgIssue, Team, TeamLimit, Tenant} from './org.mjs';
 import type {DeskChatPrepareInput, DeskChatPrepareResponse, ManagedTerminal, ModelSettingsView, Project, ProviderId, RuntimeSnapshot} from './workplace.js';
 import type {AuthResult, OnboardingRead, OnboardingResult, OnboardingState} from './onboarding.js';
-import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic} from './conversations.js';
+import type {ConversationDelete, ConversationHistory, ConversationList, ConversationRename, ConversationTopic,
+  LocalChatList, LocalChatView, LocalModelChoices} from './conversations.js';
 import type {ModelsView} from './models.js';
 
 // ---- Organisation
@@ -212,6 +213,15 @@ export interface ApiMap {
   'POST /api/models/delete': Route<{model: string; confirmed?: boolean}, {ok: true}>;
   'GET /api/workplace/agent-updates': Route<null, AgentUpdatesView>;
   'POST /api/workplace/agent-updates': Route<AgentUpdatesAction, AgentUpdatesView>;
+  // Chat with a model on this PC. Nothing here leaves it.
+  'GET /api/local-chat-models': Route<null, LocalModelChoices>;
+  'GET /api/local-chats': Route<null, LocalChatList>;
+  'GET /api/local-chats/:id': Route<null, LocalChatView>;
+  /** The page chooses the id of a new chat and sends create, so that a repeated request makes one chat. */
+  'POST /api/local-chats/:id/send': Route<{model: string; text: string; key: string; create?: boolean}, LocalChatView>;
+  'POST /api/local-chats/:id/stop': Route<Record<string, never>, {ok: true}>;
+  'POST /api/local-chats/:id/name': Route<{customName: string | null}, {ok: true}>;
+  'POST /api/local-chats/:id/delete': Route<Record<string, never>, {ok: true}>;
 }
 export type ApiRoute = keyof ApiMap;
 export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
@@ -237,6 +247,9 @@ const routes: Record<ApiRoute, true> = {
   'GET /api/models': true, 'POST /api/models/download': true, 'POST /api/models/download/stop': true,
   'POST /api/models/test': true, 'POST /api/models/delete': true,
   'GET /api/workplace/agent-updates': true, 'POST /api/workplace/agent-updates': true,
+  'GET /api/local-chat-models': true, 'GET /api/local-chats': true, 'GET /api/local-chats/:id': true,
+  'POST /api/local-chats/:id/send': true, 'POST /api/local-chats/:id/stop': true, 'POST /api/local-chats/:id/name': true,
+  'POST /api/local-chats/:id/delete': true,
 };
 export const API_ROUTES = Object.keys(routes) as ApiRoute[];
 

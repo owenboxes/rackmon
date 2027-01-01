@@ -12,6 +12,8 @@
 .comp .two{display:grid;grid-template-columns:1fr 1.35fr;gap:6px;width:310px;max-width:100%}
 .comp select{border-radius:7px;padding:5px 8px;font-size:13px}
 .msg{margin:0;line-height:1.6;min-width:0;overflow-wrap:anywhere}
+.turn{display:flex;flex-direction:column;gap:6px;min-width:0}
+.local-only{text-align:center}
 .msg.u{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-left:auto;width:fit-content;max-width:80%}
 .msg pre,.screen{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;margin:8px 0;font:12.5px/1.55 Consolas,monospace}
 .screen{white-space:pre-wrap;overflow-wrap:anywhere;height:240px}

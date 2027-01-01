@@ -1,8 +1,8 @@
 // Past chats in the left list: open, rename, delete.
 import {useEffect, useState} from 'react';
-import type {ConversationItem} from '../../shared/conversations.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
+import type {ChatListItem} from './data.js';
 import {stopChat, waitingChats} from './logic.js';
 import {common, goalWords} from '../i18n/common.js';
 import {Icon} from '../ui/icons.js';
@@ -15,13 +15,13 @@ const PAGE = 30;
 const known: Record<string, string> = {};
 const asked = new Set<string>();
 /** The first lines of the chats without a name of their own, for the list and the search. */
-export function useTopics(items: ConversationItem[] | undefined, count: number) {
+export function useTopics(items: ChatListItem[] | undefined, count: number) {
   const {api} = useApp(), [topics, setTopics] = useState<Record<string, string>>(known);
   useEffect(() => {
     void (async () => {
       for (const item of items?.slice(0, count) ?? []) {
         const key = `${item.id}:${item.lastUsedAt}`;
-        if (item.customName !== null || asked.has(key)) continue;
+        if (item.kind === 'local' || item.customName !== null || asked.has(key)) continue;
         asked.add(key);
         try {
           const {topic} = await api.call('GET /api/workplace/conversations/:conversation/topic', {params: {conversation: item.id}});
@@ -31,7 +31,8 @@ export function useTopics(items: ConversationItem[] | undefined, count: number) 
     })();
   }, [items, count]);
   // What another reader of the same lines already has shows at once.
-  return {...topics, ...known};
+  const local = items?.flatMap(item => item.kind === 'local' && item.title ? [[item.id, item.title]] : []) ?? [];
+  return {...topics, ...known, ...Object.fromEntries(local) as Record<string, string>};
 }
 export function ChatList() {
   const {api, chats, route, navigate, newChat, snapshot} = useApp(), shared = useWords(common), t = useWords(words);
@@ -42,16 +43,26 @@ export function ChatList() {
   const removing = chats.items?.find(item => item.id === removingId);
   const shown = chats.items?.slice(0, count) ?? [];
   const current = route.view === 'chat' ? route.conversation : undefined;
-  const title = (item: ConversationItem) => item.customName ?? topics[item.id] ?? t.untitled;
+  const title = (item: ChatListItem) => item.kind === 'local' && item.unreadable ? t.unreadableChat
+    : item.customName ?? topics[item.id] ?? t.untitled;
 
   // A refused change usually means the list is old, so it is read again either way.
-  async function rename(item: ConversationItem, value: string) {
+  async function rename(item: ChatListItem, value: string) {
     try {
-      await api.call('POST /api/workplace/conversations/:conversation/name', {params: {conversation: item.id},
+      if (item.kind === 'local') await api.call('POST /api/local-chats/:id/name', {params: {id: item.id}, request: {customName: value.trim() || null}});
+      else await api.call('POST /api/workplace/conversations/:conversation/name', {params: {conversation: item.id},
         request: {customName: value.trim() || null, expectedCustomName: item.customName}});
     } finally {await chats.reload();}
   }
-  async function remove(item: ConversationItem) {
+  async function remove(item: ChatListItem) {
+    if (item.kind === 'local') {
+      // The server refuses while it answers.
+      try {
+        await api.call('POST /api/local-chats/:id/delete', {params: {id: item.id}, request: {}});
+        if (current === item.id) newChat();
+      } finally {await chats.reload();}
+      return;
+    }
     // The server refuses to delete a chat that is open, so an idle one is closed first.
     const desk = snapshot?.desks.find(d => d.conversationId === item.id && d.chat?.state === 'running');
     if (desk?.chat?.busy) throw new ApiFailure(t.busyDelete, undefined, 409);
@@ -73,7 +84,8 @@ export function ChatList() {
     {shown.map(item => renaming === item.id
       ? <InlineName key={item.id} label={t.rename} value={title(item)} save={value => rename(item, value)} onClose={() => setRenaming(null)} />
       : <RowMenu key={item.id} name={title(item)} icon={<Icon name="chat" />} current={current === item.id} waiting={waiting.has(item.id) ? needsYou : undefined} open={() => navigate({view: 'chat', conversation: item.id})}
-          actions={[{label: shared.rename, run: () => setRenaming(item.id)}, {label: shared.remove, run: () => setRemoving(item.id)}]} />)}
+          actions={[...item.kind === 'local' && item.unreadable ? [] : [{label: shared.rename, run: () => setRenaming(item.id)}],
+            {label: shared.remove, run: () => setRemoving(item.id)}]} />)}
     {(chats.items?.length ?? 0) > count && <Button onClick={() => setCount(count + PAGE)}>{shared.more}</Button>}
     {removing && <Confirm title={t.deleteTitle} body={busy ? t.busyDelete : t.deleteBody(title(removing))} action={shared.remove}
       run={() => remove(removing)} onClose={() => setRemoving(null)} />}
