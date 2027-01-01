@@ -46,9 +46,9 @@ export const CATALOG = Object.freeze([
     { provider: 'claude', modelId: 'claude-opus-5-5', label: 'Opus 5.5 · claude-opus-5-5', efforts: EFFORTS },
     { provider: 'claude', modelId: 'claude-sonnet-5-5', label: 'Sonnet 5.5 · claude-sonnet-5-5', efforts: EFFORTS },
     { provider: 'claude', modelId: 'claude-haiku-5-5', label: 'Haiku 5.5 · claude-haiku-5-5', efforts: EFFORTS },
-    ...['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
+    ...['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
       'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']
-      .map((modelId) => ({ provider: 'codex', modelId, label: modelId, efforts: CATALOG_CODEX_EFFORTS })),
+      .map((modelId) => ({ provider: 'codex', modelId, label: modelId, efforts: ['gpt-5.6-sol','gpt-5.6-terra'].includes(modelId) ? CATALOG_CODEX_EFFORTS : EFFORTS })),
     ...[
       ['gemini-4-neon-high', 'Gemini 4 Neon (High)'],
       ['gemini-4-neon-xhigh', 'Gemini 4 Neon (XHigh)'],
@@ -79,7 +79,7 @@ export const CATALOG = Object.freeze([
       ['gpt-oss-120b-medium', 'GPT OSS 120B (Medium)'],
     ].map(([modelId, name]) => ({ provider: 'antigravity', modelId, label: `${name} · ${modelId}`, efforts: EFFORTS })),
   ].map((entry) => ({
-    ...entry, source: '설치본 확인 2026-11-26(agy models·codex models_cache)',
+    ...entry, source: entry.provider === 'codex' && entry.efforts === EFFORTS ? 'Codex models_cache 확인 2027-01-01' : '설치본 확인 2026-11-26(agy models·codex models_cache)',
   })),
 ].map((entry) => Object.freeze(entry)));
 

@@ -63,7 +63,7 @@ export type AuditView = {severity: string; reason: string; decision: string | nu
 export const AGENT_STATUSES = ['idle', 'working', 'waiting', 'done', 'stopped', 'failed'] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 /** doing is one short line about what the session does now. The server redacts it and puts no command text in it. */
-export type AgentView = {role: string; cli: Agent; model: string; status: AgentStatus; doing: string | null};
+export type AgentView = {role: string; cli: Agent; model: string; effort?: string; status: AgentStatus; doing: string | null};
 /** A direct order as it was kept. at is an ISO time; reason says why it was not delivered.
  * It is kept with the task it went to, or with the goal when no task is its place. */
 export type OrderView = Order & {at: string; delivered: boolean; reason: string | null};
@@ -190,7 +190,7 @@ export interface ApiMap {
   'POST /api/projects/:id/goals/:goal/orders': Route<Order, OrderResult>;
   'POST /api/projects/:id/goals/:goal/tasks/:task/decision': Route<{decision: 'approve' | 'reject'; hash: string}, GoalAccepted>;
   // Section 2 asks for a model change; the body is that of today's /api/teams/:id/model.
-  'POST /api/projects/:id/goals/:goal/tasks/:task/model': Route<{role: string; model: string; context?: number; handoff?: 'claude' | 'codex'}, GoalAccepted>;
+  'POST /api/projects/:id/goals/:goal/tasks/:task/model': Route<{role: string; model: string; effort?: string; context?: number; handoff?: 'claude' | 'codex'}, GoalAccepted>;
   'GET /api/projects/:id/goals/:goal/tasks/:task/changes': Route<null, TaskChanges>;
   'GET /api/projects/:id/roi': Route<{hourlyValue?: number}, Roi>;
   // Chat without a project: the existing personal desk chat.

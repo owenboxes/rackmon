@@ -62,7 +62,8 @@
 .rn-orders li{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 10px}
 .rn-files li{font:12.5px/1.5 Consolas,monospace;overflow-wrap:anywhere}
 .rn-diff{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;max-height:320px;margin:0;font:12.5px/1.55 Consolas,monospace}
-.rn-model{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.rn-model{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.rn-model>button{justify-self:end;align-self:start;white-space:nowrap}
 .rn-waiting{margin-top:8px}
 
 /* With a session open beside the graph, the two scroll each by itself under the head, so there is never a second

@@ -11,7 +11,7 @@ import {CheckError, SandboxFiles} from './sandbox-files.js';
 import {SandboxTools} from './sandbox-tools.js';
 import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
 import {count, emptyUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
-import {EFFORTS, resolve as resolveModel, validateModelId, type Effort} from '../shared/model-settings.mjs';
+import {EFFORTS, supportedEfforts, resolve as resolveModel, validateModelId, type Effort} from '../shared/model-settings.mjs';
 import {effectiveLimits} from '../shared/org.mjs';
 import {readOrg} from './org-store.js';
 import {identifier, runCli, type Cli, type Rates, type Snapshot} from './agent-runner-cli.js';
@@ -36,9 +36,9 @@ export type Task = {
 // What is needed to read the files of a task again, also after a restart.
 // The check command is not kept: command bodies are never written to the state file.
 type Source = Pick<Task, 'base' | 'owns'> & Partial<Pick<Task, 'tenant' | 'check' | 'size' | 'teamsRunning'>>;
-type Change = {model: string; cli: Cli; context?: number; handoff?: boolean};
+type Change = {model: string; cli: Cli; context?: number; handoff?: boolean; effort?: string};
 type Session = {key: string; role: string; session?: string; aliases: Record<string, string>; total?: Snapshot};
-type Member = Session & {cli: Cli; model: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string;
+type Member = Session & {cli: Cli; model: string; effort?: string; context: number; pending?: Change; rates?: Rates; account?: string; active?: boolean; notice?: string;
   /** A fixed sentence about the current step. Never a command or a file's text. */
   doing?: string};
 type State = {
@@ -255,7 +255,8 @@ export class TeamRunner {
     modelAllowed(cli, model, state.limits);
     if (cli !== a.cli && handoff !== true) throw Error('다른 회사로 바꾸려면 인계를 허용하세요.');
     if (context !== undefined && (!count(context) || (cli === a.cli && context < a.context))) throw Error('문맥 크기를 넘습니다. 요약 후 계속할지 결정하세요.');
-    save(this.path(id)+'.model-'+role.slice(5), {cli, model, context, handoff});
+    if (options.effort !== undefined && (typeof options.effort !== 'string' || options.effort !== '' && !supportedEfforts(cli, model)?.includes(options.effort as Effort))) throw Error('지원하지 않는 노력 값입니다.');
+    save(this.path(id)+'.model-'+role.slice(5), {cli, model, context, handoff, ...(cli === a.cli && options.effort !== undefined ? {effort: options.effort} : {})});
     return this.status(id);
   }
 
@@ -438,7 +439,8 @@ export class TeamRunner {
       // Judged again for the model in use: a changed model may not take the role's effort.
       const effortOf = (a: Member, model = a.model) => {
         const set = task.agents.find(s => s.role === a.role);
-        return set?.cli === a.cli && set.effort ? resolveModel({agent: a.cli, task: {model, effort: set.effort}}).effortArg ?? undefined : undefined;
+        const effort = a.effort !== undefined ? a.effort : set?.cli === a.cli ? set.effort : undefined;
+        return effort ? resolveModel({agent: a.cli, task: {model, effort: effort as Effort}}).effortArg ?? undefined : undefined;
       };
       rmSync(file+'.stop', {force: true});
       const files = this.deps.files(task);
@@ -717,9 +719,10 @@ export class TeamRunner {
             if (a.cli !== next.cli) {
               state.past.push({...a});
               Object.assign(a, {cli: next.cli, model: next.model, key: randomUUID(), session: undefined, total: undefined,
-                context: 0, aliases: {}, account: undefined});
+                context: 0, aliases: {}, account: undefined, effort: ''});
             }
             const previousModel = a.model, retry = !!a.session;
+            if (next.effort !== undefined && next.cli === a.cli) a.effort = next.effort;
             delete a.notice;
             const decide = (entry: AuditEntry) => {
               const decision = questions.then(async () => {

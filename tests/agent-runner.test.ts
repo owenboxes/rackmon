@@ -417,6 +417,21 @@ test('startup unwinds every failed phase and reports admission wait', async t =>
   }
 });
 
+test('effort-only container change resumes its session and rejects unsupported values', async t => {
+  const f=fixture(t);
+  await f.runner.run(f.task);
+  assert.throws(()=>f.runner.model('task:x','role:x',haiku,{effort:'ultra'}),/노력/);
+  f.runner.model('task:x','role:x',haiku,{effort:'high'});
+  const result=await f.runner.run(f.task,true);
+  assert.equal(result.agents[0].effort,'high');
+  const args=f.argv.at(-1)!;
+  assert.equal(args[args.indexOf('--effort')+1],'high');
+  assert.equal(new Set(f.sessions).size,1);
+  f.runner.model('task:x','role:x',haiku,{effort:''});
+  await f.runner.run(f.task,true);
+  assert.ok(!f.argv.at(-1)!.includes('--effort'));
+});
+
 test('Claude queues changes, retains A B A and account rates across recovery, redacts state', async t => {
   const f = fixture(t);
   f.task.agents[0].account = 'account:alias';

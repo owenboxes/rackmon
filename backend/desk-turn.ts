@@ -42,8 +42,8 @@ class DeskModel {
     const next=resolve({agent:this.agent,policy});
     if(!next.modelArg||this.rejected===next.modelArg)return;
     this.rejected=undefined;
-    if(next.modelArg===this.options.modelArgs?.[1]){this.pending=undefined;return;}
-    if(next.modelArg===this.pending?.modelArg)return;
+    if(JSON.stringify(toArgs(this.agent,next))===JSON.stringify(this.options.modelArgs??[])){this.pending=undefined;return;}
+    if(next.modelArg===this.pending?.modelArg&&next.effortArg===this.pending?.effortArg)return;
     this.pending=next;
     if(busy)return '모델 변경 대기 중이에요. 응답이 끝난 뒤 적용해요.';
   }
