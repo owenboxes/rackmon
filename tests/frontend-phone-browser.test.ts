@@ -28,13 +28,6 @@ after(async () => {
   if (dist) await rm(dist, {recursive: true, force: true});
 });
 
-/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
-const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
-async function visit(page: Page, url: string) {
-  await page.goto(url);
-  if (url.includes('#build/')) await teamTab(page);
-}
-
 async function open(
   t: TestContext,
   scenario: Scenario,
@@ -67,7 +60,7 @@ async function open(
     if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());
   });
   t.after(() => assert.deepEqual(errors, []));
-  return {fake, page, go: (next = hash) => visit(page, fake.url + '/' + next)};
+  return {fake, page, go: (next = hash) => page.goto(fake.url + '/' + next)};
 }
 
 async function shot(page: Page, name: string) {
@@ -282,29 +275,36 @@ test('project on phone: composer then decisions, settings below works, buttons r
   }
 });
 
-test('team builder on phone: one column with coordinator on top, no sideways scroll, 16px inputs', {skip}, async t => {
+test('team screen on phone: settings above, the flow runs down, no sideways scroll, 16px inputs', {skip}, async t => {
   const {page, go} = await open(t, 'working', {width: 360, height: 740, lang: 'ko', theme: 'dark'});
   await go(buildHash);
-  await page.getByRole('group', {name: 'web', exact: true}).waitFor();
-
-  const layout = await page.evaluate(() => {
-    const scroll = document.querySelector('.tm-scroll')!;
-    const top = document.querySelector('.tm-topnode')!.getBoundingClientRect();
-    const boxes = [...document.querySelectorAll('.tm-col .tm-box')].map(e => e.getBoundingClientRect());
-    return {scrollOverflow: scroll.scrollWidth - scroll.clientWidth, top, boxes};
-  });
-  assert.ok(layout.scrollOverflow <= 1, `no sideways scroll in team graph: overflow=${layout.scrollOverflow}`);
-  assert.equal(layout.boxes.length, 2);
-  assert.ok(layout.boxes[0]!.top >= layout.top.bottom - 1, 'first team below top coordinator');
-  assert.ok(layout.boxes[1]!.top >= layout.boxes[0]!.bottom - 1, 'teams stacked under each other in one column');
+  await page.locator('.fl-map').waitFor();
+  const map = page.locator('.fl-map');
+  const inOrder = async () => {
+    const [settings, flow, goal, coordinator, team, merge] = await page.evaluate(() =>
+      ['.tb-top', '.tb-flow', '.fl-box.goal', '.fl-box.coordinator', '.fl-box.card', '.fl-box.merge']
+        .map(selector => document.querySelector(selector)!.getBoundingClientRect().toJSON() as {top: number; bottom: number}));
+    const at = {settings: settings!.bottom, flow: flow!.top, goal: goal!.top, coordinator: coordinator!.top, team: team!.top, merge: merge!.top};
+    assert.ok(at.flow >= at.settings, 'the flow is below the settings');
+    assert.ok(at.goal < at.coordinator && at.coordinator < at.team && at.team < at.merge, 'the flow runs down: ' + JSON.stringify(at));
+  };
+  assert.equal(await map.getAttribute('data-direction'), 'down');
+  await inOrder();
   assert.equal(await fitsNoSideScroll(page), '');
   assert.deepEqual(await checkTouchAndInputs(page), []);
   await shot(page, '10-team-360-ko-dark');
+  await map.getByRole('button', {name: '코디네이터 설정', exact: true}).tap();
+  assert.deepEqual(await checkTouchAndInputs(page), []);
+  await page.getByRole('button', {name: '+ 추가', exact: true}).tap();
+  assert.deepEqual(await checkTouchAndInputs(page), []);
+  await page.locator('.tb-list').getByRole('button', {name: '난이도로 나누기 (추천)'}).tap();
+  await map.getByRole('button', {name: '난이도 설정', exact: true}).tap();
+  assert.deepEqual(await checkTouchAndInputs(page), []);
+  assert.equal(await fitsNoSideScroll(page), '');
 
-  // Landscape 844x390: still one column, no sideways scroll, 16px inputs.
+  // Landscape 844x390: the same, and the direction chosen on entry stays.
   await page.setViewportSize({width: 844, height: 390});
-  const landBoxes = await page.locator('.tm-col .tm-box').evaluateAll(list => list.map(e => e.getBoundingClientRect()));
-  assert.ok(landBoxes[1]!.top >= landBoxes[0]!.bottom - 1, 'landscape keeps one column');
+  assert.equal(await map.getAttribute('data-direction'), 'down');
   assert.equal(await fitsNoSideScroll(page), '');
   assert.deepEqual(await checkTouchAndInputs(page), []);
   await shot(page, '11-team-landscape-844x390-ko-dark');
@@ -430,14 +430,15 @@ test('settings on phone and desktop 780px non-regression', {skip}, async t => {
     await shot(page, '17-settings-modal-844x390-ko-light');
   }
 
-  // Desktop 780x800 (no touch): side stays permanent, no phone bar, team graph stays horizontal.
+  // Desktop 780x800 (no touch): side stays permanent, no phone bar; across is kept when picked and scrolls inside the map.
   {
     const {page, go} = await open(t, 'working', {width: 780, height: 800, touch: false, lang: 'en', theme: 'dark'});
     await go(buildHash);
-    await page.getByRole('group', {name: 'web', exact: true}).waitFor();
+    await page.locator('.fl-map').waitFor();
     assert.equal(await page.locator('.aw-bar').count(), 0, 'no phone bar at 780px');
     assert.equal(await page.locator('nav.side').isVisible(), true, 'left list stays visible at 780px');
-    const dir = await page.locator('.tm-teams').evaluate(e => getComputedStyle(e).flexDirection);
-    assert.equal(dir, 'row', 'team graph stays horizontal at 780px');
+    await page.getByRole('button', {name: 'Across', exact: true}).click();
+    assert.equal(await page.locator('.fl-map').getAttribute('data-direction'), 'across');
+    assert.equal(await fitsNoSideScroll(page), '');
   }
 });

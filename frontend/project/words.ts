@@ -59,7 +59,7 @@ export const words = dict({
   teamSummary: (teams: number, agents: number, containers: number) =>
     `팀 ${teams}개, 에이전트 ${agents}개, 컨테이너 ${containers}개`,
   noTeamSummary: '팀이 아직 없습니다. 프리셋에서 골라 시작하세요.',
-  setupTeam: '팀 구성하기',
+  setupTeam: '팀 구성',
 
   instructions: '지침',
   instructionsPlaceholder: '이 프로젝트의 작업에 항상 전할 지침을 적으세요',

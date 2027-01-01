@@ -1,4 +1,4 @@
-// Team builder and work graph in the installed Edge against the fake server. AW_SHOTS=<folder> also saves screenshots.
+// Team screen and work graph in the installed Edge against the fake server. AW_SHOTS=<folder> also saves screenshots.
 import {after, before, test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
@@ -9,7 +9,9 @@ import {chromium, type Browser, type Page} from 'playwright-core';
 import type {AppOrg, GoalView} from '../shared/app-api.js';
 import {buildUi} from '../frontend/build.js';
 import {createClient} from '../frontend/core/client.js';
+import {reasoningName} from '../frontend/ui/ai-settings-logic.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
+import {agentRow, aiButton, box as node, choose, offered, openTeam, save, saveButton, setAi, settings} from './fakes/team-screen.js';
 
 const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA]
   .map(root => root && join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'))
@@ -28,13 +30,6 @@ after(async () => {
   if (dist) await rm(dist, {recursive: true, force: true});
 });
 
-/** With saved teams the builder opens on the Flow tab; what is tested here is on the Team tab. */
-const teamTab = (page: Page) => page.getByRole('tab', {name: /^(팀|Team)$/}).click();
-async function visit(page: Page, url: string) {
-  await page.goto(url);
-  if (url.includes('#build/')) await teamTab(page);
-}
-
 async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900} = {}) {
   const fake = await startFakeApi({scenario, staticRoot: dist});
   t.after(() => fake.close());
@@ -49,7 +44,7 @@ async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'd
   page.on('console', message => {if (/Content Security Policy|Warning:/.test(message.text())) errors.push(message.text());});
   t.after(() => assert.deepEqual(errors, []));
   const api = createClient({base: fake.url, headers: {origin: fake.url}});
-  return {fake, api, page, go: (hash: string) => visit(page, fake.url + '/' + hash)};
+  return {fake, api, page, go: (hash: string) => page.goto(fake.url + '/' + hash)};
 }
 async function shot(page: Page, name: string) {
   const folder = process.env.AW_SHOTS;
@@ -63,47 +58,53 @@ async function shot(page: Page, name: string) {
 }
 // Chat stays mounted and hidden beside these screens, so text is looked for in the shown screen only.
 const sees = (page: Page, text: string | RegExp) => page.locator('[data-screen]').getByText(text).first().waitFor();
-const fits = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.aw, .main, .side')].every(e => e.scrollWidth <= e.clientWidth + 1));
+const fits = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.aw, .main, .side, .tb-head, .tb-top, .tb-flow')].every(e => e.scrollWidth <= e.clientWidth + 1));
 const build = `#build/${FAKE_PROJECT}`, run = (goal: string) => `#run/${FAKE_PROJECT}/${encodeURIComponent('goal:g-' + goal)}`;
 const params = {id: FAKE_PROJECT};
+/** A team or task of the run screen. */
 const box = (page: Page, name: string) => page.getByRole('group', {name, exact: true});
+/** The box of a team on the team screen's map. */
+const card = (page: Page, name: string) => page.locator('.fl-map').getByRole('group', {name, exact: true});
+const texts = (list: {text: string}[]) => list.map(o => o.text);
 
 test('a new project: the standard team is offered, rules block saving, and a saved team stays', {skip}, async t => {
   const {api, page, go} = await open(t, 'empty');
   const project = await api.call('POST /api/projects', {request: {name: '새 가게', rootCwd: 'C:/fake/new'}});
   await go(`#build/${project.id}`);
-  await box(page, '개발 팀').waitFor();
-  assert.equal(await page.getByRole('button', {name: /기본 팀/}).getAttribute('aria-pressed'), 'true');
+  await card(page, '개발 팀').waitFor();
+  await page.getByRole('button', {name: '구성 고르기'}).click();
+  assert.equal(await page.locator('.tb-list').getByRole('button', {name: '기본 팀', exact: true}).getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Escape');
   await sees(page, 'Antigravity: 이 PC에 설치되어 있지 않아 고를 수 없습니다.');
   await sees(page, '컨테이너 1개를 함께 돌리려면 빈 메모리가 약 10GB 필요합니다');
-  assert.ok(await page.getByLabel('팀장 AI').locator('option', {hasText: '설치되지 않음'}).isDisabled());
-  assert.deepEqual(await page.getByLabel('최상위 코디네이터 AI').locator('option').allTextContents(), ['Claude', 'Antigravity (설치되지 않음)']);
+  const lead = await offered(page, '팀장 AI', 'agent');
+  assert.ok(lead.find(o => o.text === 'Antigravity (설치되지 않음)')!.disabled);
+  await node(page, '코디네이터 설정').click();
+  assert.deepEqual(texts(await offered(page, '최상위 코디네이터 AI', 'agent')), ['Claude', 'Antigravity (설치되지 않음)']);
+  await openTeam(page, '개발 팀');
   await shot(page, '01-build-new-ko-dark');
-  // The chosen text of every list fits, also the longest default model name. 20px is the arrow.
-  assert.deepEqual(await page.locator('[data-screen] .tm-node select').evaluateAll(list => list.flatMap(e => {
-    const select = e as HTMLSelectElement, style = getComputedStyle(select), pen = document.createElement('canvas').getContext('2d')!;
-    pen.font = `${style.fontSize} ${style.fontFamily}`;
-    const text = select.selectedOptions[0]!.text, room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
-    return pen.measureText(text).width > room ? [text] : [];
-  })), []);
-  await box(page, '검토').getByText('다른 AI를 고르거나 삭제하세요.', {exact: false}).waitFor();
-  const save = page.getByRole('button', {name: '이 팀으로 저장'});
+  // The chosen text of every AI button fits, also the longest default model name, once the model list has named it.
+  await page.locator('.tb-top .ai-settings-trigger').filter({hasText: /· 기본$/}).first().waitFor();
+  assert.deepEqual(await page.locator('.tb-top .ai-setting-summary').evaluateAll(list =>
+    list.filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)), []);
+  await agentRow(page, '검토').getByText('다른 AI를 고르거나 삭제하세요.', {exact: false}).waitFor();
+  const button = saveButton(page);
 
   // A container team without a coordinator cannot be saved.
-  await box(page, '팀장').getByRole('switch').uncheck();
+  await agentRow(page, '팀장').getByRole('switch').uncheck();
   await sees(page, '컨테이너를 쓰는 팀은 Claude 또는 Codex 코디네이터가 필요합니다.');
-  assert.ok(await save.isDisabled());
+  assert.ok(await button.isDisabled());
   // Antigravity cannot be switched on.
-  assert.ok(await box(page, '검토').getByRole('switch').isDisabled());
-  await box(page, '구현').getByRole('switch').check();
-  assert.ok(await save.isEnabled());
+  assert.ok(await agentRow(page, '검토').getByRole('switch').isDisabled());
+  await agentRow(page, '구현').getByRole('switch').check();
+  assert.ok(await button.isEnabled());
 
   // Owned folders must be usable.
   await page.getByRole('button', {name: '담당 폴더 편집'}).click();
   const folders = page.getByRole('textbox', {name: '담당 폴더'});
   await folders.fill('../밖');
   await sees(page, '쓸 수 없는 폴더 이름입니다: ../밖');
-  assert.ok(await save.isDisabled());
+  assert.ok(await button.isDisabled());
   await shot(page, '02-build-errors-ko-dark');
   await folders.fill('src\ntests');
 
@@ -116,25 +117,23 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await dialog.getByRole('button', {name: '취소'}).click();
   assert.ok(await container.isChecked());
 
-  await save.click();
-  await sees(page, '팀을 저장했습니다. 다음 작업부터 적용됩니다.');
+  await save(page);
   const saved = (await api.call('GET /api/projects/:id/org', {params: {id: project.id}})).org!;
   assert.deepEqual(saved.tenants[0]!.teams.map(x => [x.id, x.owns, x.coordinator?.id, x.members.map(m => m.id)]),
     [['team:dev', ['src', 'tests'], 'role:builder', ['role:lead', 'role:reviewer']]]);
   await page.reload();
-  await teamTab(page);
-  await box(page, '개발 팀').waitFor();
-  assert.ok(await box(page, '구현').getByRole('switch').isChecked());
+  await card(page, '개발 팀').waitFor();
+  assert.ok(await agentRow(page, '구현').getByRole('switch').isChecked());
 
   // Over a saved team a preset asks first, and cancel changes nothing.
-  await page.getByRole('button', {name: /혼자/}).click();
+  await choose(page, '구성 고르기', '혼자');
   await dialog.getByText('지금 화면의 팀을 프리셋으로 바꿉니다.', {exact: false}).waitFor();
   await dialog.getByRole('button', {name: '취소'}).click();
-  assert.equal(await box(page, '개발 팀').count(), 1);
-  await page.getByRole('button', {name: /조사와 글쓰기/}).click();
+  assert.equal(await card(page, '개발 팀').count(), 1);
+  await choose(page, '구성 고르기', '조사와 글쓰기');
   await dialog.getByText('반영 전 승인은 상세 설정에서 켤 수 있습니다.', {exact: false}).waitFor();
   await dialog.getByRole('button', {name: '바꾸기'}).click();
-  await box(page, '조사 팀').waitFor();
+  await card(page, '조사 팀').waitFor();
   assert.ok(!await container.isChecked());
   await sees(page, 'PC에서 바로 실행됩니다. 파일이 분리되지 않습니다.');
   await shot(page, '04-build-research-ko-dark');
@@ -143,20 +142,19 @@ test('a new project: the standard team is offered, rules block saving, and a sav
 test('a failed or conflicting save keeps the edits, and other settings are not lost', {skip}, async t => {
   const {api, page, go} = await open(t, 'working', {lang: 'en', theme: 'light'});
   await go(build);
-  await box(page, 'web').waitFor();
+  await card(page, 'web').waitFor();
   await shot(page, '05-build-working-en-light');
-  // The effort stands beside the model without a step to open.
-  await box(page, 'web-1').getByRole('combobox', {name: 'web-1 Effort'}).waitFor();
-  const name = box(page, 'web').getByRole('textbox', {name: 'Team name'});
+  // The effort is said with the model, without a step to open.
+  await aiButton(page, 'web-1 AI').filter({hasText: /Default$/}).waitFor();
+  const name = settings(page).getByRole('textbox', {name: 'Team name'});
   await name.fill('Storefront');
-  const save = page.getByRole('button', {name: 'Save team'});
 
   // The real server answers its own refusals as 409 BUSY.
   await page.route('**/org', route => route.request().method() === 'PUT'
     ? route.fulfill({status: 409, json: {error: '프로젝트 요청을 처리하고 있습니다.', code: 'BUSY'}}) : route.continue());
-  await save.click();
+  await saveButton(page, 'en').click();
   await sees(page, 'What you entered is still here. Check it and save again.');
-  assert.equal(await page.getByRole('textbox', {name: 'Team name'}).first().inputValue(), 'Storefront');
+  assert.equal(await name.inputValue(), 'Storefront');
   await page.unroute('**/org');
 
   // Someone else saves meanwhile: a limit, and the other team's name.
@@ -168,21 +166,21 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
   // The screen keeps the edit, also after looking elsewhere.
   await page.getByRole('button', {name: 'Settings', exact: true}).click();
   await page.goBack();
-  await teamTab(page);
-  await box(page, 'Storefront').waitFor();
-  await save.click();
+  await card(page, 'Storefront').waitFor();
+  await saveButton(page, 'en').click();
   await sees(page, 'The team settings changed meanwhile.');
-  await box(page, 'Writers').waitFor();
-  await box(page, 'Storefront').waitFor();
+  await card(page, 'Writers').waitFor();
+  await card(page, 'Storefront').waitFor();
   await shot(page, '06-build-conflict-en-light');
-  await save.click();
-  await sees(page, 'Team saved. Applies from the next work.');
+  await save(page, 'en');
   const teams = (await api.call('GET /api/projects/:id/org', {params})).org!.tenants[0]!.teams;
   assert.deepEqual(teams.map(x => [x.id, x.name]), [['team:web', 'Storefront'], ['team:docs', 'Writers']]);
   assert.deepEqual(teams[0]!.limits, {usdPerTask: 7});
 
-  // Keyboard: a preset button, Enter, Escape closes the question.
-  await page.getByRole('button', {name: /Custom/}).focus();
+  // Keyboard: the preset menu, an item, Enter, Escape closes the question.
+  await page.getByRole('button', {name: 'Presets'}).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.tb-list').getByRole('button', {name: 'Custom'}).focus();
   await page.keyboard.press('Enter');
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');
@@ -190,8 +188,8 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
 
   // Long names at 780px stay inside their boxes.
   await page.setViewportSize({width: 780, height: 900});
-  await page.getByRole('textbox', {name: 'Team name'}).first().fill('A very long team name '.repeat(3) + 'x'.repeat(40));
-  await page.getByRole('button', {name: '+ Team'}).click();
+  await name.fill('A very long team name '.repeat(3) + 'x'.repeat(40));
+  await choose(page, '+ Add', 'Team');
   assert.ok(await fits(page));
   await shot(page, '07-build-long-en-light-780');
 });
@@ -354,7 +352,7 @@ test('many teams and tasks, long names and markup in text stay readable', {skip}
   await page.getByText('요청 처리 실패').waitFor({state: 'detached'});
   await shot(page, '17-run-large-ko-dark');
   await go(build);
-  await box(page, 'docs').waitFor();
+  await card(page, 'docs').waitFor();
   await shot(page, '18-build-large-ko-dark');
 
   const long = '아주 긴 과제 이름 '.repeat(20) + 'x'.repeat(200) + '<img src=x onerror=alert(1)>';
@@ -387,55 +385,55 @@ test('many teams and tasks, long names and markup in text stay readable', {skip}
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle), 'none');
 });
 
-test('names and models chosen in the builder are saved and shown on the work screen', {skip}, async t => {
+test('names and models chosen on the team screen are saved and shown on the work screen', {skip}, async t => {
   const {api, page, go} = await open(t, 'working');
   await go(build);
-  await box(page, 'web').waitFor();
+  await card(page, 'web').waitFor();
   assert.equal(await page.getByText('아직 없습니다', {exact: false}).count(), 0);
   await page.getByRole('textbox', {name: 'web-1 이름'}).fill('버튼 담당');
-  const card = box(page, '버튼 담당'), model = card.getByRole('combobox', {name: '버튼 담당 모델'});
-  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (gpt-6.1-sol)');
-  await model.selectOption('gpt-6-astra');
-  const effort = card.getByRole('combobox', {name: '버튼 담당 노력'});
-  assert.deepEqual(await effort.locator('option').allTextContents(), ['노력: 기본', '노력: low', '노력: medium', '노력: high']);
-  await effort.selectOption('high');
+  const ai = '버튼 담당 AI', summary = aiButton(page, ai);
+  assert.equal(texts(await offered(page, ai, 'model'))[0], '기본값 (gpt-6.1-sol)');
+  await setAi(page, ai, {model: 'gpt-6-astra'});
+  // The levels are the ones the catalogue gives this model, after "default".
+  const levels = (await api.call('GET /api/workplace/model-settings')).catalog.find(c => c.provider === 'codex' && c.modelId === 'gpt-6-astra')!.efforts!;
+  assert.ok(levels.includes('high'));
+  assert.deepEqual(texts(await offered(page, ai, 'effort')), ['', ...levels].map(value => reasoningName(value, 'ko')));
+  await setAi(page, ai, {effort: 'high'});
   // Another AI starts from its own defaults, and the name stays.
-  await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('claude');
-  assert.equal(await model.inputValue(), '');
-  assert.equal((await model.locator('option').allTextContents())[0], '기본값 (Opus 5.6)');
-  await card.getByRole('combobox', {name: '버튼 담당 AI'}).selectOption('codex');
-  await model.selectOption('gpt-6-astra');
-  await effort.selectOption('high');
+  await setAi(page, ai, {agent: 'claude'});
+  assert.match(await summary.innerText(), /^Claude · 기본값 \(Opus 5\.6\)/);
+  const claude = (await offered(page, ai, 'model'))[0]!;
+  assert.deepEqual([claude.text, claude.pressed], ['기본값 (Opus 5.6)', true]);
+  await setAi(page, ai, {agent: 'codex', model: 'gpt-6-astra', effort: 'high'});
 
   await page.getByRole('textbox', {name: 'web-lead 이름'}).fill('화면 대장');
-  await page.getByRole('combobox', {name: '화면 대장 모델'}).selectOption('claude-sonnet-5-5');
+  await setAi(page, '화면 대장 AI', {model: 'claude-sonnet-5-5'});
+  await node(page, '코디네이터 설정').click();
   await page.getByRole('textbox', {name: '최상위 코디네이터 이름'}).fill('총괄');
-  await page.getByRole('combobox', {name: '최상위 코디네이터 모델'}).selectOption({label: 'Fable 5.2'});
+  await setAi(page, '최상위 코디네이터 AI', {model: 'claude-fable-5-2'});
   await shot(page, '20-build-models-ko-dark');
-  await page.getByRole('button', {name: '이 팀으로 저장'}).click();
-  await sees(page, '팀을 저장했습니다. 다음 작업부터 적용됩니다.');
+  await save(page);
   const tenant = (await api.call('GET /api/projects/:id/org', {params})).org!.tenants[0]!, web = tenant.teams[0]!;
   assert.deepEqual(tenant.topCoordinator, {id: 'role:top', kind: 'top', agent: 'claude', name: '총괄', model: 'claude-fable-5-2'});
   assert.deepEqual(web.coordinator, {id: 'role:web-lead', kind: 'team-coordinator', agent: 'claude', name: '화면 대장', model: 'claude-sonnet-5-5'});
   assert.deepEqual(web.members, [{id: 'role:web-1', kind: 'worker', agent: 'codex', name: '버튼 담당', model: 'gpt-6-astra', effort: 'high'}]);
 
+  const stored = new RegExp(`gpt-6-astra.*${reasoningName('high', 'ko')}`);
   await page.reload();
-  await teamTab(page);
-  await card.waitFor();
-  assert.equal(await model.inputValue(), 'gpt-6-astra');
-  assert.equal(await effort.inputValue(), 'high');
+  await card(page, 'web').waitFor();
+  assert.match(await summary.innerText(), stored);
 
   // The catalogue fails to load: what is stored stays on screen, and it can be read again.
   await page.route('**/model-settings', route => route.fulfill({status: 500, json: {error: '요청 처리 실패'}}));
   await page.reload();
-  await teamTab(page);
-  await card.waitFor();
+  await card(page, 'web').waitFor();
   await page.getByRole('button', {name: '다시 시도'}).waitFor();
-  assert.equal(await model.inputValue(), 'gpt-6-astra');
-  assert.equal(await effort.inputValue(), 'high');
+  assert.match(await summary.innerText(), /gpt-6-astra/);
   await page.unroute('**/model-settings');
   await page.getByRole('button', {name: '다시 시도'}).click();
-  await card.getByRole('combobox', {name: '버튼 담당 모델'}).locator('option', {hasText: 'gpt-6-sol'}).waitFor({state: 'attached'});
+  await page.getByRole('button', {name: '다시 시도'}).waitFor({state: 'detached'});
+  assert.match(await summary.innerText(), stored);
+  assert.ok(texts(await offered(page, ai, 'model')).includes('gpt-6-sol'));
 
   await go(run('run'));
   const agent = box(page, 'api 작업').getByRole('button', {name: /버튼 담당/});
@@ -458,7 +456,7 @@ test('names and models chosen in the builder are saved and shown on the work scr
   // The longest name stays inside its boxes.
   await page.setViewportSize({width: 780, height: 900});
   await go(build);
-  await card.waitFor();
+  await card(page, 'web').waitFor();
   await page.getByRole('textbox', {name: 'web-1 이름'}).fill('가'.repeat(80));
   assert.ok(await fits(page));
   await shot(page, '22-build-long-name-ko-dark-780');
@@ -466,9 +464,10 @@ test('names and models chosen in the builder are saved and shown on the work scr
   // Saved unbroken names on the work screen: beside the tag, in the panel heading and in the top card.
   const long = 'x'.repeat(80);
   await page.getByRole('textbox', {name: 'web-lead 이름'}).fill(long);
+  await node(page, '코디네이터 설정').click();
   await page.getByRole('textbox', {name: '최상위 코디네이터 이름'}).fill(long);
-  await page.getByRole('button', {name: '이 팀으로 저장'}).click();
-  await sees(page, '팀을 저장했습니다. 다음 작업부터 적용됩니다.');
+  assert.ok(await fits(page));
+  await save(page);
   await go(run('run'));
   await box(page, 'api 작업').getByRole('button', {name: new RegExp(long)}).click();
   await panel.getByRole('heading', {name: long}).waitFor();

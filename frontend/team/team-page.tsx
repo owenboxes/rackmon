@@ -1,30 +1,30 @@
-// Team builder in two tabs: Flow, the map of where work goes (frontend/patch), and Team, where the teams are set up.
+// The team screen: above, the settings of the box chosen on the map; below, the map of where work goes (frontend/patch).
 // Both edit one draft, saved together, and nothing is saved until the rules of both hold.
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import type {AgentInfo, AppOrg, OrgView} from '../../shared/app-api.js';
 import type {Agent} from '../../shared/model-settings.mjs';
-import type {Fit, ModelRow, ModelsView} from '../../shared/models.js';
-import type {ModelSettingsView, ProviderId} from '../../shared/workplace.js';
-import {blockedBy} from '../chat/logic.js';
-import {aiLetter} from '../core/ai.js';
+import type {PatchIssue} from '../../shared/patch.mjs';
+import type {ProviderId} from '../../shared/workplace.js';
+import {blockedBy, modelLabel} from '../chat/logic.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
-import {failedMostCoding} from '../models/logic.js';
-import {Button, Confirm, Failed, FolderButton, Select, Switch} from '../ui/index.js';
-import {FlowTab} from '../patch/flow-tab.js';
-import {teamCables, withoutTeams} from '../patch/logic.js';
-import {cableName, words as patchWords} from '../patch/words.js';
-import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, EXTRA_AGENTS,
-  isAdvisor, isCodingTeam, isExtraAgent, localModelRow, memoryGB, parseFolders, patchIssues, pickableLocalModels, pickedFolder, presetDraft, PRESETS, readDraft, rebase,
-  roleLabel, setAgent, setCoordinator, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member, type Preset} from './logic.js';
-import {ModelChoice} from './model-choice.js';
-import {Tree} from './tree.js';
-import {useTeamView, ViewSwitch} from './view-switch.js';
+import {FlowCard, type AddMenu} from '../patch/flow-card.js';
+import {readWay, wayId, type FlowBox} from '../patch/flow-layout.js';
+import {PHONE_MEDIA, useMedia} from '../patch/flow-map.js';
+import {FlowPanel} from '../patch/flow-panel.js';
+import {DIFFICULTY, removeModule, splitByDifficulty, teamCables, withoutTeams, type Wiring} from '../patch/logic.js';
+import {cableName, explain, words as patchWords} from '../patch/words.js';
+import {Button, Confirm, Failed} from '../ui/index.js';
+import type {AgentEntry} from './ai-choice.js';
+import {addMember, addTeam, addTeamCoordinator, AGENT_NAMES, applyDraft, canUseExtraAgent, check, EXTRA_AGENTS, isAdvisor, isExtraAgent, memoryGB,
+  parseFolders, patchIssues, pickableLocalModels, presetDraft, PRESETS, readDraft, rebase, type Draft, type DraftTeam, type Issue, type Member,
+  type Preset} from './logic.js';
+import {Menu, MenuItem} from './menu.js';
+import {memberName, TeamPanel, TopPanel, type Ais} from './team-panel.js';
 import {words} from './words.js';
 
-type Tab = 'flow' | 'team';
 /** touched: keep it when the user looks elsewhere. custom: edited by hand, so a preset asks first. */
 type Editor = {org: AppOrg | null; revision: string | null; original: Draft; draft: Draft; preset: Preset | null;
   touched: boolean; custom: boolean};
@@ -38,15 +38,27 @@ function start(view: OrgView, lang: Lang): Editor {
     draft: empty ? {...original, teams: presetDraft('base', lang)} : original};
 }
 
+/** The box a broken rule of the wiring is about. */
+function issueNode(issue: PatchIssue, wiring: Wiring): string | undefined {
+  const [area, n, part, b] = issue.path.split('.');
+  if (area === 'modules') {
+    const module = wiring.modules[Number(n)];
+    const branch = part === 'branches' && module?.kind === 'classify' ? module.branches[Number(b)] : undefined;
+    return branch ? wayId(module!.id, branch.id) : module?.id;
+  }
+  const cable = n === undefined ? undefined : wiring.cables[Number(n)];
+  if (cable) return cable.out ? wayId(cable.from, cable.out) : cable.from;
+  return wiring.modules.find(m => issue.message.startsWith(m.id))?.id;
+}
+
+type Head = (back: () => void, tools?: ReactNode) => ReactNode;
+
 export function TeamPage({projectId}: {projectId: string}) {
   const {api, lang, navigate} = useApp(), t = useWords(words), shared = useWords(common);
   const view = useResource('org:' + projectId, () => api.call('GET /api/projects/:id/org', {params: {id: projectId}}),
     event => event.type === 'org' && event.project === projectId);
   const projects = useResource('projects', async () => (await api.call('GET /api/projects')).projects, event => event.type === 'project');
-  const project = projects.data?.find(p => p.id === projectId), name = project?.name ?? '';
-  const [layout, setLayout] = useTeamView();
-  const patchText = useWords(patchWords);
-  const [opened, setOpened] = useState<{project: string; tab: Tab} | null>(null);
+  const project = projects.data?.find(p => p.id === projectId);
   const [editor, setEditor] = useState<Editor | null>(() => kept.get(projectId) ?? null);
   useEffect(() => {
     const data = view.data;
@@ -54,84 +66,67 @@ export function TeamPage({projectId}: {projectId: string}) {
     if (data) setEditor(old => !old || !old.touched && old.revision !== data.revision ? start(data, lang) : old);
   }, [view.data]);
   useEffect(() => {if (editor?.touched) kept.set(projectId, editor); else kept.delete(projectId);}, [editor, projectId]);
-  // Chosen once, from what is saved: the first save must not turn the screen over.
-  const tab = opened?.project === projectId ? opened.tab : null;
-  const setTab = (next: Tab) => setOpened({project: projectId, tab: next});
-  if (editor && !tab) setTab(editor.original.teams.length ? 'flow' : 'team');
   const leave = () => {kept.delete(projectId); setEditor(null); navigate({view: 'project', project: projectId});};
+  const head: Head = (back, tools) => <div className="tb-head">
+    <Button kind="sec" className="tb-back" aria-label={t.back} title={t.back} onClick={back}>‹</Button>
+    <span className="tb-project mute" title={project?.name}>{project?.name ?? shared.projects}</span>
+    <h1>{t.title}</h1>
+    <span className="grow" />
+    {tools}
+  </div>;
 
-  /** Arrows move between the two tabs, as in any tab list. */
-  function arrows(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (!tab || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-    const next = tab === 'flow' ? 'team' : 'flow';
-    setTab(next);
-    event.currentTarget.querySelector<HTMLElement>(`[data-tab-button=${next}]`)?.focus();
-  }
-
-  return <section data-screen="team" data-project={projectId} data-layout={layout} data-tab={tab ?? undefined}>
-    <div className="tm-crumb"><Button onClick={leave} title={name}>{name || shared.projects}</Button>/<span>{t.title}</span></div>
-    <div className="tm-page-head"><h1>{t.title}</h1><div className="tm-head-tools">
-      {tab === 'team' && <ViewSwitch view={layout} setView={setLayout} />}
-      <div className="tm-tabs" role="tablist" aria-label={patchText.tabs} onKeyDown={arrows}>
-        {(['flow', 'team'] as const).map(id => <button type="button" role="tab" key={id} id={'tm-tab-' + id} data-tab-button={id}
-          aria-selected={tab === id} tabIndex={tab === id ? 0 : -1} disabled={!editor} onClick={() => setTab(id)}>
-          {id === 'flow' ? patchText.flowTab : patchText.teamTab}</button>)}
-      </div></div></div>
-    {tab === 'team' && <div className="mute">{t.intro}</div>}
+  return <section data-screen="team" data-project={projectId}>
+    {!editor && head(leave)}
     {view.error !== undefined && <Failed error={view.error} retry={() => void view.reload()} />}
-    {editor && tab ? <Builder tab={tab} setTab={setTab} limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
+    {editor ? <Builder key={projectId} head={head} limits={view.data?.limits} projectId={projectId} root={project?.rootCwd}
+      editor={editor} setEditor={setEditor} leave={leave} />
       : view.loading && <div className="mute sm" role="status">{shared.loading}</div>}
   </section>;
 }
 
-function Builder({projectId, root, editor, setEditor, leave, limits, tab, setTab}:
-  {tab: Tab; setTab(tab: Tab): void; limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
-  const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common);
-  const {draft} = editor, issues = check(draft), wiringIssues = patchIssues(draft), toFix = issues.length + wiringIssues.length;
-  const patchText = useWords(patchWords);
-  const [asking, setAsking] = useState<{preset: Preset} | {off: string} | {remove: string} | null>(null);
+/** first: the first field of the settings; heading: their title; the others: the name field of an agent just added. */
+type Focus = 'first' | 'heading' | 'firstAgent' | 'lastAgent';
+
+function Builder({projectId, root, editor, setEditor, leave, limits, head}: {projectId: string; root: string | undefined; editor: Editor;
+  setEditor(next: Editor): void; leave(): void; limits: OrgView['limits'] | undefined; head: Head}) {
+  const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common), p = useWords(patchWords);
+  const phone = useMedia(PHONE_MEDIA);
+  const {draft} = editor, wiring = draft.patch, issues = check(draft), wiringIssues = patchIssues(draft), toFix = issues.length + wiringIssues.length;
+  const [asking, setAsking] = useState<{preset: Preset} | {off: string} | {remove: string} | {leave: true} | null>(null);
   const [saving, setSaving] = useState(false), [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<'saved' | 'conflict' | null>(null);
-  // The team (or 'top') to show once the Team tab is open.
-  const [showing, setShowing] = useState<string | null>(null);
-  const teamPanel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (tab !== 'team' || !showing) return;
-    const node = teamPanel.current?.querySelector<HTMLElement>(showing === 'top' ? '.tm-topnode' : `[data-team="${CSS.escape(showing)}"]`);
-    node?.scrollIntoView({block: 'nearest'});
-    node?.querySelector('input')?.focus();
-    setShowing(null);
-  }, [tab, showing]);
   // Teams whose difference was already explained on this visit.
   const explained = useRef(new Set<string>());
   const catalog = useLoad('models', () => api.call('GET /api/workplace/model-settings'));
   const agentsLoad = useLoad('agents', () => api.call('GET /api/agents'));
   const localModelsLoad = useLoad('local-models', () => api.call('GET /api/models'));
   const models = catalog.data?.catalog ?? [];
-  const agentInfoMap = new Map((agentsLoad.data?.agents ?? []).map(a => [a.id, a]));
+  const agentInfoMap = new Map<Agent, AgentInfo>((agentsLoad.data?.agents ?? []).map(a => [a.id, a]));
   const installedExtra = EXTRA_AGENTS.filter(id => agentInfoMap.get(id)?.installed === true);
   const pickableLocal = pickableLocalModels(localModelsLoad.data);
   const missingBuiltIn = AGENTS.filter(agent => {
-    const provider = snapshot?.providers.find(p => p.id === PROVIDERS[agent]);
+    const provider = snapshot?.providers.find(x => x.id === PROVIDERS[agent]);
     return provider && blockedBy(provider, auth.status[provider.id]) === 'missing';
   });
   const isMissingAgent = (agent: Agent) =>
     isExtraAgent(agent) ? agentsLoad.data !== undefined && agentInfoMap.get(agent)?.installed !== true : missingBuiltIn.includes(agent);
-  const options = (current: Agent, list: readonly Agent[], extraReason?: string) => {
-    const base = (list.includes(current) ? list : [...list, current]).map(agent => ({
-      value: agent,
-      label: AGENT_NAMES[agent] + (isMissingAgent(agent) ? ` (${t.notInstalled})`
-        : extraReason && isExtraAgent(agent) && !list.includes(agent) ? ` (${extraReason})` : ''),
-      disabled: isMissingAgent(agent) || !list.includes(agent),
-    }));
-    if (!extraReason) return base;
-    for (const extra of installedExtra) {
-      if (!base.some(o => o.value === extra)) base.push({value: extra, label: `${AGENT_NAMES[extra]} (${extraReason})`, disabled: true});
-    }
-    return base;
-  };
-  const extraReasonFor = (team: DraftTeam, member: Member): string | undefined =>
-    team.container ? t.extraNeedHost : member.coord ? t.extraNoCoord : isAdvisor(member) ? t.extraNoAdvisor : undefined;
+  const ais: Ais = {catalog: models, missing: isMissingAgent, info: agent => agentInfoMap.get(agent),
+    local: {view: localModelsLoad.data, rows: pickableLocal, error: localModelsLoad.error, reload: () => void localModelsLoad.reload()}};
+
+  /** The AIs one button offers; one that cannot be picked says why. */
+  function entries(current: Agent, list: readonly Agent[], extraReason?: string): AgentEntry[] {
+    const all = list.includes(current) ? [...list] : [...list, current];
+    if (extraReason) for (const extra of installedExtra) if (!all.includes(extra)) all.push(extra);
+    return all.map(agent => {
+      const missing = isMissingAgent(agent), allowed = list.includes(agent);
+      const reason = missing ? t.notInstalled : !allowed && isExtraAgent(agent) ? extraReason : undefined;
+      return {value: agent, disabled: missing || !allowed, ...(reason ? {reason} : {})};
+    });
+  }
+  const memberAgents = (team: DraftTeam, member: Member) => entries(member.agent,
+    canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS,
+    team.container ? t.extraNeedHost : member.coord ? t.extraNoCoord : isAdvisor(member) ? t.extraNoAdvisor : undefined);
+
   const text = (issue: Issue) => issue.code === 'badFolder' || issue.code === 'overlap' ? t[issue.code](issue.value!)
     : issue.code === 'coordinatorAgent' ? t.coordinatorAgent(issue.value ?? 'Antigravity')
     : issue.code === 'containerAgent' ? t.containerAgent(issue.value ?? '')
@@ -140,44 +135,136 @@ function Builder({projectId, root, editor, setEditor, leave, limits, tab, setTab
     .map((i, n) => <span key={n} role="alert" className="err sm">{text(i)}</span>);
   const usedExtra = EXTRA_AGENTS.filter(id => draft.teams.some(team => team.members.some(m => m.agent === id)));
 
+  // ---- What the settings show: the box chosen on the map, at first the first team.
+  const [chosen, setChosen] = useState<string | null>(null);
+  function exists(node: string) {
+    const way = readWay(node);
+    if (way) {
+      const module = wiring.modules.find(m => m.id === way.module);
+      return module?.kind === 'classify' && (way.branch === 'unknown' || module.branches.some(b => b.id === way.branch));
+    }
+    return ['goal', 'coordinator', 'merge'].includes(node) || draft.teams.some(x => x.key === node) || wiring.modules.some(m => m.id === node);
+  }
+  const selected = chosen && exists(chosen) ? chosen : draft.teams[0]?.key ?? 'coordinator';
+  const team = draft.teams.find(x => x.key === selected);
+  const screen = useRef<HTMLDivElement>(null), settings = useRef<HTMLDivElement>(null);
+  // The box of the map the settings were opened from, which Escape goes back to.
+  const from = useRef('');
+  const [entered, setEntered] = useState<{focus: Focus} | null>(null);
+  useEffect(() => {if (settings.current) settings.current.scrollTop = 0;}, [selected]);
+  useEffect(() => {
+    // A dialog keeps the focus to itself, so this waits until it is closed.
+    if (!entered || asking) return;
+    setEntered(null);
+    const area = settings.current!, heading = area.querySelector<HTMLElement>('h2');
+    const rows = area.querySelectorAll<HTMLElement>('.tb-agent input.tm-name');
+    // On a phone a field would bring the keyboard over the screen, and the settings are above the map.
+    const field = phone || entered.focus === 'heading' ? null
+      : entered.focus === 'first' ? area.querySelector<HTMLElement>('input, select, textarea, button:not(:disabled)')
+      : rows[entered.focus === 'firstAgent' ? 0 : rows.length - 1];
+    const target = field ?? heading;
+    target?.focus({preventScroll: true});
+    (phone ? area : target)?.scrollIntoView({block: phone ? 'start' : 'nearest'});
+  }, [entered, asking]);
+
+  function select(node: string, focus?: Focus) {
+    setChosen(node);
+    if (focus) setEntered({focus});
+  }
+  function press(node: string, box: FlowBox | null, keyboard: boolean) {
+    from.current = box?.id ?? '';
+    select(node, keyboard || phone ? 'first' : undefined);
+  }
+  function backToMap() {
+    const find = (attribute: string, value: string) => screen.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(value)}"]`);
+    const box = find('data-box', from.current) ?? find('data-node', selected);
+    (box?.querySelector<HTMLElement>('.fl-card-name') ?? box)?.focus();
+  }
+
+  // ---- Editing
   const edit = (next: Draft) => {setNotice(null); setError(null); setEditor({...editor, draft: next, touched: true, custom: true});};
   const editTeam = (next: DraftTeam) => edit({...draft, teams: draft.teams.map(x => x.key === next.key ? next : x)});
+  const editWiring = (patch: Wiring) => edit({...draft, patch});
+
+  const direct = draft.teams.find(x => parseFolders(x.folders).length > 0);
+  // A saved sorting by difficulty only needs the goal again; a new one needs a team for the easy work.
+  const sorted = wiring.cables.some(c => c.from === 'goal' && wiring.modules.some(m => m.id === c.to));
+  const saved = wiring.modules.some(m => m.id === DIFFICULTY);
+  const add: AddMenu = {
+    team: team?.key,
+    coordinators: new Map(draft.teams.flatMap(x => {
+      const lead = x.members.find(m => m.coord);
+      return lead ? [[x.key, memberName(lead, lang)] as const] : [];
+    })),
+    noSplit: sorted ? p.alreadySplit : !saved && wiring.modules.length >= 8 ? p.modulesFull : !saved && !direct ? p.needsFolder : undefined,
+    addTeam() {
+      const next = addTeam(draft, lang);
+      edit(next);
+      from.current = '';
+      select(next.teams.at(-1)!.key, 'first');
+    },
+    addAgent(key) {
+      editTeam(addMember(draft.teams.find(x => x.key === key)!, draft.teams));
+      from.current = '';
+      select(key, 'lastAgent');
+    },
+    addCoordinator(key) {
+      editTeam(addTeamCoordinator(draft.teams.find(x => x.key === key)!, draft.teams));
+      from.current = '';
+      select(key, 'firstAgent');
+    },
+    split() {
+      const next = splitByDifficulty(wiring, direct?.key ?? '', lang);
+      editWiring(next);
+      const module = next.modules.find(m => m.id === DIFFICULTY)!;
+      from.current = '';
+      select(wayId(DIFFICULTY, module.kind === 'classify' ? module.branches[0]!.id : 'unknown'), 'first');
+    },
+  };
 
   function applyPreset(preset: Preset) {
     const teams = presetDraft(preset, lang);
-    for (const team of teams) if (!team.container) explained.current.add(team.key);
+    for (const next of teams) if (!next.container) explained.current.add(next.key);
     setNotice(null);
     setError(null);
+    setChosen(null);
+    setEntered({focus: 'heading'});
     // Every team goes, so their cables go too; the dialog names them first.
-    setEditor({...editor, draft: {...draft, teams, patch: withoutTeams(draft.patch, draft.teams.map(x => x.key))}, preset, touched: true, custom: false});
+    setEditor({...editor, draft: {...draft, teams, patch: withoutTeams(wiring, draft.teams.map(x => x.key))}, preset, touched: true, custom: false});
   }
   const replaces = editor.custom || !!editor.org?.tenants[0]?.teams.length;
-  const drop = (key: string) => edit({...draft, teams: draft.teams.filter(x => x.key !== key), patch: withoutTeams(draft.patch, [key])});
-  const removeTeam = (key: string) => {if (teamCables(draft.patch, [key]).length) setAsking({remove: key}); else drop(key);};
+  const drop = (key: string) => {
+    edit({...draft, teams: draft.teams.filter(x => x.key !== key), patch: withoutTeams(wiring, [key])});
+    setEntered({focus: 'heading'});
+  };
+  const removeTeam = (key: string) => {if (teamCables(wiring, [key]).length) setAsking({remove: key}); else drop(key);};
   /** The cables that go with these teams, by name. */
   function lost(keys: string[]) {
-    const cables = teamCables(draft.patch, keys), name = (id: string) => draft.teams.find(x => x.key === id)?.name;
+    const cables = teamCables(wiring, keys), name = (id: string) => draft.teams.find(x => x.key === id)?.name;
     return cables.length > 0 && <>
-      <span>{patchText.loseBody}</span>
-      {cables.map((cable, i) => <span key={i} className="tm-lost">{cableName(draft.patch, cable, lang, name)}</span>)}
-      {cables.some(c => c.from.startsWith('classify:')) && <span>{patchText.loseBranch}</span>}
+      <span>{p.loseBody}</span>
+      {cables.map((cable, i) => <span key={i} className="tm-lost">{cableName(wiring, cable, lang, name)}</span>)}
+      {cables.some(c => c.from.startsWith('classify:')) && <span>{p.loseBranch}</span>}
     </>;
   }
   const pick = (preset: Preset) => {if (replaces || preset === 'write') setAsking({preset}); else applyPreset(preset);};
-  function toggleContainer(team: DraftTeam, on: boolean) {
-    if (on || explained.current.has(team.key)) editTeam({...team, container: on});
-    else setAsking({off: team.key});
+  function toggleContainer(target: DraftTeam, on: boolean) {
+    if (on || explained.current.has(target.key)) editTeam({...target, container: on});
+    else setAsking({off: target.key});
   }
 
   async function save() {
     setSaving(true);
     setError(null);
     setNotice(null);
+    // Saved teams get their ids, so the chosen one is found again by its place.
+    const place = draft.teams.findIndex(x => x.key === selected);
     try {
       const answer = await api.call('PUT /api/projects/:id/org',
         {params: {id: projectId}, request: {org: applyDraft(editor.org, draft), revision: editor.revision}});
-      const saved = readDraft(answer.org);
-      setEditor({org: answer.org, revision: answer.revision, original: saved, draft: saved, preset: null, touched: false, custom: false});
+      const next = readDraft(answer.org);
+      setEditor({org: answer.org, revision: answer.revision, original: next, draft: next, preset: null, touched: false, custom: false});
+      if (place >= 0) setChosen(next.teams[place]?.key ?? null);
       setNotice('saved');
     } catch (failure) {
       // The real server answers a revision conflict as a plain 409, so the revision is what tells.
@@ -195,232 +282,98 @@ function Builder({projectId, root, editor, setEditor, leave, limits, tab, setTab
     } finally {setSaving(false);}
   }
 
+  // ---- What is wrong, and on which box
+  const teamOf = (key: string) => draft.teams.find(x => x.key === key || x.members.some(m => m.key === key));
+  const broken = [
+    ...issues.map(issue => {
+      const where = teamOf(issue.at);
+      return {node: where?.key ?? 'coordinator', alert: issue.at === 'teams',
+        text: where ? `${where.name.trim() || t.teamName}: ${text(issue)}` : issue.at === 'top' ? `${t.top}: ${text(issue)}` : text(issue)};
+    }),
+    ...wiringIssues.map(issue => ({node: issueNode(issue, wiring), alert: true,
+      text: explain(issue, wiring, lang, id => draft.teams.find(x => x.key === id)?.name)})),
+  ];
+  const bad = new Set(broken.map(x => x.node).filter((x): x is string => !!x));
+
+  const flowTeams = draft.teams.map(x => ({key: x.key, name: x.name,
+    agents: x.members.map(m => ({key: m.key, name: memberName(m, lang), coord: m.coord}))}));
+  function sorter(id: string) {
+    const module = wiring.modules.find(m => m.id === id);
+    if (module?.kind !== 'classify') return '';
+    if (module.by.type === 'rule') return p.byWords;
+    const {agent, model} = module.by, entry = models.find(c => c.provider === agent && c.modelId === model);
+    return entry ? modelLabel(entry, '', lang) : model?.replace(/^claude-/, '') ?? AGENT_NAMES[agent];
+  }
+  const chosenModule = wiring.modules.find(m => m.id === selected);
+  const sorting = chosenModule?.kind === 'classify' && chosenModule.by.type === 'model' ? chosenModule.by.agent : 'claude';
+
   const limit = editor.org?.tenants[0]?.limits?.teamsRunning;
   const containers = draft.teams.filter(x => x.container).length, together = Math.min(containers, limit === null ? containers : limit ?? 2);
-  const asked = asking && ('preset' in asking ? asking : draft.teams.find(x => x.key === ('off' in asking ? asking.off : asking.remove)));
+  const asked = asking && ('preset' in asking || 'leave' in asking ? asking
+    : draft.teams.find(x => x.key === ('off' in asking ? asking.off : asking.remove)));
   const offLines = <><span>{t.off1}</span><span>{t.off2}</span><span>{t.off3}</span></>;
+  const openProject = () => navigate({view: 'project', project: projectId});
+  const openModels = () => navigate({view: 'models'});
 
   return <>
-    {tab === 'flow' ? <div role="tabpanel" aria-labelledby="tm-tab-flow" className="fl-wrap">
-      <FlowTab draft={draft} disabled={saving} issues={wiringIssues} onChange={patch => edit({...draft, patch})} onTop={top => edit({...draft, top})}
-        openTeam={key => {setShowing(key ?? 'top'); setTab('team');}}
-        models={{catalog: models, local: pickableLocal, agents: current => options(current, ['claude', 'antigravity', 'opencode'])}} />
-    </div> : <div role="tabpanel" aria-labelledby="tm-tab-team" ref={teamPanel}>
-    <div className="tm-presets" role="group" aria-label={t.presets}>
-      {PRESETS.map(preset => <button type="button" key={preset} aria-pressed={editor.preset === preset} disabled={saving} onClick={() => pick(preset)}>
-        <b>{t[preset]}</b><span className="mute sm">{t[`${preset}Text`]}</span></button>)}
-    </div>
-    <fieldset className="tm-set" disabled={saving}>
-      <Tree label={t.graph} top={<div className="tm-node tm-topnode">
-        <div className="tm-top-info"><b>{t.top}</b>
-        <input className="tm-name" aria-label={t.nameOf(t.top)} placeholder={t.nameOptional} maxLength={80} value={draft.top.name}
-          onChange={event => edit({...draft, top: {...draft.top, name: event.target.value}})} /></div>
-        <div className="tm-top-choice"><span className="tm-ai" aria-hidden="true">{aiLetter(draft.top.agent, AGENT_NAMES[draft.top.agent])}</span>
-        <Select label={t.topAi} value={draft.top.agent} options={options(draft.top.agent, ['claude', 'antigravity'], t.extraOnlyHostWorker)}
-          onChange={value => edit({...draft, top: withAgent(draft.top, value as Agent)})} />
-        <ModelChoice label={t.top} choice={draft.top} catalog={models} onChange={top => edit({...draft, top})} />
-        </div><div className="tm-limits">{limit !== undefined && <><b>{t.totalLimits}</b><span>{t.concurrentTeams} {limit === null ? t.noLimit : limit}</span></>}</div>
-        {isMissingAgent(draft.top.agent) && <span className="note sm">{t.notHere}</span>}
-        {errors('top')}
-      </div>} teams={draft.teams.map(team => ({key: team.key, node:
-        <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} members={team.members} />} team={team} teams={draft.teams} root={root}
-          onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
-          onRemove={() => removeTeam(team.key)}
-          agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
-            options={options(member.agent, canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS, extraReasonFor(team, member))}
-            models={models} missing={isMissingAgent(member.agent)}
-            agentInfo={isExtraAgent(member.agent) ? agentInfoMap.get(member.agent) : undefined}
-            localModels={localModelsLoad.data} localModelsError={localModelsLoad.error} reloadLocalModels={() => void localModelsLoad.reload()}
-            pickableLocal={pickableLocal} openModels={() => navigate({view: 'models'})} />} />}))} />
-    </fieldset>
-    <div className="tm-notes mute sm">
-      {usedExtra.length > 0 && <span data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
-      {missingBuiltIn.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
-    </div>
-    </div>}
-    {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
-    <div className="bar tm-foot">
-      {tab === 'team' && <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>}
-      <span className="mute sm grow">{tab === 'team' && together > 0 && t.memory(together, memoryGB(together))}</span>
-      <Button onClick={leave}>{shared.cancel}</Button>
+    {head(() => {if (editor.touched) setAsking({leave: true}); else leave();}, <>
+      <span className="note sm tb-tofix" role="status">{toFix > 0 && t.toFix(toFix)}</span>
+      <Menu label={t.presets} kind="sec" disabled={saving}>{close => PRESETS.map(preset => <MenuItem key={preset} title={t[preset]} text={t[`${preset}Text`]}
+        pressed={editor.preset === preset} onClick={() => {close(); pick(preset);}} />)}</Menu>
       <Button kind="pri" disabled={saving || toFix > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
-    </div>
-    {errors('teams')}
-    <div className="sm mute">{toFix ? t.toFix(toFix) : tab === 'flow' ? patchText.nextWork : t.nextWork}</div>
-    {tab === 'team' && wiringIssues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onFlow}</span>
-      <Button kind="sec" className="sm" onClick={() => setTab('flow')}>{patchText.openFlow}</Button></div>}
-    {tab === 'flow' && issues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onTeam}</span>
-      <Button kind="sec" className="sm" onClick={() => setTab('team')}>{patchText.openTeamTab}</Button></div>}
+    </>)}
     {error !== null && <div><Failed error={error} /><div className="mute sm">{t.keep}</div></div>}
     <div role="status">
-      {notice === 'saved' && <div className="bar"><span>{t.saved}</span>
-        <Button kind="sec" onClick={() => navigate({view: 'project', project: projectId})}>{t.toProject}</Button></div>}
+      {notice === 'saved' && <div className="bar"><span>{t.saved}</span><Button kind="sec" onClick={openProject}>{t.toProject}</Button></div>}
       {notice === 'conflict' && <div className="bar"><span className="note grow">{t.conflict}</span>
         <Button kind="sec" onClick={() => {setEditor({...editor, draft: editor.original, touched: false, custom: false}); setNotice(null);}}>
           {t.useLatest}</Button></div>}
     </div>
+    <div className="tb-screen" ref={screen}>
+      {/* From an option, Escape belongs to the open dropdown, and from the AI box (drawn elsewhere) to that box. */}
+      <div className="tb-top" ref={settings} role="region" aria-label={t.settings} data-selected={selected}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node) || event.target instanceof HTMLOptionElement) return;
+          backToMap();
+        }}>
+        <fieldset key={selected} disabled={saving}>
+          {team ? <TeamPanel team={team} teams={draft.teams} root={root} limits={team.id ? limits?.[team.id] : undefined} ais={ais}
+              agents={member => memberAgents(team, member)} errors={errors} saving={saving} onChange={editTeam}
+              onContainer={on => toggleContainer(team, on)} onRemove={() => removeTeam(team.key)} openModels={openModels} openProject={openProject} />
+            : selected === 'coordinator' ? <TopPanel top={draft.top} teams={draft.teams} wiring={wiring}
+              agents={entries(draft.top.agent, ['claude', 'antigravity'], t.extraOnlyHostWorker)} ais={ais} errors={errors} saving={saving}
+              teamsRunning={limit} onTop={top => edit({...draft, top})} onWiring={editWiring} openProject={openProject} />
+            : <FlowPanel draft={draft} node={selected} onChange={editWiring} onSelect={node => select(node, 'heading')}
+              models={{catalog: models, agents: entries(sorting, ['claude', 'antigravity', 'opencode']), disabled: saving,
+                local: {rows: pickableLocal, loaded: localModelsLoad.data !== undefined}}} />}
+        </fieldset>
+      </div>
+      <FlowCard wiring={wiring} teams={flowTeams} selected={selected} bad={bad} sorter={sorter} disabled={saving} add={add}
+        onSelect={press} onRemoveModule={id => editWiring(removeModule(wiring, id))} />
+    </div>
+    {broken.length > 0 && <div className="tb-issues" role="group" aria-label={p.issues}><span className="sm">{p.issues}</span>
+      {broken.map((x, i) => <button type="button" key={i} className="err sm" onClick={() => {
+        from.current = '';
+        if (x.node) select(x.node, 'first');
+      }}><span {...(x.alert ? {role: 'alert'} : {})}>{x.text}</span></button>)}</div>}
+    <div className="tm-notes mute sm">
+      {together > 0 && <span>{t.memory(together, memoryGB(together))}</span>}
+      {usedExtra.length > 0 && <span data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
+      {missingBuiltIn.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
+      {!toFix && <span>{t.nextWork}</span>}
+    </div>
+    {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
 
-    {asking && asked && ('preset' in asking
+    {asking && asked && ('leave' in asking
+      ? <Confirm title={t.leaveTitle} action={t.leaveAction} onClose={() => setAsking(null)} body={t.leaveBody} run={async () => leave()} />
+      : 'preset' in asking
       ? <Confirm title={replaces ? t.replaceTitle : t.offTitle} action={replaces ? t.replace : t.off} onClose={() => setAsking(null)}
           run={async () => applyPreset(asking.preset)}
           body={<span className="tm-lines">{replaces && <span>{t.replaceBody}</span>}{asking.preset === 'write' && offLines}{lost(draft.teams.map(x => x.key))}</span>} />
       : 'remove' in asking
-      ? <Confirm title={patchText.loseTitle} action={shared.remove} onClose={() => setAsking(null)}
+      ? <Confirm title={p.loseTitle} action={shared.remove} onClose={() => setAsking(null)}
           body={<span className="tm-lines">{lost([asking.remove])}</span>} run={async () => drop(asking.remove)} />
       : <Confirm title={t.offTitle} action={t.off} onClose={() => setAsking(null)} body={<span className="tm-lines">{offLines}</span>}
           run={async () => {explained.current.add(asking.off); editTeam({...asked as DraftTeam, container: false});}} />)}
   </>;
-}
-
-type Errors = (at: string, codes?: Issue['code'][], not?: boolean) => React.ReactNode;
-type Models = ModelSettingsView['catalog'];
-const FOLDER_CODES: Issue['code'][] = ['noFolder', 'badFolder', 'overlap'];
-
-function TeamBox({team, teams, root, limits, onChange, onContainer, onRemove, errors, agentCard}: {team: DraftTeam; teams: DraftTeam[]; root: string | undefined; limits: React.ReactNode;
-  onChange(next: DraftTeam): void; onContainer(on: boolean): void; onRemove(): void; errors: Errors; agentCard(member: Member): React.ReactNode}) {
-  const {lang} = useApp(), t = useWords(words), shared = useWords(common), [open, setOpen] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
-  function add(path: string) {
-    const picked = pickedFolder(root!, path);
-    setRefused(picked.ok ? null : picked.reason === 'bad' ? t.badFolder(picked.folder) : picked.reason === 'whole' ? t.wholeFolder : t.outsideFolder);
-    if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
-  }
-  const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)) : [];
-  const memberName = (m: Member) => m.name.trim() || roleLabel(m.id ?? 'role:' + m.slug, lang);
-  return <div className={'tm-box' + (team.container ? ' on' : '')} role="group" aria-label={team.name || t.teamName} data-team={team.key}>
-    <div className="tm-team-info"><div className="tm-head">
-      <input className="tm-grow" aria-label={t.teamName} maxLength={80} value={team.name} onChange={event => onChange({...team, name: event.target.value})} />
-      <Button className="sm mute" aria-label={t.removeTeam(team.name)} onClick={onRemove}>{shared.remove}</Button>
-    </div>
-    <Switch label={t.container} checked={team.container} onChange={onContainer} />
-    {incompatible.length > 0 && <span role="alert" className="err sm">{t.containerNeedsChange(incompatible.map(memberName).join(', '))}</span>}
-    {!team.container && <span className="note sm">{t.hostNote}</span>}
-    <div className="tm-head">
-      <span className="tm-grow mute sm">{t.folders}: {parseFolders(team.folders).join(', ') || t.none}</span>
-      <Button className="sm" aria-expanded={open} aria-label={`${t.folders} ${open ? shared.close : shared.edit}`}
-        onClick={() => setOpen(!open)}>{open ? shared.close : shared.edit}</Button>
-    </div>
-    {open && <>
-      <textarea rows={3} aria-label={t.folders} spellCheck={false} value={team.folders}
-        onChange={event => {setRefused(null); onChange({...team, folders: event.target.value});}} />
-      {root && <FolderButton start={root} picked={add} />}
-      {refused && <span role="alert" className="err sm">{refused}</span>}
-      <span className="mute sm">{t.foldersHint}</span>
-    </>}
-    {errors(team.key, FOLDER_CODES)}
-    </div><div className="tm-members">{team.members.map(agentCard)}</div><div className="tm-limits">{limits}</div>
-    {errors(team.key, FOLDER_CODES, true)}
-    {!team.container && team.members.length > 0 && !team.members.some(m => m.coord) && <span className="mute sm">{t.topManages}</span>}
-    <Button kind="sec" className="tm-add" onClick={() => onChange(addMember(team, teams))}>{t.addAgent}</Button>
-  </div>;
-}
-
-function AgentCard({team, member, onChange, errors, options, models, missing, agentInfo, localModels, localModelsError, reloadLocalModels, pickableLocal, openModels}: {
-  team: DraftTeam; member: Member; onChange(next: DraftTeam): void; errors: Errors;
-  options: {value: string; label: string; disabled?: boolean}[]; models: Models; missing: boolean;
-  agentInfo: AgentInfo | undefined; localModels: ModelsView | undefined; localModelsError: unknown; reloadLocalModels(): void;
-  pickableLocal: ModelRow[]; openModels(): void;
-}) {
-  const {lang} = useApp(), t = useWords(words), shared = useWords(common), [detailsOpen, setDetailsOpen] = useState(false);
-  const unnamed = roleLabel(member.id ?? 'role:' + member.slug, lang), label = member.name.trim() || unnamed;
-  const patch = (next: Partial<Member>) => onChange({...team, members: team.members.map(m => m.key === member.key ? {...m, ...next} : m)});
-  const extra = isExtraAgent(member.agent);
-  const modelsKind = extra ? (agentInfo?.models ?? (member.agent === 'opencode' ? 'local' : 'own')) : null;
-  const agentMeta = extra && agentInfo ? [agentInfo.version ? `v${agentInfo.version}` : null, agentInfo.verdict === 'partial' ? t.verdictPartial : null].filter(Boolean).join(' · ') : '';
-  const coordDisabled = (member.agent === 'antigravity' || extra) && !member.coord;
-  const coordReason = coordDisabled ? (member.agent === 'antigravity' ? t.textOnly : t.coordinatorAgent(AGENT_NAMES[member.agent])) : undefined;
-
-  function pickAgent(value: Agent) {
-    const next = setAgent(team, member.key, value);
-    if (value === 'opencode') {
-      const initial = defaultLocalModel(pickableLocal);
-      if (initial) {
-        onChange({...next, members: next.members.map(m => m.key === member.key ? {...m, model: initial} : m)});
-        return;
-      }
-    }
-    onChange(next);
-  }
-
-  return <div className="tm-node" role="group" aria-label={label}>
-    <div className="tm-head">
-      <span className="tm-ai" aria-hidden="true">{aiLetter(member.agent, AGENT_NAMES[member.agent])}</span>
-      <input className="tm-grow tm-name" aria-label={t.nameOf(unnamed)} placeholder={unnamed} maxLength={80} value={member.name}
-        onChange={event => patch({name: event.target.value})} />
-      <Button className="sm mute" aria-label={t.removeAgent(label)}
-        onClick={() => onChange({...team, members: team.members.filter(m => m.key !== member.key)})}>{shared.remove}</Button>
-    </div>
-    <Select label={t.ai(label)} value={member.agent} options={options} onChange={value => pickAgent(value as Agent)} />
-    {modelsKind === 'local' ? (
-      <LocalModelChoice label={label} team={team} member={member} localModels={localModels} error={localModelsError}
-        reload={reloadLocalModels} pickable={pickableLocal} onChange={patch} openModels={openModels} />
-    ) : modelsKind === 'own' ? (
-      <span className="mute sm">{t.copilotOwnSetting}</span>
-    ) : (
-      <ModelChoice label={label} choice={member} catalog={models} onChange={patch} />
-    )}
-    {extra && <>
-      <Button className="sm mute tm-more" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(open => !open)}>{t.details}</Button>
-      {detailsOpen && <div className="tm-details mute sm">
-        {agentMeta && <span>{agentMeta}</span>}
-        {modelsKind === 'own' && <span>{t.copilotCostUnknown}</span>}
-        <span>{modelsKind === 'local' ? t.opencodeLimits : t.copilotLimits}</span>
-      </div>}
-    </>}
-    {missing && <span className="note sm">{t.notHere}</span>}
-    <label className="sw" title={coordReason}>
-      <input type="checkbox" role="switch" checked={member.coord} disabled={coordDisabled}
-        title={coordReason} aria-description={coordReason}
-        onChange={event => onChange(setCoordinator(team, member.key, event.target.checked))} />
-      {t.coordinator}
-    </label>
-    {member.agent === 'antigravity' && <span className="mute sm">{t.textOnly}</span>}
-    {errors(member.key)}
-  </div>;
-}
-
-function LocalModelChoice({label, team, member, localModels, error, reload, pickable, onChange, openModels}: {
-  label: string; team: DraftTeam; member: Member; localModels: ModelsView | undefined; error: unknown; reload(): void;
-  pickable: ModelRow[]; onChange(next: Partial<Member>): void; openModels(): void;
-}) {
-  const t = useWords(words);
-  const fitText = (fit: Fit) => fit === 'good' ? t.fitGood : fit === 'fair' ? t.fitFair
-    : fit === 'slow' ? t.fitSlow : fit === 'hard' ? t.fitHard : t.fitUnknown;
-  const loaded = localModels !== undefined;
-  const effective = member.model || (member.id !== null ? DEFAULT_GOAL_MODELS.opencode : '');
-  const matched = effective ? pickable.find(m => m.id.toLowerCase() === effective.toLowerCase()) : undefined;
-  const missingSaved = loaded && Boolean(effective) && !matched;
-  const currentValue = matched ? matched.id : effective;
-  const opts: {value: string; label: string; disabled?: boolean}[] = pickable.map(m => ({value: m.id, label: `${m.id} (${fitText(m.fit)})`}));
-  if (missingSaved) opts.unshift({value: effective, label: `${effective} (${t.notDownloadedModel})`, disabled: true});
-  else if (!loaded && effective && !opts.some(o => o.value === effective)) opts.push({value: effective, label: effective});
-  const chosenRow = localModelRow(localModels, currentValue);
-  const warnCoding = Boolean(chosenRow && failedMostCoding(chosenRow) && isCodingTeam(team));
-
-  return <>
-    {opts.length > 0 && <Select label={t.modelOf(label)} value={currentValue} options={opts}
-      onChange={model => onChange({model, effort: ''})} />}
-    {loaded && pickable.length === 0 && <>
-      <span className="note sm">{missingSaved ? t.savedMissingHint : t.noLocalModels}</span>
-      <Button kind="sec" className="sm tm-more" onClick={openModels}>{t.openModels}</Button>
-    </>}
-    {loaded && pickable.length > 0 && missingSaved && <>
-      <span className="note sm">{t.savedMissingHint}</span>
-      <Button kind="sec" className="sm tm-more" onClick={openModels}>{t.openModels}</Button>
-    </>}
-    {warnCoding && chosenRow?.info?.coding && <span className="note sm" data-coding-warn="">{t.codingWarn(chosenRow.info.coding.passed, chosenRow.info.coding.runs)}</span>}
-    {error !== undefined && <Failed error={error} retry={reload} />}
-  </>;
-}
-
-function LimitValues({limits, members}: {limits: OrgView['limits'][string] | undefined; members: Member[]}) {
-  const t = useWords(words);
-  const hasExtra = members.some(m => isExtraAgent(m.agent));
-  const rows = ([['usdPerTask', t.cost], ['tokensPerTask', t.tokens]] as const).flatMap(([key, label]) => {
-    const limit = limits?.[key];
-    return !limit || limit.state === 'undecided' ? [] : [<span key={key}>{label} {limit.state === 'released' ? t.noLimit :
-      (key === 'usdPerTask' ? '$' : '') + limit.value}</span>];
-  });
-  if (hasExtra) rows.push(<span key="partial">{t.someLimitsNotApplied}</span>);
-  return rows.length ? <><b>{t.taskLimits}</b>{rows}</> : null;
 }

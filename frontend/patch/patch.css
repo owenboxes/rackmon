@@ -1,59 +1,40 @@
-/* The flow map: boxes on straight lines, and the settings of the chosen box beside them. Teal is left to running work
-   and the keyboard focus. */
-.fl-wrap{container-type:inline-size;min-width:0;margin-top:14px}
-.fl-tab{display:grid;grid-template-columns:minmax(0,1fr) 240px;min-width:0;margin:0;padding:0;border:1px solid var(--line);border-radius:12px}
-.fl-main{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;min-width:0;padding:12px 8px}
-.fl-scroll{overflow-x:auto;min-width:0;padding:2px}
+/* The flow under the team settings: boxes on straight lines. Teal is left to running work and the keyboard focus. */
+.tb-flow{min-width:0;margin-top:12px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:12px}
+.tb-flow-head h2{margin:0}
+.tb-seg{display:inline-flex;flex:none;gap:2px;padding:2px;border:1px solid var(--line);border-radius:8px}
+.tb-seg button{padding:4px 10px;font-size:12.5px;border-radius:6px;text-align:center}
+.tb-seg button[aria-pressed=true]{background:var(--hover);font-weight:600}
+.tb-map{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;margin:8px 0 0;padding:0;border:0}
+.fl-scroll{overflow-x:auto;min-width:0;padding:3px}
 .fl-map{position:relative;margin:0 auto}
 .fl-map svg{position:absolute;left:0;top:0;overflow:visible}
 .fl-line{stroke:var(--mute);stroke-width:1.5}
 .fl-line.passed{stroke:var(--ink);stroke-width:3}
 .fl-group{fill:none;stroke:var(--mute);stroke-dasharray:4 4}
 .fl-map .fl-box{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;margin:0;padding:0 4px;border:1px solid var(--line);border-radius:7px;background:var(--card);text-align:center;line-height:1.25}
-.fl-map button.fl-box:hover{background:var(--hover)}
-.fl-map .fl-box.chip{border-radius:5px}
+.fl-map button.fl-box:hover,.fl-map .fl-box.card:hover{background:var(--hover)}
 .fl-map .fl-box.pick{border:1px dashed var(--warn)}
 .fl-map .fl-box.bad{border-color:var(--bad)}
 .fl-map .fl-box.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--field)}
+.fl-map .fl-box.bad.on{border-color:var(--bad);box-shadow:inset 0 0 0 1px var(--bad)}
+.fl-map .fl-box.working{border-color:var(--on);box-shadow:0 0 0 1px var(--on)}
 .fl-title,.fl-note{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fl-title{font-size:13px;font-weight:600}
-.fl-box.chip .fl-title{font-size:12.5px;font-weight:500}
 .fl-note{font-size:10.5px;color:var(--mute)}
-.fl-split,.fl-loose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.fl-issues{display:grid;justify-items:start;gap:2px}
-.fl-issues button{padding:3px 0;overflow-wrap:anywhere}
-.fl-panel{min-width:0;padding:14px;border-left:1px solid var(--line)}
-.fl-fields{display:flex;flex-direction:column;gap:10px;min-width:0;overflow-wrap:anywhere}
-.fl-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.fl-head h3{min-width:0;margin:0;font-size:15px}
-.fl-head button{flex:none}
-.fl-fields label{display:grid;gap:3px;min-width:0;font-size:12px;color:var(--mute)}
-.fl-fields :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;font-size:13px;color:var(--ink)}
-.fl-fields textarea{resize:vertical;field-sizing:content;min-height:3.5em}
-.fl-fields fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;justify-items:stretch;min-width:0;margin:0;padding:0;border:0}
-.fl-fields legend{margin-bottom:6px;padding:0;font-weight:600}
-.fl-branch{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px;border:1px solid var(--line);border-radius:6px}
-.fl-model{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-.fl-fields label.fl-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
-.fl-fields dl{margin:0}
-.fl-fields dt{font-size:12px;color:var(--mute)}
-.fl-fields dd{margin:0 0 8px}
-.fl-fields dd>span{display:block}
-.fl-fields>button,.fl-fields .fl-remove{align-self:flex-start}
-.fl-branch>button{justify-self:start}
-@container (max-width:945px){
-  .fl-tab{grid-template-columns:minmax(0,1fr)}
-  .fl-panel{border-left:0;border-top:1px solid var(--line)}
-}
+/* A team: its name, who is in it, and "+ agent". The name button reaches over the card, under "+ agent". */
+.fl-map .fl-box.card{align-items:stretch;justify-content:flex-start;padding-left:7px;padding-right:7px;text-align:left}
+.fl-map .fl-card-name{display:flex;flex:none;align-items:center;justify-content:center;width:100%;min-width:0;min-height:0;padding:0;border:0;text-align:center}
+.fl-map button.fl-card-name:hover{background:none}
+.fl-map button.fl-card-name::after{content:"";position:absolute;inset:0;border-radius:7px}
+.fl-map button.fl-card-name:focus-visible{outline:none}
+.fl-map button.fl-card-name:focus-visible::after{outline:2px solid var(--on);outline-offset:1px}
+.fl-map .fl-box.card>.fl-note{flex:none;text-align:center}
+.fl-agent{display:block;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;line-height:18px}
+.fl-agent.more{color:var(--mute)}
+.fl-agent.working{color:var(--on);font-weight:600}
+.fl-map .fl-card-add{position:relative;z-index:1;flex:none;width:100%;min-height:0;padding:0;font-size:11.5px;color:var(--mute);text-align:center;border-radius:5px}
+.fl-loose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 @media(max-width:779px),(max-height:500px){
-  /* A sheet from below. A container would hold a fixed sheet inside itself, so the wrap stops being one. */
-  :where(:root:not([data-desktop])) .fl-wrap{container-type:normal}
-  :where(:root:not([data-desktop])) .fl-tab{grid-template-columns:minmax(0,1fr)}
-  :where(:root:not([data-desktop])) .fl-tab.open .fl-main{padding-bottom:65dvh}
-  :where(:root:not([data-desktop])) .fl-panel{position:fixed;left:0;right:0;bottom:0;z-index:35;max-height:65dvh;overflow:auto;background:var(--card);border:0;border-top:1px solid var(--mute);border-radius:14px 14px 0 0;padding:0 calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
-  :where(:root:not([data-desktop])) .fl-fields :is(input:not([type=checkbox]),select,textarea){font-size:16px}
-  :where(:root:not([data-desktop])) .fl-fields label.fl-check{min-height:44px}
-  /* The name and the way out stay while the settings scroll. */
-  :where(:root:not([data-desktop])) .fl-head{position:sticky;top:0;z-index:1;padding:10px 0 6px;background:var(--card)}
-  :where(:root:not([data-desktop])) .fl-panel>span{display:block;padding-top:12px}
+  :where(:root:not([data-desktop])) .tb-flow{padding:10px 8px}
+  :where(:root:not([data-desktop])) .tb-hint{display:none}
 }
