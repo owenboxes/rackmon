@@ -31,6 +31,10 @@ export function useAccount(now: number) {
     const five = off ? null : left(limit.fivehour, now), week = off ? null : left(limit.weekly, now);
     const readable = !off && !!view?.limits.some(l => lowest(l, now) !== Infinity);
     const account = number === 1 ? t.thisPc : t.account(number);
+    // What the dots show, in words. Before the first answer nothing is listed, so nothing is claimed.
+    const other = ai.accounts.find(a => a.inUse && a.number !== number);
+    const count = [other ? t.using(other.number === 1 ? t.thisPc : t.account(other.number)) : '',
+      ai.accounts.length ? t.accounts(ai.accounts.length) : ''];
     const group = (l: AccountLimit) => l.name ?? (l.rest ? t.other : '');
     const amounts = (l: AccountLimit) => ([['fivehour', t.fivehour], ['weekly', t.weekly]] as const).map(([key, window]) => {
       const percent = left(l[key], now);
@@ -47,7 +51,7 @@ export function useAccount(now: number) {
     const spoken = off ? t.signedOut : [amountsOfAll, blocked, view?.inUse ? t.inUse : '', old ? ago(oldest) : ''].filter(Boolean).join(', ');
     const resets = five !== null && limit.fivehour && 'usedPercent' in limit.fivehour ? limit.fivehour.resetsAt : null;
     return {off, five, week, account, group, amounts, blocked, ago,
-      label: view ? `${ai.name}, ${account}: ${spoken}` : `${ai.name}: ${spoken}`,
+      label: [view ? `${ai.name}, ${account}: ${spoken}` : `${ai.name}: ${spoken}`, ...count].filter(Boolean).join(', '),
       // The short texts of a row in the left list.
       value: off ? t.signedOut : !readable ? t.unknownUsage : five === null ? t.unknownWindow(t.fivehour) : five + '%',
       note: off ? '' : blocked || (resets ? t.refills(clockText(resets, now, lang)) : ''),
@@ -73,7 +77,8 @@ export function UsageDock({place}: {place: 'list' | 'bar'}) {
   return <div ref={dock} className={'usage-dock usage-' + place} role="group" aria-label={t.title}>
     {rows.map(({ai, d}) => <button key={ai.id} {...button(ai.id)} data-usage={ai.id} data-blocked={d.blocked && !d.off ? '' : undefined}
       aria-label={d.label} title={d.label}>
-      <Glyph id={ai.id} name={ai.name} logo={logos.get(ai.id)} five={d.five} week={d.week} off={d.off} blocked={!!d.blocked} size={place === 'list' ? 30 : 28} />
+      <Glyph id={ai.id} name={ai.name} logo={logos.get(ai.id)} five={d.five} week={d.week} accounts={ai.accounts}
+        off={d.off} blocked={!!d.blocked} size={place === 'list' ? 34 : 30} />
       {place === 'list' && <>
         <span className="usage-who"><span className="usage-title">{ai.name}</span>
           {d.note && <span className="usage-note">{d.note}</span>}</span>
