@@ -2,9 +2,9 @@
 
 Frontier Rack for Agents, Models & Ops
 
-Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
+Rakmo(라크모)는 Claude Code, Codex, Antigravity와 내 PC의 오픈 모델을 **한 조직처럼 일하게 하는 Windows 앱**입니다. 목표를 한 번 적으면 최상위 코디네이터가 과제로 나누고, 팀들이 동시에 일하고, 검사를 통과한 결과만 프로젝트에 합칩니다.
 
-*Rakmo is a Windows app that runs Claude Code, Codex and Antigravity as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
+*Rakmo is a Windows app that runs Claude Code, Codex, Antigravity and open models on your own PC as one organisation: a top coordinator splits a goal into tasks, teams work in parallel, and only checked results are merged. The app is available in Korean and English.*
 
 ![Work 첫 화면: 확인할 일과 최근 작업](docs/images/work-home.png)
 
@@ -20,12 +20,13 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 
 | 화면 | 내용 |
 |---|---|
-| Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다 |
+| Chat | AI 하나와 간단히 대화합니다. 파일을 고치거나 명령을 실행하지 않습니다. 내 PC의 모델과 나눈 대화는 PC 밖으로 나가지 않습니다 |
 | Work | 프로젝트마다 목표를 맡깁니다. 여러 작업을 동시에 실행하고, 겹치는 작업은 기다리게 합니다 |
 | 팀 구성하기 | 프리셋에서 시작해 팀, 에이전트, 모델, 컨테이너 사용 여부를 정합니다 |
 | 진행 화면 | 랙이나 그래프로 누가 무엇을 하는지 보고, 원하는 에이전트에게 바로 지시합니다 |
+| 오픈 모델 | 내 PC에 맞는 모델을 추천받아 Ollama로 받고, 팀 작업자나 Chat에서 씁니다 |
 | 남은 사용량 | AI와 계정마다 5시간·주간 한도가 얼마나 남았는지 보여 줍니다 |
-| 업데이트 | 새 버전이 나오면 알리고, 누르면 앱 안에서 받아 설치합니다 |
+| 업데이트 | 새 버전이 나오면 알리고, 누르면 앱 안에서 받아 설치합니다. 에이전트 CLI는 동의하면 작업이 끝난 뒤 자동으로 업데이트합니다 |
 
 ## 설계에서 신경 쓴 점
 
@@ -48,14 +49,16 @@ Rakmo(라크모)는 Claude Code, Codex, Antigravity를 **한 조직처럼 일하
 ## ⚠️ 먼저 읽어 주세요
 
 - **컨테이너 없는 팀은 AI CLI를 권한 확인을 건너뛰는 옵션으로 실행합니다**(`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`). AI가 사용자 계정 권한으로 파일과 명령을 다룹니다. 중요한 파일이 있는 PC에서는 컨테이너 팀을 쓰세요.
+- OpenCode와 Copilot, 로컬 모델은 컨테이너 없는 팀의 작업자로만 쓸 수 있고 비용 한도가 적용되지 않습니다. 작은 모델은 답과 코드가 자주 틀립니다.
 - Chat에서 파일 쓰기는 막지만, Codex는 PC의 파일을 읽을 수 있습니다.
 - Windows에서만 개발하고 시험했습니다. 설치 파일에는 서명이 없어 처음 실행할 때 Windows가 경고할 수 있습니다. 업데이트 파일은 해시로만 확인합니다.
+- CLI 자동 업데이트에 동의하면 npm과 Docker Hub 등에서 새 버전을 확인하고, 각 CLI의 업데이트 명령을 실행합니다. 오픈 모델 화면을 열면 Hugging Face에서 좋아요 수를 읽습니다.
 - 앱은 하루에 한 번 GitHub에서 새 버전이 있는지 확인합니다. 설정에서 끌 수 있고, 사용자나 PC를 구별하는 값은 보내지 않습니다.
 - 알려진 약점은 [`docs/BUGS.md`](docs/BUGS.md)에 모두 적어 두었습니다.
 
 ## 시작하기
 
-필요한 것: Windows 11, git, 로그인한 AI CLI(Claude Code, Codex, Antigravity 가운데 하나 이상). 컨테이너 팀을 쓰려면 Docker Sandboxes(`sbx`)와 빈 메모리 약 10GB(두 팀이면 약 14GB)가 더 필요합니다. 소스에서 실행하려면 Node.js 22.12 이상이 필요합니다.
+필요한 것: Windows 11, git, 로그인한 AI CLI(Claude Code, Codex, Antigravity 가운데 하나 이상). 오픈 모델을 쓰려면 Ollama가, 팀에서 쓰려면 OpenCode도 필요합니다. 컨테이너 팀을 쓰려면 Docker Sandboxes(`sbx`)와 빈 메모리 약 10GB(두 팀이면 약 14GB)가 더 필요합니다. 소스에서 실행하려면 Node.js 22.12 이상이 필요합니다.
 
 ```bash
 npm ci
