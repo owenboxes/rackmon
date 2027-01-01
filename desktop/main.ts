@@ -7,7 +7,8 @@ import {createInterface} from 'node:readline';
 import {navigation,readyMessage,PICK_CHANNEL,THEME_CHANNEL} from './policy.js';
 import {folderPicker} from './folder.js';
 import {Background,keepLoginEntry,loginSetting,macLoginSetting} from './background.js';
-import {dataFolders,guardCommand,runtimeDir,startsHidden,toolPath,words} from './platform.js';
+import {dataFolders,guardCommand,runtimeDir,startPath,startsHidden,words} from './platform.js';
+import {keptServer,realKeeper,watchSandboxes} from './kept.js';
 import {RELEASE_PAGE} from './release-page.js';
 import {prepareDaemon,DaemonPreparation} from './sandboxes.js';
 import {overlay,statusPage,themeReceiver} from './theme.js';
@@ -20,8 +21,8 @@ import {allowQuit} from './update-question.js';
 const mac=process.platform==='darwin',word=words(process.platform);
 const folders=dataFolders(process.platform,process.env,homedir());
 app.setPath('userData',folders.userData);
-// Before anything is started: the backend and sbx take this PATH.
-if(mac)process.env.PATH=toolPath(process.env.PATH,homedir());
+// Before anything is started: the backend, sbx and the installers take this PATH.
+process.env.PATH=startPath(process.platform,process.env.PATH,process.env,homedir());
 // Windows titles message boxes with this name; the data folder above keeps its own.
 app.setName(PRODUCT);
 // The same id as the installer's shortcuts, so the taskbar shows one app.
@@ -191,14 +192,20 @@ else{
   // Only Electron may prepare the daemon; host startup never waits for sbx.
   preparation=new DaemonPreparation(prepareDaemon,available=>{menu();if(!stopping)child?.stdin.write(available?'sandbox-ready\n':'sandbox-pending\n');});
   void preparation.retry();
-  retryTimer=setInterval(()=>{if(!stopping&&!failed&&!preparation?.ready)void preparation?.retry();},60000);retryTimer.unref();
+  // What must outlive the app runs here, outside the guard (kept.ts). The timer waits while set up is at sbx.
+  const setup=watchSandboxes(realKeeper(data));
+  retryTimer=setInterval(()=>{if(!stopping&&!failed&&!preparation?.ready&&!setup.underWay())void preparation?.retry();},60000);retryTimer.unref();
   const readyTimer=setTimeout(()=>{child?.kill();void showFailure();},90000);
   try{
    const guard=guardCommand(process.platform,assets,process.pid,[data,assets,preparation.ready?'sandbox-ready':'sandbox-pending']);
    child=spawn(guard.file,guard.args,{cwd:data,windowsHide:true,stdio:'pipe',detached:guard.detached});
    child.stdin.on('error',()=>{});child.stderr.resume();
    const lines=createInterface({input:child.stdout});
-   lines.on('line',line=>{const url=readyMessage(line);if(url){clearTimeout(readyTimer);origin=url;ready=served=true;menu();void win?.loadURL(url).catch(()=>showFailure());return;}try{const row=JSON.parse(line);if(row.type==='status'){if(Number.isSafeInteger(row.count)&&row.count>=0)background.update(row.count,programIds(row.updating));else background.unknown();menu();statusReceived?.();answers.row(row.held,row.updating);}if(row.type==='sandbox-problem'&&typeof row.active==='boolean'){cleanupProblem=row.active;menu();}if(row.type==='failed'){clearTimeout(readyTimer);void showFailure();}}catch{}});
+   // Once set up has started the daemon, sbx is prepared at once. Not after an installation: set up starts the daemon
+   // itself, and two starts would meet.
+   const kept=keptServer(setup.keep,line=>{if(child?.stdin.writable)child.stdin.write(line+'\n');},
+    (name,result)=>{if(name==='start-sbx'&&'code' in result&&result.code===0)void preparation?.retry();});
+   lines.on('line',line=>{const url=readyMessage(line);if(url){clearTimeout(readyTimer);origin=url;ready=served=true;menu();void win?.loadURL(url).catch(()=>showFailure());return;}try{const row=JSON.parse(line);if(row.type==='run')void kept(row);if(row.type==='status'){if(Number.isSafeInteger(row.count)&&row.count>=0)background.update(row.count,programIds(row.updating));else background.unknown();menu();statusReceived?.();answers.row(row.held,row.updating);}if(row.type==='sandbox-problem'&&typeof row.active==='boolean'){cleanupProblem=row.active;menu();}if(row.type==='failed'){clearTimeout(readyTimer);void showFailure();}}catch{}});
    child.once('error',()=>{clearTimeout(readyTimer);answers.gone();void showFailure();});
    child.once('exit',code=>{clearTimeout(readyTimer);answers.gone();if(updating)return;if(stopping)app.exit(code??1);else void showFailure();});
   }catch{clearTimeout(readyTimer);await showFailure();}

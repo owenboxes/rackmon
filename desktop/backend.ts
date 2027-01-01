@@ -7,18 +7,22 @@ import {Sandbox} from '../backend/sandbox.js';
 import {reportActivity,tryCleanup} from './service-status.js';
 import {readFile,writeFile} from 'node:fs/promises';
 import {reusablePort} from './port.js';
+import {realSystem} from '../backend/setup.js';
+import {keptClient} from './kept.js';
 // stdout is an allowlisted lifecycle protocol. Backend output is never forwarded.
 const send=(row:unknown)=>process.stdout.write(JSON.stringify(row)+'\n');
 const data=resolve(process.argv[2]),assets=resolve(process.argv[3]);
 let sandboxReady=process.argv[4]==='sandbox-ready',inputClosed=false,command:(line:string)=>void=()=>{};
 guardSandboxLaunch(Sandbox.prototype,()=>sandboxReady);
+// Installers and what they leave running are started by the window process: the guard would end them (kept.ts).
+const kept=keptClient(send);
 const input=createInterface({input:process.stdin});
-input.on('line',line=>{if(line==='sandbox-ready')sandboxReady=true;else if(line==='sandbox-pending')sandboxReady=false;else command(line);});
-input.on('close',()=>{inputClosed=true;});
+input.on('line',line=>{if(line==='sandbox-ready')sandboxReady=true;else if(line==='sandbox-pending')sandboxReady=false;else if(!kept.answer(line))command(line);});
+input.on('close',()=>{inputClosed=true;kept.gone();});
 try{
  const portFile=join(data,'desktop-port');
  const port=await reusablePort(await readFile(portFile,'utf8').catch(()=>''));
- const world=await startWorld({port,appData:data,staticRoot:join(assets,'dist'),hookScript:join(assets,'hooks','claude-approval.cjs'),approvalDataRoot:join(data,'approvals'),approvalEndpointRoot:join(data,'endpoint'),dashboardActionsFile:join(data,'dashboard-actions.jsonl'),supervisorRequestsFile:join(data,'supervisor-requests.json')});
+ const world=await startWorld({port,appData:data,setupSystem:realSystem(kept.keep),staticRoot:join(assets,'dist'),hookScript:join(assets,'hooks','claude-approval.cjs'),approvalDataRoot:join(data,'approvals'),approvalEndpointRoot:join(data,'endpoint'),dashboardActionsFile:join(data,'dashboard-actions.jsonl'),supervisorRequestsFile:join(data,'supervisor-requests.json')});
  await writeFile(portFile,new URL(world.url).port).catch(()=>{});
  let closing=false;
  const roots=()=>[data,...world.runtime.projectList().map(p=>join(data,'projects',createHash('sha256').update(p.id).digest('hex')))];

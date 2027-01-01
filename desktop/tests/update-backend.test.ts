@@ -15,7 +15,9 @@ test('f23 backend really runs a host work, stops it and preserves the project an
  const wait=async(ok:()=>boolean)=>{for(let i=0;i<150;i++){if(ok())return;await new Promise(r=>setTimeout(r,100));}throw Error('f23 backend wait: '+JSON.stringify(row));};
  try{
   await mkdir(join(repo,'src'),{recursive:true});await writeFile(join(repo,'src/f23.txt'),'f23\n');
-  for(const args of [['init','-q','-b','main'],['add','src/f23.txt'],['commit','-qm','f23']])await execute('git',['-c','core.hooksPath=/dev/null','-c','user.name=f23','-c','user.email=f23@invalid',...args],{cwd:repo,windowsHide:true});
+  // The name and address are written into this repository only: the app refuses a goal without them, and a new computer
+  // has none of its own.
+  for(const args of [['init','-q','-b','main'],['config','user.name','f23'],['config','user.email','f23@example.invalid'],['add','src/f23.txt'],['commit','-qm','f23']])await execute('git',['-c','core.hooksPath=/dev/null',...args],{cwd:repo,windowsHide:true});
   const bundle=await rolldown({input:resolve('tests/update-backend.ts'),platform:'node',external:['ws','node-pty'],resolve:{extensionAlias:{'.js':['.ts','.js']}}});await bundle.write({dir:runtime,format:'es',preserveModules:true,preserveModulesRoot:resolve('..'),entryFileNames:'[name].mjs'});await bundle.close();
   await cp(resolve('build/runtime/node_modules'),join(runtime,'node_modules'),{recursive:true});await cp(resolve('../config'),join(runtime,'config'),{recursive:true});
   const launch=()=>{row={};child=spawn(process.execPath,[join(runtime,'desktop/tests/update-backend.mjs'),data],{windowsHide:true,stdio:'pipe'});child.stderr!.resume();createInterface({input:child.stdout!}).on('line',line=>{try{row=JSON.parse(line);}catch{}});};

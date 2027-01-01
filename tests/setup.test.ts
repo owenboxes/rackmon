@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer, request} from 'node:http';
 import {posix, win32} from 'node:path';
 import {test, type TestContext} from 'node:test';
+import {keptCommand} from '../desktop/kept.js';
 import {setupFolders, withFolder} from '../backend/platform.js';
 import {createSetup, realSystem, setupRequest, type Setup, type SetupSystem} from '../backend/setup.js';
 
@@ -16,7 +17,9 @@ type Options = Partial<Pc> & {
   install?: {code?: number; found?: boolean; never?: boolean};
   /** What sbx login does. wait: until it is stopped. */
   login?: 'ok' | 'fail' | 'wait';
-  daemonNeedsLogin?: boolean; daemonFails?: boolean; policyFails?: boolean; serves?: boolean; diagnose?: string; odd?: boolean;
+  daemonNeedsLogin?: boolean; daemonFails?: boolean;
+  /** An installer of an earlier run of the app has not ended. */
+  busy?: boolean; policyFails?: boolean; serves?: boolean; diagnose?: string; odd?: boolean;
 };
 
 function pretend(options: Options = {}) {
@@ -77,10 +80,18 @@ function pretend(options: Options = {}) {
       }
       throw Error('unexpected command ' + line);
     },
-    async launch(file, args) {
-      calls.push([name(file), ...args].join(' '));
-      if (options.serves !== false) pc.serving = true;
-      return true;
+    // The same table as the real one decides the file and the arguments.
+    async keep(wanted) {
+      if (options.busy && wanted.startsWith('install-')) return {error: 'busy'};
+      const command = keptCommand(wanted, {platform, env, home, exists: file => files().includes(file)});
+      if (!command) return {error: 'absent'};
+      if (wanted === 'start-ollama') {
+        calls.push([name(command.file), ...command.args].join(' '));
+        if (options.serves !== false) pc.serving = true;
+        return {code: 0};
+      }
+      const code = await system.run(command.file, command.args);
+      return {code};
     },
     signIn(file, args, text) {
       calls.push([name(file), ...args].join(' '));
@@ -112,7 +123,7 @@ test('no system, no setup; and the real one changes nothing under a test', () =>
   assert.throws(() => createSetup(undefined as never), /system/);
   const real = realSystem();
   assert.throws(() => real.run('winget', ['install']), /must not change/);
-  assert.throws(() => real.launch('ollama', ['serve']), /must not change/);
+  assert.throws(() => real.keep('start-ollama'), /must not change/);
   assert.throws(() => real.signIn('sbx', ['login'], () => {}), /must not change/);
 });
 
@@ -252,6 +263,13 @@ test('cancel while installing: the installer goes on, the next step does not sta
   await new Promise(setImmediate);
   assert.equal(fake.calls.length, 1, fake.calls.join('; '));
   assert.deepEqual((await states(setup)).ollama, 'off');
+});
+
+test('an installer still running from before the app was opened again: no second one', async () => {
+  const fake = pretend({busy: true}), setup = createSetup(fake.system, fast);
+  await prepare(setup);
+  assert.deepEqual(await states(setup), {sandboxes: 'missing/timeout', ollama: 'missing/timeout'});
+  assert.deepEqual(fake.calls, []);
 });
 
 test('Ollama that will not start', async () => {
