@@ -9,7 +9,8 @@ import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
   type AccountView, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
-  type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
+  type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView,
+  type AgentUpdatesView} from '../../shared/app-api.js';
 import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
   validateModelId, validatePolicy, type Agent, type ModelPolicy} from '../../shared/model-settings.mjs';
 import {effectiveLimits, validateOrg, type Org, type OrgIssue} from '../../shared/org.mjs';
@@ -314,6 +315,13 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         header: Object.fromEntries(WORK_TYPES.map(workType => [workType, resolveModel({agent: 'claude', workType, policy})])) as ModelSettingsView['next']['header']}};
   }
 
+  // ---- Agent programs, shaped like backend/agent-updates.ts. One of them waits for a program outside the app.
+  let consent: boolean | null = null;
+  const programs: AgentUpdatesView['programs'] = ([['claude', 'Claude Code', '2.1.358', 'claude update'],
+    ['codex', 'Codex', '0.179.0', 'codex update'], ['antigravity', 'Antigravity', '1.6.7', 'agy update']] as const).map(([id, name, version, manual]) =>
+    ({id, name, version, available: id === 'codex' ? '0.180.0' : null, checkedAt: since, status: id === 'codex' ? 'waiting' : 'latest',
+      reason: id === 'codex' ? 'outside' : null, holders: id === 'codex' ? ['codex.exe (Code.exe)'] : [], automatic: true, untested: false, manual}));
+  const agentUpdates = (): AgentUpdatesView => structuredClone({consent, programs});
   const handlers: Handlers = {
     'GET /api/bootstrap': () => ({token, workplace: true}),
     'GET /api/projects': () => ({projects: [...state.values()].map(view)}),
@@ -584,6 +592,16 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     'POST /api/workplace/auth/login': ({body}) => auth('login', body),
     'POST /api/workplace/auth/logout': ({body}) => auth('logout', body),
     'GET /api/workplace/usage-limits': usageLimits,
+    'GET /api/workplace/agent-updates': agentUpdates,
+    'POST /api/workplace/agent-updates': ({body}) => {
+      const input = (body ?? {}) as Record<string, unknown>, program = programs.find(p => p.id === input.id);
+      if (input.action === 'consent' && typeof input.automatic === 'boolean') consent = input.automatic;
+      else if (input.action === 'auto' && program && typeof input.automatic === 'boolean') program.automatic = input.automatic;
+      else if (input.action === 'update' && program) {
+        Object.assign(program, {status: 'updated', version: program.available ?? program.version, available: null, reason: null, holders: []});
+      } else fail(400, 'INVALID', '요청을 확인하세요.');
+      return agentUpdates();
+    },
     'GET /api/workplace/model-settings': modelSettings,
     // Only the per-AI choice, which is what the chat input needs.
     'POST /api/workplace/model-settings': ({body}) => {

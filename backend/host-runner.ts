@@ -9,12 +9,13 @@ import type {Task} from './agent-runner.js';
 import {identifier} from './agent-runner-cli.js';
 import {childEnvironment,discoverProviders,redactTerminal,type Provider} from './runtime.js';
 import {createAsk,type Ask} from './top-agent.js';
+import {cliGate,waitingText} from './agent-updates.js';
 import {toArgs,validateModelId,type Effort} from '../shared/model-settings.mjs';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
 
 export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity';model:string;effort?:Effort;prompt:string};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
-type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string};
+type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string};
 export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
   owner?:{pid:number;start:string};
   changed?:boolean;
@@ -198,7 +199,7 @@ export function createHostRunner(deps:Deps){
     const state:HostState=previous??{host:true,status:'running',agents:all.map(({role,cli,model})=>({role,cli,model})),cursor:0,phase:task.coordinator?'assign':'members',usage:{tokens:0,usd:0,knownUsd:0}};
     const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
     const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
-    const started=Date.now();let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
+    let started=Date.now(),release:(()=>void)|undefined;let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
     const expire=(reason:string)=>{if(j.stopped)return;j.reason=reason;j.stopped=true;j.abort.abort();j.stop=(async()=>{try{await j.ownership;await endTrees(state.agents);}finally{j.askAbort?.abort();}})();void j.stop.catch(()=>{});};
     const budget=()=>{for(const [key,label] of [['tokens','토큰'],['usd','비용']] as const){const cap=task.limits?.[key],used=state.usage[key];if(cap!=null&&(used===null||used>=cap)){state.status='stopped';state.reason=used===null?`${label} 사용량을 알 수 없어 다음 차례를 시작하지 않습니다. 한도를 확인하세요.`:`${label} 한도에 도달했습니다. 한도를 높인 뒤 재개하세요.`;save(task.id,state);return false;}}return true;};
     j.done=(async()=>{let writable=true;
@@ -206,12 +207,18 @@ export function createHostRunner(deps:Deps){
         await unlessStopped(j,recovery);
         if(!budget())return state;
         // Each explicit resume gets fresh task time; token and cost usage above stays cumulative.
-        const taskMs=task.limits?.taskMs===null?null:task.limits?.taskMs??3600000;if(taskMs!==null){deadline=started+taskMs;timer=setTimeout(()=>expire('과제 시간 한도에 도달해 정지했습니다.'),Math.max(0,deadline-Date.now()));}
         const snapshot=await processes();
         if(j.stopped)return state;
         if(previous?.status==='running'&&previous.owner&&snapshot.get(previous.owner.pid)?.start===previous.owner.start&&previous.agents.some(m=>m.pid&&m.start&&snapshot.get(m.pid)?.start===m.start)){writable=false;throw Error('이 과제는 다른 실행기에서 아직 작업 중입니다.');}
-        await endTrees(state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;}
+        await endTrees(state.agents,snapshot);for(const m of state.agents){delete m.pid;delete m.start;delete m.active;delete m.doing;}
         if(j.stopped)return state;
+        // A new task waits as a whole while one of its CLIs is due for an update; its turns then run without waiting.
+        const held=state.agents.filter(m=>cliGate.state(m.cli));
+        if(held.length){for(const m of held){m.active=true;m.doing=waitingText(m.cli);}state.status='running';state.reason=waitingText(held[0].cli);save(task.id,state);}
+        release=await cliGate.task(state.agents.map(m=>m.cli),j.abort.signal);
+        for(const m of held){delete m.active;delete m.doing;}
+        delete state.reason;started=Date.now();
+        const taskMs=task.limits?.taskMs===null?null:task.limits?.taskMs??3600000;if(taskMs!==null){deadline=started+taskMs;timer=setTimeout(()=>expire('과제 시간 한도에 도달해 정지했습니다.'),taskMs);}
         state.status='running';const ownerStart=snapshot.get(process.pid)?.start;if(ownerStart)state.owner={pid:process.pid,start:ownerStart};delete state.reason;state.sessionContinued=!!previous&&state.agents.some(a=>!!a.session);
         if(state.phase==='done'&&previous?.status==='pass'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
         const folder=await unlessStopped(j,typeof deps.folder==='function'?deps.folder(task):task.folder??deps.folder);if(j.stopped)return state;folders.set(task.id,folder);save(task.id,state);
@@ -233,7 +240,9 @@ export function createHostRunner(deps:Deps){
         if(task.requiresChanges!==false&&task.owns.length&&!state.changed)throw Error('수정해야 할 파일에 변경이 없어 완료하지 못했습니다.');
         if(Date.now()>=deadline)expire('과제 시간 한도에 도달해 정지했습니다.');if(j.stopped||!budget())return state;state.status='pass';return state;
       }catch(error){if(!writable)throw error;if(!j.stopped){state.status='failed';state.reason=error instanceof Error&&/^[가-힣 ][가-힣 .]*$/.test(error.message)?error.message:'호스트 작업을 완료하지 못했습니다. CLI와 작업 폴더를 확인하세요.';}return state;}
-      finally{clearTimeout(timer);state.elapsedMs=(state.elapsedMs??0)+Date.now()-started;let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason=j.reason??'사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);}
+      finally{try{for(const m of state.agents){delete m.active;delete m.doing;}clearTimeout(timer);state.elapsedMs=(state.elapsedMs??0)+Date.now()-started;let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason=j.reason??'사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);
+      // Last: the CLI counts as in use until a stopped task's processes are confirmed gone.
+      }finally{release?.();}}
     })();return j.done.then(()=>status(task.id));
   }
   async function stop(id:string){const j=jobs.get(id);if(!j){const s=load(id);if(s.status!=='running'&&s.status!=='waiting')return;await endTrees(s.agents);s.status='stopped';s.reason='사용자가 정지했습니다.';save(id,s);return;}
