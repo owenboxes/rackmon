@@ -5,8 +5,10 @@ import type {AppOrg, AppTeam} from '../../shared/app-api.js';
 import type {Agent, Effort} from '../../shared/model-settings.mjs';
 import type {ModelRow, ModelsView} from '../../shared/models.js';
 import type {Role, RoleKind} from '../../shared/org.mjs';
+import {validatePatch, type PatchIssue} from '../../shared/patch.mjs';
 import type {Lang} from '../i18n/dict.js';
 import {failedMostCoding, isDownloaded} from '../models/logic.js';
+import {isEmpty, remap, toPatch, type PatchTeams, type Wiring} from '../patch/logic.js';
 
 /** The AI a role runs on. '' for model or effort means the default. */
 export type Choice = {agent: Agent; model: string; effort: Effort | ''};
@@ -16,7 +18,8 @@ export type Member = Choice & {key: string; id: string | null; slug: string; nam
 export type TopDraft = Choice & {name: string};
 /** folders is the text box: one folder per line. */
 export type DraftTeam = {key: string; id: string | null; slug: string; name: string; container: boolean; folders: string; members: Member[]};
-export type Draft = {top: TopDraft; teams: DraftTeam[]};
+/** patch: the cables on the back of the rack. Its ends name teams by key. */
+export type Draft = {top: TopDraft; teams: DraftTeam[]; patch: Wiring};
 
 export const EXTRA_AGENTS = ['opencode', 'copilot'] as const;
 export type ExtraAgent = (typeof EXTRA_AGENTS)[number];
@@ -97,7 +100,7 @@ export function readDraft(org: AppOrg | null): Draft {
     key: team.id, id: team.id, slug: team.id.slice(5), name: team.name, container: team.container !== false, folders: team.owns.join('\n'),
     members: rolesOf(team).map(role => ({...read(role), key: role.id, id: role.id, slug: role.id.slice(5),
       coord: role.kind === 'team-coordinator', advisor: role.kind === 'advisor' ? role.agent : null})),
-  }))};
+  })), patch: {modules: tenant?.patch?.modules ?? [], cables: tenant?.patch?.cables ?? []}};
 }
 
 // ---- Editing
@@ -214,6 +217,12 @@ export function check(draft: Draft): Issue[] {
   return issues;
 }
 
+/** What the wiring's rules need of the teams on screen, numbered by key. */
+export const patchTenant = (draft: Draft): PatchTeams => ({teams: draft.teams.map(team => (
+  {id: team.key, owns: parseFolders(team.folders), members: team.members}))});
+export const patchIssues = (draft: Draft): PatchIssue[] =>
+  isEmpty(draft.patch) ? [] : validatePatch(toPatch(draft.patch), patchTenant(draft));
+
 // ---- Saving
 const allowed = (kind: RoleKind, agent: Agent) =>
   isExtraAgent(agent) ? kind === 'worker' : kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity';
@@ -247,6 +256,7 @@ export function applyDraft(org: AppOrg | null, draft: Draft): AppOrg {
     used.add(id.toLowerCase());
     return id;
   }
+  const ids = new Map<string, string>();
   const teams = draft.teams.map(team => {
     const old = team.id === null ? undefined : tenant?.teams.find(t => t.id === team.id);
     const roles = old ? rolesOf(old) : [];
@@ -263,11 +273,14 @@ export function applyDraft(org: AppOrg | null, draft: Draft): AppOrg {
     // A team saved before the switch existed keeps having no key while its switch stays on.
     if (!team.container) next.container = false;
     else if (old && 'container' in old) next.container = true;
+    ids.set(team.key, next.id);
     return next;
   });
   const top = tenant ? roleWith(tenant.topCoordinator, tenant.topCoordinator.id, 'top', draft.top)
     : roleWith(undefined, mint('role', 'top'), 'top', draft.top);
-  const first = {...(tenant ?? {id: mint('tenant', 'main'), name: '메인'}), topCoordinator: top, teams};
+  const first: AppOrg['tenants'][number] = {...(tenant ?? {id: mint('tenant', 'main'), name: '메인'}), topCoordinator: top, teams};
+  if (isEmpty(draft.patch)) delete first.patch;
+  else first.patch = toPatch(remap(draft.patch, ids));
   return {...(org ?? {version: 1 as const}), tenants: [first, ...(org?.tenants.slice(1) ?? [])]};
 }
 
@@ -298,7 +311,7 @@ export function rebase(original: Draft, mine: Draft, latest: Draft): Draft {
     name: pickValue(before.name, team.name, now.name), container: pickValue(before.container, team.container, now.container),
     folders: pickValue(before.folders, team.folders, now.folders),
     members: mergeList(before.members, team.members, now.members, mergeMember)}));
-  return {top: mergeRole(original.top, mine.top, latest.top), teams};
+  return {top: mergeRole(original.top, mine.top, latest.top), teams, patch: pickValue(original.patch, mine.patch, latest.patch)};
 }
 
 /** backend/admission.ts: 6 GB kept free plus 3 GB and 0.7 GB of overhead for each container. */

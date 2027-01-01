@@ -25,6 +25,7 @@ import {words as teamWords} from '../frontend/team/words.js';
 import type {ModelRow, ModelsView} from '../shared/models.js';
 
 const top = (agent: Draft['top']['agent'] = 'claude'): Draft['top'] => ({agent, name: '', model: '', effort: ''});
+const bare: Draft['patch'] = {modules: [], cables: []};
 
 const saved = (): AppOrg => ({version: 1, accounts: [{id: 'account:a', agent: 'claude', label: '하나'}], tenants: [{
   id: 'tenant:main', name: '메인', preset: 'strict', topCoordinator: {id: 'role:top', kind: 'top', agent: 'claude', fallback: ['antigravity']},
@@ -45,7 +46,7 @@ test('reading and saving without an edit changes nothing', () => {
 
 test('every preset saves as a valid organisation with ids the runner accepts, in both languages', () => {
   for (const name of PRESETS) for (const lang of ['ko', 'en'] as const) {
-    const draft = {top: top(), teams: presetDraft(name, lang)};
+    const draft = {top: top(), patch: bare, teams: presetDraft(name, lang)};
     assert.deepEqual(check(draft), [], name);
     const org = applyDraft(null, draft);
     assert.deepEqual(checkOrg(org), [], name);
@@ -110,14 +111,14 @@ test('the rules are reported where they break', () => {
   docs.name = ' ';
   docs.members = [];
   assert.deepEqual(codes(draft), ['teamName', 'noAgent']);
-  assert.deepEqual(codes({top: top('codex'), teams: []}), ['topAgent', 'noTeam']);
+  assert.deepEqual(codes({top: top('codex'), patch: bare, teams: []}), ['topAgent', 'noTeam']);
   // Names are free text, in Korean too, within the server's limits.
   web.members[0]!.name = '  검토 담당 (2차)  ';
-  assert.deepEqual(codes({top: top(), teams: [web]}), []);
+  assert.deepEqual(codes({top: top(), patch: bare, teams: [web]}), []);
   for (const name of ['x'.repeat(81), 'a\tb']) {
     web.members[0]!.name = name;
-    assert.deepEqual(codes({top: top(), teams: [web]}), ['badName'], name);
-    assert.deepEqual(codes({top: {...top(), name}, teams: [{...web, members: web.members.map(m => ({...m, name: ''}))}]}), ['badName']);
+    assert.deepEqual(codes({top: top(), patch: bare, teams: [web]}), ['badName'], name);
+    assert.deepEqual(codes({top: {...top(), name}, patch: bare, teams: [{...web, members: web.members.map(m => ({...m, name: ''}))}]}), ['badName']);
   }
 });
 

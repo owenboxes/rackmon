@@ -1,0 +1,68 @@
+/* The back of the rack: square units, one accent for the cables the user plugged. No screws, metal or shadows. */
+.pt-board{min-width:0}
+.pt-legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px}
+.pt-legend span{display:inline-flex;align-items:center;gap:6px}
+.pt-key{width:10px;height:10px;border:2px solid var(--mute);border-radius:50%}
+.pt-key.result{border-radius:1px;transform:rotate(45deg)}
+.pt-line-key{width:18px;border-top:2px dashed var(--mute);opacity:.7}
+.pt-line-key.plugged{border-top:2px solid var(--on);opacity:1}
+.pt-rack{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 76px;background:var(--field);border:1px solid var(--line);border-radius:12px}
+.pt-unit{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:8px 12px;background:var(--card);border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere;min-width:0}
+.pt-unit.bad{border-color:var(--bad)}
+.pt-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;min-width:0}
+.pt-title .pt-settings{margin-left:auto;align-self:center}
+.pt-more{justify-self:start}
+.pt-pair{display:flex;justify-content:space-between;gap:12px;min-width:0}
+.pt-port{display:flex;align-items:center;gap:6px;min-width:0}
+.pt-port.right{justify-content:flex-end;text-align:right}
+.pt-pair>.pt-port{flex:0 1 auto}
+.pt-label{font-size:12.5px;min-width:0}
+/* The middle of a jack lies on the unit's edge: half of its width, the padding and the border. */
+.pt-jack{position:relative;z-index:2;flex:none;width:28px;height:28px;padding:0;display:grid;place-items:center;border-radius:50%;touch-action:none;cursor:grab}
+.pt-jack:hover{background:none}
+.pt-port.left>.pt-jack{margin-left:-27px}
+.pt-port.right>.pt-jack{margin-right:-27px}
+.pt-jack>span{width:14px;height:14px;border:2px solid var(--mute);border-radius:50%;background:var(--field)}
+.pt-jack.result>span{width:12px;height:12px;border-radius:1px;transform:rotate(45deg)}
+.pt-jack.plugged>span{border-color:var(--on);background:var(--on)}
+.pt-jack:hover>span{border-color:var(--ink)}
+.pt-rack.dragging{cursor:grabbing;user-select:none}
+.pt-jack.from>span{border-color:var(--ink)}
+.pt-jack.lit{background:var(--onbg)}
+.pt-jack.lit>span{border-color:var(--on)}
+.pt-jack.dim{opacity:.22}
+.pt-cables{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden}
+.pt-cable{outline:none}
+.pt-cable path,.pt-drag{fill:none}
+.pt-hit{stroke:transparent;stroke-width:9;pointer-events:stroke;cursor:pointer}
+.pt-wire{stroke:var(--on);stroke-width:2}
+/* A solid muted colour: see-through lines that run together would add up to a dark one. */
+.pt-cable.normal .pt-wire{stroke:color-mix(in srgb,var(--mute) 60%,var(--field));stroke-width:1.5;stroke-dasharray:4 4}
+.pt-cable:is(.chosen,:focus-visible) .pt-wire{stroke:var(--ink);stroke-width:3.5}
+.pt-cable.bad .pt-wire{stroke:var(--bad)}
+.pt-drag{stroke:var(--on);stroke-width:2;stroke-dasharray:2 4}
+.pt-rack.dragging .pt-hit{pointer-events:none}
+.pt-chosen{margin-top:10px;padding:8px 12px;border:1px solid var(--line);border-radius:8px}
+.pt-problem{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;min-width:0}
+.pt-loose{display:grid;gap:6px;margin-top:10px}
+.pt-form,.pt-pick{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.pt-form fieldset{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0;justify-items:start}
+.pt-form legend{padding:0;margin-bottom:6px;font-weight:600}
+.pt-branch{display:grid;gap:4px;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px}
+.pt-branch-head{display:flex;gap:6px}
+.pt-model{display:grid;gap:8px}
+.pt-model>.tm-more{justify-self:start}
+.pt-pick>button{text-align:left}
+@media(prefers-reduced-motion:no-preference){
+  .pt-board,.tm-turned{animation:pt-turn .28s ease-out}
+}
+@keyframes pt-turn{from{transform:perspective(1400px) rotateY(-70deg);opacity:0}to{transform:none;opacity:1}}
+@media(max-width:779px),(max-height:500px){
+  .pt-rack{padding:10px 30px;gap:8px}
+  .pt-unit{padding:8px 10px}
+  .pt-jack{width:44px;height:44px}
+  .pt-port.left>.pt-jack{margin-left:-33px}
+  .pt-port.right>.pt-jack{margin-right:-33px}
+  .pt-port{gap:0}
+  .pt-pair{gap:4px}
+}

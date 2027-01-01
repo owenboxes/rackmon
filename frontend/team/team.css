@@ -8,6 +8,10 @@
 .tm-presets b{display:block}
 .tm-set{border:0;margin:0;padding:0;min-width:0}
 .tm-page-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.tm-head-tools{display:flex;align-items:center;gap:8px;flex:none}
+.tm-flip{font-size:12px;padding:6px 10px}
+.tm-flip[aria-pressed=true]{background:var(--hover);border-color:var(--mute)}
+.tm-lines>.tm-lost{margin:0 0 4px;padding-left:10px;border-left:2px solid var(--mute);color:var(--ink)}
 .tm-view{display:inline-flex;flex:none;border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
 .tm-view button{padding:5px 10px;font-size:12px;border-radius:5px}
 .tm-view [aria-pressed=true]{background:var(--hover);color:var(--ink)}

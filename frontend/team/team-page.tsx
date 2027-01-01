@@ -1,10 +1,11 @@
-// Team builder: presets, then the graph edited in place. Nothing is saved until the rules hold.
+// Team builder: presets, then the graph edited in place. Flipped, the same place shows the wiring (frontend/patch).
+// Teams and wiring are saved together, and nothing is saved until the rules of both hold.
 import {useEffect, useRef, useState} from 'react';
 import type {AgentInfo, AppOrg, OrgView} from '../../shared/app-api.js';
-import type {Agent, Effort} from '../../shared/model-settings.mjs';
+import type {Agent} from '../../shared/model-settings.mjs';
 import type {Fit, ModelRow, ModelsView} from '../../shared/models.js';
 import type {ModelSettingsView, ProviderId} from '../../shared/workplace.js';
-import {blockedBy, modelLabel} from '../chat/logic.js';
+import {blockedBy} from '../chat/logic.js';
 import {aiLetter} from '../core/ai.js';
 import {ApiFailure} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
@@ -12,9 +13,13 @@ import type {Lang} from '../i18n/dict.js';
 import {common} from '../i18n/common.js';
 import {failedMostCoding} from '../models/logic.js';
 import {Button, Confirm, Failed, FolderButton, Select, Switch} from '../ui/index.js';
-import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, effortsFor, EXTRA_AGENTS,
-  isAdvisor, isCodingTeam, isExtraAgent, localModelRow, memoryGB, parseFolders, pickableLocalModels, pickedFolder, presetDraft, PRESETS, readDraft, rebase,
-  roleLabel, setAgent, setCoordinator, setModel, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member, type Preset} from './logic.js';
+import {addClassify, teamCables, withoutTeams} from '../patch/logic.js';
+import {PatchBoard} from '../patch/patch-board.js';
+import {cableName, words as patchWords} from '../patch/words.js';
+import {addFolder, addMember, addTeam, AGENT_NAMES, applyDraft, canUseExtraAgent, check, DEFAULT_GOAL_MODELS, defaultLocalModel, EXTRA_AGENTS,
+  isAdvisor, isCodingTeam, isExtraAgent, localModelRow, memoryGB, parseFolders, patchIssues, pickableLocalModels, pickedFolder, presetDraft, PRESETS, readDraft, rebase,
+  roleLabel, setAgent, setCoordinator, withAgent, type Choice, type Draft, type DraftTeam, type Issue, type Member, type Preset} from './logic.js';
+import {ModelChoice} from './model-choice.js';
 import {Tree} from './tree.js';
 import {useTeamView, ViewSwitch} from './view-switch.js';
 import {words} from './words.js';
@@ -39,6 +44,9 @@ export function TeamPage({projectId}: {projectId: string}) {
   const projects = useResource('projects', async () => (await api.call('GET /api/projects')).projects, event => event.type === 'project');
   const project = projects.data?.find(p => p.id === projectId), name = project?.name ?? '';
   const [layout, setLayout] = useTeamView();
+  const patchText = useWords(patchWords);
+  // null until flipped once, so the front does not turn when the screen opens.
+  const [back, setBack] = useState<boolean | null>(null);
   const [editor, setEditor] = useState<Editor | null>(() => kept.get(projectId) ?? null);
   useEffect(() => {
     const data = view.data;
@@ -48,20 +56,24 @@ export function TeamPage({projectId}: {projectId: string}) {
   useEffect(() => {if (editor?.touched) kept.set(projectId, editor); else kept.delete(projectId);}, [editor, projectId]);
   const leave = () => {kept.delete(projectId); setEditor(null); navigate({view: 'project', project: projectId});};
 
-  return <section data-screen="team" data-project={projectId} data-layout={layout}>
+  return <section data-screen="team" data-project={projectId} data-layout={layout} data-side={back ? 'back' : 'front'}>
     <div className="tm-crumb"><Button onClick={leave} title={name}>{name || shared.projects}</Button>/<span>{t.title}</span></div>
-    <div className="tm-page-head"><h1>{t.title}</h1><ViewSwitch view={layout} setView={setLayout} /></div><div className="mute">{t.intro}</div>
+    <div className="tm-page-head"><h1>{t.title}</h1><div className="tm-head-tools">
+      <Button kind="sec" className="tm-flip" aria-pressed={back === true} disabled={!editor} onClick={() => setBack(!back)}>{patchText.flip}</Button>
+      {!back && <ViewSwitch view={layout} setView={setLayout} />}</div></div>
+    <div className="mute">{t.intro}</div>
     {view.error !== undefined && <Failed error={view.error} retry={() => void view.reload()} />}
-    {editor ? <Builder limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
+    {editor ? <Builder back={back} flip={() => setBack(!back)} limits={view.data?.limits} projectId={projectId} root={project?.rootCwd} editor={editor} setEditor={setEditor} leave={leave} />
       : view.loading && <div className="mute sm" role="status">{shared.loading}</div>}
   </section>;
 }
 
-function Builder({projectId, root, editor, setEditor, leave, limits}:
-  {limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
+function Builder({projectId, root, editor, setEditor, leave, limits, back, flip}:
+  {back: boolean | null; flip(): void; limits: OrgView['limits'] | undefined; projectId: string; root: string | undefined; editor: Editor; setEditor(next: Editor): void; leave(): void}) {
   const {api, lang, snapshot, auth, navigate} = useApp(), t = useWords(words), shared = useWords(common);
-  const {draft} = editor, issues = check(draft);
-  const [asking, setAsking] = useState<{preset: Preset} | {off: string} | null>(null);
+  const {draft} = editor, issues = check(draft), wiringIssues = patchIssues(draft), toFix = issues.length + wiringIssues.length;
+  const patchText = useWords(patchWords);
+  const [asking, setAsking] = useState<{preset: Preset} | {off: string} | {remove: string} | null>(null);
   const [saving, setSaving] = useState(false), [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<'saved' | 'conflict' | null>(null);
   // Teams whose difference was already explained on this visit.
@@ -110,9 +122,21 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
     for (const team of teams) if (!team.container) explained.current.add(team.key);
     setNotice(null);
     setError(null);
-    setEditor({...editor, draft: {...draft, teams}, preset, touched: true, custom: false});
+    // Every team goes, so their cables go too; the dialog names them first.
+    setEditor({...editor, draft: {...draft, teams, patch: withoutTeams(draft.patch, draft.teams.map(x => x.key))}, preset, touched: true, custom: false});
   }
   const replaces = editor.custom || !!editor.org?.tenants[0]?.teams.length;
+  const drop = (key: string) => edit({...draft, teams: draft.teams.filter(x => x.key !== key), patch: withoutTeams(draft.patch, [key])});
+  const removeTeam = (key: string) => {if (teamCables(draft.patch, [key]).length) setAsking({remove: key}); else drop(key);};
+  /** The cables that go with these teams, by name. */
+  function lost(keys: string[]) {
+    const cables = teamCables(draft.patch, keys), name = (id: string) => draft.teams.find(x => x.key === id)?.name;
+    return cables.length > 0 && <>
+      <span>{patchText.loseBody}</span>
+      {cables.map((cable, i) => <span key={i} className="tm-lost">{cableName(draft.patch, cable, lang, name)}</span>)}
+      {cables.some(c => c.from.startsWith('classify:')) && <span>{patchText.loseBranch}</span>}
+    </>;
+  }
   const pick = (preset: Preset) => {if (replaces || preset === 'write') setAsking({preset}); else applyPreset(preset);};
   function toggleContainer(team: DraftTeam, on: boolean) {
     if (on || explained.current.has(team.key)) editTeam({...team, container: on});
@@ -147,10 +171,13 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
 
   const limit = editor.org?.tenants[0]?.limits?.teamsRunning;
   const containers = draft.teams.filter(x => x.container).length, together = Math.min(containers, limit === null ? containers : limit ?? 2);
-  const asked = asking && ('preset' in asking ? asking : draft.teams.find(x => x.key === asking.off));
+  const asked = asking && ('preset' in asking ? asking : draft.teams.find(x => x.key === ('off' in asking ? asking.off : asking.remove)));
   const offLines = <><span>{t.off1}</span><span>{t.off2}</span><span>{t.off3}</span></>;
 
   return <>
+    {back ? <PatchBoard draft={draft} disabled={saving} issues={wiringIssues} onChange={patch => edit({...draft, patch})}
+      models={{catalog: models, local: pickableLocal, agents: current => options(current, ['claude', 'antigravity', 'opencode'])}} />
+    : <div className={back === false ? 'tm-turned' : undefined}>
     <div className="tm-presets" role="group" aria-label={t.presets}>
       {PRESETS.map(preset => <button type="button" key={preset} aria-pressed={editor.preset === preset} disabled={saving} onClick={() => pick(preset)}>
         <b>{t[preset]}</b><span className="mute sm">{t[`${preset}Text`]}</span></button>)}
@@ -170,7 +197,7 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
       </div>} teams={draft.teams.map(team => ({key: team.key, node:
         <TeamBox limits={<LimitValues limits={team.id ? limits?.[team.id] : undefined} members={team.members} />} team={team} teams={draft.teams} root={root}
           onChange={editTeam} onContainer={on => toggleContainer(team, on)} errors={errors}
-          onRemove={() => edit({...draft, teams: draft.teams.filter(x => x.key !== team.key)})}
+          onRemove={() => removeTeam(team.key)}
           agentCard={member => <AgentCard key={member.key} team={team} member={member} onChange={editTeam} errors={errors}
             options={options(member.agent, canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS, extraReasonFor(team, member))}
             models={models} missing={isMissingAgent(member.agent)}
@@ -182,15 +209,22 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
       {usedExtra.length > 0 && <span data-no-commands-note="">{t.noCommandsNote(usedExtra.map(a => AGENT_NAMES[a]).join(', '))}</span>}
       {missingBuiltIn.map(agent => <span key={agent} className="note">{t.missing(AGENT_NAMES[agent])}</span>)}
     </div>
+    </div>}
     {catalog.error !== undefined && <Failed error={catalog.error} retry={() => void catalog.reload()} />}
     <div className="bar tm-foot">
-      <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>
-      <span className="mute sm grow">{together > 0 && t.memory(together, memoryGB(together))}</span>
+      {back ? <Button kind="sec" disabled={saving || draft.patch.modules.length >= 8}
+        onClick={() => edit({...draft, patch: addClassify(draft.patch, lang)})}>{patchText.addModule}</Button>
+        : <Button kind="sec" disabled={saving} onClick={() => edit(addTeam(draft, lang))}>{lang === 'ko' ? t.plugTeam : t.addTeam}</Button>}
+      <span className="mute sm grow">{!back && together > 0 && t.memory(together, memoryGB(together))}</span>
       <Button onClick={leave}>{shared.cancel}</Button>
-      <Button kind="pri" disabled={saving || issues.length > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
+      <Button kind="pri" disabled={saving || toFix > 0} onClick={() => void save()}>{saving ? t.saving : t.save}</Button>
     </div>
     {errors('teams')}
-    <div className="sm mute">{issues.length ? t.toFix(issues.length) : t.nextWork}</div>
+    <div className="sm mute">{toFix ? t.toFix(toFix) : back ? patchText.nextWork : t.nextWork}</div>
+    {!back && wiringIssues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onBack}</span>
+      <Button kind="sec" className="sm" onClick={flip}>{patchText.openBack}</Button></div>}
+    {back && issues.length > 0 && <div className="bar"><span role="alert" className="err sm">{patchText.onFront}</span>
+      <Button kind="sec" className="sm" onClick={flip}>{patchText.openFront}</Button></div>}
     {error !== null && <div><Failed error={error} /><div className="mute sm">{t.keep}</div></div>}
     <div role="status">
       {notice === 'saved' && <div className="bar"><span>{t.saved}</span>
@@ -203,7 +237,10 @@ function Builder({projectId, root, editor, setEditor, leave, limits}:
     {asking && asked && ('preset' in asking
       ? <Confirm title={replaces ? t.replaceTitle : t.offTitle} action={replaces ? t.replace : t.off} onClose={() => setAsking(null)}
           run={async () => applyPreset(asking.preset)}
-          body={<span className="tm-lines">{replaces && <span>{t.replaceBody}</span>}{asking.preset === 'write' && offLines}</span>} />
+          body={<span className="tm-lines">{replaces && <span>{t.replaceBody}</span>}{asking.preset === 'write' && offLines}{lost(draft.teams.map(x => x.key))}</span>} />
+      : 'remove' in asking
+      ? <Confirm title={patchText.loseTitle} action={shared.remove} onClose={() => setAsking(null)}
+          body={<span className="tm-lines">{lost([asking.remove])}</span>} run={async () => drop(asking.remove)} />
       : <Confirm title={t.offTitle} action={t.off} onClose={() => setAsking(null)} body={<span className="tm-lines">{offLines}</span>}
           run={async () => {explained.current.add(asking.off); editTeam({...asked as DraftTeam, container: false});}} />)}
   </>;
@@ -347,32 +384,6 @@ function LocalModelChoice({label, team, member, localModels, error, reload, pick
     </>}
     {warnCoding && chosenRow?.info?.coding && <span className="note sm" data-coding-warn="">{t.codingWarn(chosenRow.info.coding.passed, chosenRow.info.coding.runs)}</span>}
     {error !== undefined && <Failed error={error} retry={reload} />}
-  </>;
-}
-
-/** The model of one role. Effort sits behind a step of its own, and only where the model takes one. */
-function ModelChoice<T extends Choice>({label, choice, catalog, onChange}: {label: string; choice: T; catalog: Models; onChange(next: T): void}) {
-  const t = useWords(words), [open, setOpen] = useState(false);
-  const entries = catalog.filter(c => c.provider === choice.agent && c.modelId !== 'cli');
-  const nameOf = (id: string) => {
-    const entry = entries.find(c => c.modelId === id);
-    return entry ? modelLabel(entry, '') : id;
-  };
-  const list = [{value: '', label: t.defaultModel(nameOf(DEFAULT_GOAL_MODELS[choice.agent]))},
-    ...entries.map(c => ({value: c.modelId, label: nameOf(c.modelId)}))];
-  // What is stored is always shown, also when the catalogue lacks it or did not load.
-  if (choice.model && !list.some(o => o.value === choice.model)) list.push({value: choice.model, label: choice.model});
-  const known = effortsFor(catalog, choice.agent, choice.model);
-  const efforts = choice.effort && !known.includes(choice.effort) ? [...known, choice.effort] : known;
-  return <>
-    <Select label={t.modelOf(label)} value={choice.model} options={list} onChange={model => onChange(setModel(choice, model, catalog))} />
-    {efforts.length > 0 && <>
-      <Button className="sm mute tm-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {t.details}{!open && choice.effort && ` · effort ${choice.effort}`}</Button>
-      {open && <Select label={`${label} effort`} value={choice.effort}
-        options={[{value: '', label: t.defaultEffort}, ...efforts.map(value => ({value, label: 'effort ' + value}))]}
-        onChange={value => onChange({...choice, effort: value as Effort | ''})} />}
-    </>}
   </>;
 }
 
