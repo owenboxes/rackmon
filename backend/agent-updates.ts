@@ -1,0 +1,644 @@
+// Keeps the PC's agent CLIs current with their own update commands (docs/specs/agent-updates.md).
+// The app downloads no installer, never ends a program it did not start, and keeps no output, paths or command lines.
+import {execFile, spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions} from 'node:child_process';
+import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {mkdtemp, readdir, readFile, readlink, rm} from 'node:fs/promises';
+import type {IncomingMessage, ServerResponse} from 'node:http';
+import {homedir, tmpdir} from 'node:os';
+import {basename, delimiter, dirname, join} from 'node:path';
+import {promisify} from 'node:util';
+import type {RuntimeManager} from './runtime.js';
+import {tokenEquals} from './token-compare.js';
+import type {AgentProgramId, AgentProgramReason, AgentProgramStatus, AgentUpdatesView, ErrorCode} from '../shared/app-api.js';
+
+export const PROGRAM_NAMES: Record<AgentProgramId, string> =
+  {claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot'};
+export const waitingText = (cli: AgentProgramId) => `${PROGRAM_NAMES[cli]} 업데이트가 끝나기를 기다립니다.`;
+const refusalText = (cli: AgentProgramId) => `${PROGRAM_NAMES[cli]} 업데이트 때문에 새 작업을 잠시 멈췄어요. 끝난 뒤 다시 시도해 주세요.`;
+
+// ---- Who may use a CLI while it is updated
+/** A task is new work: it waits while an update is due or running. A turn belongs to work already going on (or is a
+ * short call) and waits only while the program is being replaced. An update starts when both have ended. */
+export function createGate() {
+  const draining = new Set<AgentProgramId>(), updating = new Set<AgentProgramId>(), count = new Map<AgentProgramId, number>();
+  const waiting = new Set<() => void>(), watching = new Set<() => void>();
+  const changed = () => {for (const attempt of [...waiting]) attempt(); for (const watch of [...watching]) watch();};
+  const held = (cli: AgentProgramId) => draining.has(cli) || updating.has(cli);
+  const replacing = (cli: AgentProgramId) => updating.has(cli);
+  function take(clis: readonly AgentProgramId[]) {
+    for (const cli of clis) count.set(cli, (count.get(cli) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      for (const cli of clis) count.set(cli, count.get(cli)! - 1);
+      changed();
+    };
+  }
+  /** All of the CLIs at once, so that a waiting task holds none that another task's update needs. */
+  function lease(clis: readonly AgentProgramId[], blocked: (cli: AgentProgramId) => boolean, signal?: AbortSignal) {
+    return new Promise<() => void>((accept, reject) => {
+      const stop = () => {waiting.delete(attempt); reject(Error('업데이트 대기를 멈췄습니다.'));};
+      const attempt = () => {
+        if (!waiting.has(attempt) || clis.some(blocked)) return;
+        waiting.delete(attempt);
+        signal?.removeEventListener('abort', stop);
+        accept(take(clis));
+      };
+      if (signal?.aborted) return stop();
+      signal?.addEventListener('abort', stop, {once: true});
+      waiting.add(attempt);
+      attempt();
+    });
+  }
+  return {
+    task: (clis: readonly AgentProgramId[], signal?: AbortSignal) => lease([...new Set(clis)], held, signal),
+    turn: (cli: AgentProgramId, signal?: AbortSignal) => lease([cli], replacing, signal),
+    tryTask: (cli: AgentProgramId) => held(cli) ? null : take([cli]),
+    tryTurn: (cli: AgentProgramId) => replacing(cli) ? null : take([cli]),
+    state: (cli: AgentProgramId) => updating.has(cli) ? 'updating' as const : draining.has(cli) ? 'draining' as const : null,
+    active: (cli: AgentProgramId) => count.get(cli) ?? 0,
+    /** New tasks of this CLI wait from now on. */
+    drain(cli: AgentProgramId) {draining.add(cli);},
+    open(cli: AgentProgramId) {if (draining.delete(cli)) changed();},
+    /** null while anything uses the CLI. The returned function ends the update. */
+    begin(cli: AgentProgramId) {
+      if ((count.get(cli) ?? 0) > 0 || updating.has(cli)) return null;
+      updating.add(cli);
+      return () => {if (updating.delete(cli)) {draining.delete(cli); changed();}};
+    },
+    watch(listener: () => void) {watching.add(listener); return () => {watching.delete(listener);};},
+  };
+}
+export type Gate = ReturnType<typeof createGate>;
+/** The one gate of this process: team runners and coordinator calls are made in several places. */
+export const cliGate = createGate();
+
+// ---- Running programs
+export type ProcessRow = {pid: number; parent: number; name: string; path: string | null; command: string | null};
+const script = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" +
+  '@(Get-CimInstance Win32_Process|ForEach-Object{[pscustomobject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;' +
+  'name=$_.Name;path=$_.ExecutablePath;command=$_.CommandLine}})|ConvertTo-Json -Compress';
+
+/** Every process of the PC. Throws when the list cannot be read; the caller then counts the program as in use. */
+export async function listProcesses(): Promise<ProcessRow[]> {
+  if (process.platform === 'win32') {
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const {stdout} = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', script],
+      {encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 32 * 2 ** 20});
+    const rows: unknown = JSON.parse(stdout);
+    const text = (value: unknown) => typeof value === 'string' && value ? value : null;
+    return (Array.isArray(rows) ? rows : [rows]).map((row: ProcessRow) => {
+      if (!Number.isSafeInteger(row?.pid) || !Number.isSafeInteger(row.parent) || typeof row.name !== 'string') throw Error('process list');
+      return {pid: row.pid, parent: row.parent, name: row.name, path: text(row.path), command: text(row.command)};
+    });
+  }
+  if (process.platform !== 'linux') throw Error('process list');
+  const rows = await Promise.all((await readdir('/proc')).filter(pid => /^\d+$/.test(pid)).map(async pid => {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const name = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+      const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      return {pid: Number(pid), parent, name, path: await readlink(`/proc/${pid}/exe`).catch(() => null),
+        command: await readFile(`/proc/${pid}/cmdline`, 'utf8').then(value => value.replaceAll('\0', ' ') || null, () => null)};
+    } catch {return null;}
+  }));
+  return rows.filter((row): row is ProcessRow => !!row);
+}
+
+/** files: executables of the program. folders: everything below is the program. names: counted when a process hides
+ * its path. script: a Node program, also found by its folder in a command line. */
+export type Match = {files: string[]; folders: string[]; names: string[]; script?: boolean};
+const normal = (path: string) => path.replace(/[\\/]+/g, '/').toLowerCase();
+function uses({files, folders, names, script: node}: Match, row: ProcessRow) {
+  if (row.path) {
+    const path = normal(row.path);
+    // A renamed running executable keeps its name in front: claude.exe.old.123
+    if (files.some(file => path === normal(file) || path.startsWith(normal(file) + '.')) ||
+        folders.some(folder => path.startsWith(normal(folder) + '/'))) return true;
+  } else if (names.includes(row.name.toLowerCase().replace(/\.exe$/, ''))) return true;
+  if (!node) return false;
+  if (!row.command) return /^node(\.exe)?$/i.test(row.name);
+  const command = normal(row.command);
+  return folders.some(folder => command.includes(normal(folder) + '/'));
+}
+const shells = /^(node|cmd|powershell|pwsh|conhost|openconsole|bash|sh|codex|claude|agy|opencode|copilot)(\.exe)?$/i;
+/** Names of the processes that use the program, as "node.exe (Orca.exe)". outside leaves out the app's own
+ * processes. A list that lacks this process is not complete and throws. */
+export function holders(program: {match: Match}, rows: ProcessRow[], outside = false): string[] {
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  if (!byPid.has(process.pid)) throw Error('incomplete process list');
+  function* ancestors(row: ProcessRow) {
+    for (let at = byPid.get(row.parent), seen = 0; at && seen < 32; at = byPid.get(at.parent), seen++) yield at;
+  }
+  const found = new Set<string>();
+  for (const row of rows) {
+    if (row.pid === process.pid || !uses(program.match, row)) continue;
+    if (outside && [...ancestors(row)].some(at => at.pid === process.pid)) continue;
+    const by = [...ancestors(row)].find(at => !shells.test(at.name));
+    found.add(by ? `${row.name} (${by.name})` : row.name);
+  }
+  return [...found].slice(0, 5);
+}
+
+// ---- Programs
+export type Program = {
+  id: AgentProgramId; name: string;
+  /** How the program is started: an executable, and a script when it runs on Node. */
+  start: {file: string; args: string[]; env?: Record<string, string>};
+  version: string[]; update: string[];
+  /** What a person types to do it. */
+  manual: string;
+  /** true: the update replaces files a running copy uses. false: the new version goes beside them. */
+  inPlace: boolean;
+  match: Match;
+  /** npm package whose latest version is asked. Without it the update command itself is the daily check. */
+  lookup?: string;
+  /** Arguments of an ACP server, asked to answer without calling a model. */
+  connect?: string[];
+  tested?: string;
+};
+type AcpProgram = {file: string; args: string[]};
+const electron = (file: string): Record<string, string> => file === process.execPath && process.versions.electron ? {ELECTRON_RUN_AS_NODE: '1'} : {};
+
+function nodeProgram() {
+  const name = process.platform === 'win32' ? 'node.exe' : 'node';
+  for (const folder of (process.env.PATH ?? '').split(delimiter)) if (folder && existsSync(join(folder, name))) return join(folder, name);
+  return process.execPath;
+}
+/** The installed Claude, Codex and Antigravity CLIs. Programs that are not there are left out. */
+export async function installedPrograms(): Promise<Program[]> {
+  const providers = await (await import('./runtime.js')).discoverProviders();
+  const file = (id: string) => providers.find(provider => provider.id === id)?.file ?? null;
+  const home = homedir(), found: Program[] = [];
+  const claude = file('claude-code');
+  if (claude) found.push({id: 'claude', name: PROGRAM_NAMES.claude, start: {file: claude, args: []}, version: ['--version'],
+    update: ['update'], manual: 'claude update', inPlace: false, lookup: '@anthropic-ai/claude-code',
+    match: {files: [claude], folders: [join(home, '.local', 'share', 'claude', 'versions')], names: ['claude']}});
+  const packages = join(process.env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'npm', 'node_modules', '@openai');
+  const entry = join(packages, 'codex', 'bin', 'codex.js'), native = file('codex');
+  // The npm launcher tells Codex how it was installed, so its update is asked through the launcher.
+  const npm = existsSync(entry);
+  if (npm || native) {
+    const node = nodeProgram();
+    found.push({id: 'codex', name: PROGRAM_NAMES.codex, version: ['--version'], update: ['update'], manual: 'codex update',
+      start: npm ? {file: node, args: [entry], env: electron(node)} : {file: native!, args: []}, inPlace: true, lookup: '@openai/codex',
+      // The desktop app and editor extensions carry their own codex and do not count.
+      match: npm ? {files: [], folders: [join(packages, 'codex'), join(packages, `codex-win32-${process.arch}`)], names: ['codex'], script: true}
+        : {files: [native!], folders: [], names: ['codex']}});
+  }
+  const agy = file('antigravity');
+  if (agy) found.push({id: 'antigravity', name: PROGRAM_NAMES.antigravity, start: {file: agy, args: []}, version: ['--version'],
+    update: ['update'], manual: 'agy update', inPlace: true,
+    match: {files: [agy], folders: basename(dirname(dirname(agy))).toLowerCase() === 'agy' ? [dirname(dirname(agy))] : [], names: ['agy']}});
+  return found;
+}
+/** For the ACP finder of backend/agents.ts: {file: node, args: [npm-loader.js, ...ACP arguments]}. */
+export function copilotProgram({file, args: [entry, ...connect]}: AcpProgram): Program {
+  return {id: 'copilot', name: PROGRAM_NAMES.copilot, start: {file, args: [entry!], env: {...electron(file), COPILOT_AUTO_UPDATE: 'false'}},
+    // No channel argument: it would be saved as a setting.
+    version: ['--no-auto-update', '--version'], update: ['update'], manual: 'copilot update', inPlace: false,
+    lookup: '@github/copilot', connect, tested: '1.0.126',
+    match: {files: [], folders: [dirname(entry!)], names: ['copilot'], script: true}};
+}
+/** For the ACP finder: {file: opencode.exe, args: ['acp']}. winget versions are not npm's, so there is no lookup. */
+export function opencodeProgram({file, args}: AcpProgram): Program {
+  const winget = /[\\/]WinGet[\\/](Packages[\\/][^\\/]+|Links)[\\/]/i.test(file);
+  const method = winget ? ['--method', 'winget'] : [];
+  return {id: 'opencode', name: PROGRAM_NAMES.opencode, start: {file, args: [], env: {OPENCODE_DISABLE_AUTOUPDATE: 'true'}},
+    version: ['--version'], update: ['upgrade', ...method], manual: ['opencode upgrade', ...method].join(' '), inPlace: true,
+    connect: args, tested: '2.7.0',
+    match: {files: [file, join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WinGet', 'Links', 'opencode.exe')],
+      folders: winget ? [dirname(file)] : [], names: ['opencode']}};
+}
+
+// ---- Versions
+const semver = /\b\d+\.\d+\.\d+\b/;
+function newer(left: string, right: string) {
+  const a = left.split('.').map(Number), b = right.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
+  return false;
+}
+/** Asks the public npm registry. Nothing about the user is sent. null: offline or no clear answer. */
+export async function latestVersion(name: string, ask: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const response = await ask(`https://registry.npmjs.org/${name}/latest`,
+      {signal: AbortSignal.timeout(5000), redirect: 'error', credentials: 'omit', headers: {accept: 'application/json'}});
+    if (!response.ok) return null;
+    const text = await response.text();
+    const version = text.length < 2 ** 20 ? (JSON.parse(text) as {version?: unknown}).version : null;
+    return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
+  } catch {return null;}
+}
+
+// ---- Updates
+export type Options = {
+  /** Consent and the last results of this PC. */
+  file: string;
+  programs?: () => Promise<Program[]>;
+  processes?: () => Promise<ProcessRow[]>;
+  gate?: Gate;
+  spawn?: (file: string, args: string[], options: SpawnOptions) => ChildProcess;
+  latest?: (name: string) => Promise<string | null>;
+  /** What the app itself does with a CLI: a chat turn that will end, or an open terminal that may not. */
+  busy?: (cli: AgentProgramId) => 'turn' | 'session' | null;
+  now?: () => Date;
+  timeoutMs?: number; firstMs?: number; everyMs?: number; outsideMs?: number; appMs?: number;
+};
+type Entry = {automatic?: boolean; status?: AgentProgramStatus; reason?: AgentProgramReason | null; checkedAt?: string;
+  tried?: {target: string | null; day: string; failed?: boolean}};
+type Saved = {consent: boolean | null; programs: Partial<Record<AgentProgramId, Entry>>};
+/** An update that is due. target undefined: not looked up yet; null: the command itself finds out. */
+type Pending = {manual: boolean; target?: string | null; next: number; looked?: number; running?: boolean;
+  reason?: AgentProgramReason; holders?: string[]};
+type Blocked = [AgentProgramReason, string[]];
+
+function killTree(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (child.pid !== undefined) {
+    if (process.platform === 'win32') {
+      spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+        {windowsHide: true, timeout: 5000});
+      return;
+    }
+    try {process.kill(-child.pid, 'SIGKILL'); return;} catch {}
+  }
+  child.kill('SIGKILL');
+}
+
+export function createAgentUpdates({file, programs = installedPrograms, processes = listProcesses, gate = cliGate, spawn, latest = latestVersion,
+  busy = () => null, now = () => new Date(), timeoutMs = 15 * 60000, firstMs = 60000, everyMs = 4 * 3600000, outsideMs = 60000,
+  appMs = 2000}: Options) {
+  const pending = new Map<AgentProgramId, Pending>();
+  const versions = new Map<AgentProgramId, {value: string | null; at: number; reading?: Promise<string | null>}>();
+  const closers = new Set<() => void>();
+  let closed = false, queue = Promise.resolve(), checks = Promise.resolve();
+  let retry: ReturnType<typeof setTimeout> | undefined, first: ReturnType<typeof setTimeout> | undefined, every: ReturnType<typeof setInterval> | undefined;
+
+  const saved: Saved = {consent: null, programs: {}};
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof value?.consent === 'boolean') saved.consent = value.consent;
+    if (value?.programs && typeof value.programs === 'object') saved.programs = value.programs;
+  } catch { /* Missing or damaged: not asked yet. */ }
+  const entry = (id: AgentProgramId) => saved.programs[id] ??= {};
+  const save = () => {
+    mkdirSync(dirname(file), {recursive: true, mode: 0o700});
+    writeFileSync(file + '.tmp', JSON.stringify(saved), {mode: 0o600, flush: true});
+    renameSync(file + '.tmp', file);
+  };
+  // Nobody watched the end of an update the last run left behind.
+  for (const item of Object.values(saved.programs)) if (item?.status === 'updating') Object.assign(item, {status: 'unknown', reason: 'restart'});
+  const today = () => {const date = now(); return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`.replace(/-(\d)(?!\d)/g, '-0$1');};
+
+  /** No shell, no window, closed input, limited time, and at most 4 KiB read. */
+  async function execute(program: Program, args: string[], {time, read}: {time: number; read?: boolean}) {
+    type Result = {code: number | null; text: string; why?: 'start' | 'timeout' | 'closed'};
+    const none = (why: Result['why']): Result => ({code: null, text: '', why});
+    // A test that hands in no spawner must never update a CLI that is really installed.
+    if (!read && !spawn && process.env.NODE_TEST_CONTEXT) return none('start');
+    const {childEnvironment} = await import('./runtime.js');
+    // An empty folder: a command looked up from here finds nothing that was put there.
+    const cwd = await mkdtemp(join(tmpdir(), 'aw-update-'));
+    const discard = () => void rm(cwd, {recursive: true, force: true, maxRetries: 5}).catch(() => {});
+    if (closed) {discard(); return none('closed');}
+    return new Promise<Result>(done => {
+      let text = '', why: Result['why'], over = false, child: ChildProcess;
+      let fallback: ReturnType<typeof setTimeout> | undefined;
+      try {
+        child = (spawn ?? nodeSpawn)(program.start.file, [...program.start.args, ...args], {cwd, shell: false, windowsHide: true,
+          env: {...childEnvironment(), ...program.start.env}, stdio: ['ignore', read ? 'pipe' : 'ignore', 'ignore'],
+          detached: process.platform !== 'win32'});
+      } catch {discard(); return done(none('start'));}
+      const finish = (code: number | null) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer); clearTimeout(fallback);
+        closers.delete(leave);
+        if (why !== 'closed') discard();
+        done({code, text, why});
+      };
+      // Ending an installer half way can break the program, so an update is left to finish when the app closes.
+      const leave = () => {why = 'closed'; if (read) killTree(child); child.unref(); finish(null);};
+      const timer = setTimeout(() => {why = 'timeout'; killTree(child); fallback = setTimeout(() => finish(null), 5000);}, time);
+      closers.add(leave);
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {if (text.length < 4096) text += chunk.slice(0, 4096 - text.length);});
+      child.stdout?.on('error', () => {});
+      child.once('error', () => {why ??= 'start'; finish(null);});
+      child.once('close', finish);
+    });
+  }
+  /** One initialize message of ACP: the program answers without a model. */
+  async function connects(program: Program) {
+    const {childEnvironment} = await import('./runtime.js');
+    return new Promise<boolean>(done => {
+      let text = '', answered = false, child: ChildProcess;
+      try {
+        child = (spawn ?? nodeSpawn)(program.start.file, [...program.start.args, ...program.connect!], {shell: false, windowsHide: true,
+          cwd: tmpdir(), env: {...childEnvironment(), ...program.start.env}, stdio: ['pipe', 'pipe', 'ignore'],
+          detached: process.platform !== 'win32'});
+      } catch {return done(false);}
+      const end = () => {killTree(child);};
+      const timer = setTimeout(end, 20000);
+      closers.add(end);
+      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+        if (answered || (text += chunk).length > 65536) return end();
+        for (const line of text.split('\n').slice(0, -1)) {
+          try {const message = JSON.parse(line); if (message?.id === 1 && message.result) answered = true;} catch {}
+        }
+        if (answered) end();
+      });
+      for (const stream of [child.stdin!, child.stdout!]) stream.on('error', () => {});
+      child.once('error', () => {});
+      child.once('close', () => {clearTimeout(timer); closers.delete(end); done(answered);});
+      child.stdin!.write(JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: 1, clientCapabilities: {}}}) + '\n');
+    });
+  }
+  /** The version the program says it has; null when it does not run. Kept for a minute unless fresh. */
+  async function version(program: Program, fresh: boolean): Promise<string | null> {
+    let known = versions.get(program.id);
+    if (!fresh && known && !known.reading && Date.now() - known.at < 60000) return known.value;
+    if (known?.reading) {
+      const value = await known.reading;
+      if (!fresh) return value;
+    }
+    const reading = execute(program, program.version, {time: 15000, read: true})
+      .then(result => result.code === 0 && !result.why ? semver.exec(result.text)?.[0] ?? null : null, () => null);
+    versions.set(program.id, known = {value: known?.value ?? null, at: 0, reading});
+    const value = await reading;
+    versions.set(program.id, {value, at: Date.now()});
+    return value;
+  }
+
+  /** null: nothing is in the way. */
+  async function look(program: Program, outside: boolean): Promise<Blocked | null> {
+    try {
+      const found = holders(program, await processes(), outside);
+      return found.length ? ['outside', found] : null;
+    } catch {return ['process-list', []];}
+  }
+  function wait(id: AgentProgramId, item: Pending, [reason, found]: Blocked) {
+    if (closed) return;
+    item.reason = reason;
+    item.holders = found;
+    item.next = Date.now() + (reason === 'app-task' ? appMs : outsideMs);
+    // Only work that is sure to end holds new tasks back.
+    if (reason !== 'app-task') gate.open(id);
+    entry(id).checkedAt = now().toISOString();
+    save();
+  }
+  async function apply(program: Program, item: Pending) {
+    const {id} = program, before = await version(program, true);
+    // Read again right before the start.
+    const blocked = program.inPlace ? await look(program, false) : null;
+    if (blocked) return wait(id, item, blocked);
+    if (busy(id) === 'session') return wait(id, item, ['app-session', []]);
+    if (closed) return;
+    const state = entry(id), target = item.target ?? null;
+    Object.assign(state, {status: 'updating', reason: null, tried: {target, day: today()}});
+    // Kept before the start, so that a restart does not repeat it today. Without the note there is no update.
+    save();
+    const result = await execute(program, program.update, {time: timeoutMs});
+    if (closed || result.why === 'closed') return;
+    const after = result.why === 'start' ? before : await version(program, true);
+    const reason: AgentProgramReason | null = result.why ? result.why : result.code !== 0 ? 'exit' : after === null ? 'version'
+      : program.connect && !await connects(program) ? 'connect' : null;
+    if (closed) return;
+    Object.assign(state, {reason, checkedAt: now().toISOString(),
+      status: reason === 'timeout' ? 'unknown' : reason ? 'failed' : before !== after ? 'updated' : 'latest'});
+    if (reason) state.tried!.failed = true;
+    pending.delete(id);
+    save();
+  }
+  async function attempt(id: AgentProgramId) {
+    const item = pending.get(id);
+    if (!item || Date.now() < item.next) return;
+    const program = (await programs()).find(value => value.id === id);
+    if (!program || !item.manual && (saved.consent !== true || entry(id).automatic === false)) {
+      pending.delete(id);
+      return gate.open(id);
+    }
+    if (item.target === undefined) item.target = program.lookup ? await latest(program.lookup) : null;
+    // A program outside the app may never close: look for it before holding any task back.
+    if (program.inPlace && (gate.state(id) !== 'draining' || Date.now() - (item.looked ?? 0) >= outsideMs)) {
+      const blocked = await look(program, true);
+      item.looked = Date.now();
+      // Switched off or closed while looking: nothing may be held for it any more.
+      if (closed || pending.get(id) !== item) return;
+      if (blocked) return wait(id, item, blocked);
+    }
+    if (closed || pending.get(id) !== item) return;
+    const app = busy(id);
+    if (app === 'session') return wait(id, item, ['app-session', []]);
+    gate.drain(id);
+    const release = app ? null : gate.begin(id);
+    if (!release) return wait(id, item, ['app-task', []]);
+    item.running = true;
+    try {await apply(program, item);}
+    finally {item.running = false; release();}
+  }
+  function schedule() {
+    clearTimeout(retry);
+    if (closed || !pending.size) return;
+    const next = Math.min(...[...pending.values()].map(item => item.next));
+    retry = setTimeout(() => void pump(), Math.max(1, next - Date.now()));
+    retry.unref();
+  }
+  /** One program at a time. */
+  function pump() {
+    return queue = queue.then(async () => {
+      for (const id of [...pending.keys()]) {
+        if (closed) return;
+        try {await attempt(id);}
+        catch {
+          pending.delete(id);
+          gate.open(id);
+          Object.assign(entry(id), {status: 'failed', reason: 'start'});
+          try {save();} catch {}
+        }
+      }
+      schedule();
+    });
+  }
+  async function lookForNew() {
+    if (closed || saved.consent !== true) return;
+    for (const program of await programs()) {
+      const {id} = program, state = entry(id);
+      if (state.automatic === false || pending.has(id)) continue;
+      let target: string | null = null;
+      if (program.lookup) {
+        target = await latest(program.lookup);
+        const current = target && await version(program, true);
+        if (closed) return;
+        if (!target || !current) continue;
+        state.checkedAt = now().toISOString();
+        const due = newer(target, current);
+        if (!due && state.status !== 'updated') Object.assign(state, {status: 'latest', reason: null});
+        save();
+        // A version that failed is not tried again; one that did not arrive is tried once a day.
+        if (!due || state.tried?.target === target && (state.tried.failed || state.tried.day === today())) continue;
+      } else if (state.tried?.day === today()) continue;
+      if (closed) return;
+      if (!pending.has(id)) pending.set(id, {manual: false, target, next: 0});
+    }
+    await pump();
+  }
+  const check = () => checks = checks.then(lookForNew).catch(() => {});
+
+  const unwatch = gate.watch(() => {
+    const ready = [...pending].filter(([id, item]) => item.reason === 'app-task' && !item.running && !gate.active(id));
+    if (!ready.length) return;
+    for (const [, item] of ready) {item.reason = undefined; item.next = 0;}
+    void pump();
+  });
+
+  return {
+    check,
+    ids: async () => (await programs()).map(program => program.id),
+    async view(): Promise<AgentUpdatesView> {
+      return {consent: saved.consent, programs: await Promise.all((await programs()).map(async program => {
+        const {id} = program, state = saved.programs[id] ?? {};
+        // The program is not started while it is being replaced.
+        const current = pending.get(id)?.running ? versions.get(id)?.value ?? null : await version(program, false);
+        const item = pending.get(id);
+        return {id, name: program.name, version: current, available: item?.target ?? null, checkedAt: state.checkedAt ?? null,
+          status: item ? item.running ? 'updating' as const : 'waiting' as const : state.status ?? 'unchecked',
+          reason: item ? item.running ? null : item.reason ?? null : state.reason ?? null,
+          holders: item && !item.running ? item.holders ?? [] : [], automatic: state.automatic !== false,
+          untested: !!(program.tested && current && current !== program.tested), manual: program.manual};
+      }))};
+    },
+    async consent(automatic: boolean) {
+      saved.consent = automatic;
+      save();
+      if (automatic) {void check(); return;}
+      for (const [id, item] of pending) if (!item.manual && !item.running) {pending.delete(id); gate.open(id);}
+    },
+    async automatic(id: AgentProgramId, automatic: boolean) {
+      entry(id).automatic = automatic;
+      save();
+      const item = pending.get(id);
+      if (!automatic && item && !item.manual && !item.running) {pending.delete(id); gate.open(id);}
+    },
+    /** "지금 업데이트": no consent is needed, and the same waiting applies. */
+    update(id: AgentProgramId): Promise<void> {
+      if (closed) return Promise.resolve();
+      const item = pending.get(id);
+      if (item) Object.assign(item, {manual: true, next: 0});
+      else pending.set(id, {manual: true, next: 0});
+      return pump();
+    },
+    start() {
+      if (closed || every) return;
+      first = setTimeout(() => void check(), firstMs);
+      every = setInterval(() => void check(), everyMs);
+      first.unref(); every.unref();
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(retry); clearTimeout(first); clearInterval(every);
+      unwatch();
+      for (const id of pending.keys()) gate.open(id);
+      let left = false;
+      for (const state of Object.values(saved.programs)) {
+        if (state?.status === 'updating') {Object.assign(state, {status: 'unknown', reason: 'closed'}); left = true;}
+      }
+      if (left) try {save();} catch {}
+      for (const end of [...closers]) end();
+    },
+  };
+}
+export type AgentUpdates = ReturnType<typeof createAgentUpdates>;
+
+// ---- Wiring into the app
+const CLI_OF: Record<string, AgentProgramId> = {'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity'};
+const PROVIDER_OF: Partial<Record<AgentProgramId, string>> = {claude: 'claude-code', codex: 'codex', antigravity: 'antigravity'};
+
+export function appSessions(runtime: Pick<RuntimeManager, 'snapshot'>) {
+  return (id: AgentProgramId) => {
+    let turn = false;
+    for (const terminal of runtime.snapshot().terminals) {
+      if (terminal.provider !== PROVIDER_OF[id] || terminal.state !== 'running') continue;
+      if (terminal.kind !== 'chat') return 'session' as const;
+      turn ||= terminal.activity === 'busy';
+    }
+    return turn ? 'turn' as const : null;
+  };
+}
+
+type Method = (...args: any[]) => any;
+/** Puts the gate in front of the calls of the runtime that start a CLI. A new chat or terminal waits like a task and
+ * is told why; a message in an open chat waits only while the program is being replaced. */
+export function guardRuntime(runtime: RuntimeManager, gate: Gate = cliGate) {
+  const desk = (id: unknown) => runtime.snapshot().desks.find(value => value.id === id)?.provider;
+  function guard(target: any, name: string, kind: 'task' | 'turn', providers: (...args: any[]) => unknown[], async: boolean) {
+    const original: Method | undefined = target?.[name];
+    if (typeof original !== 'function') return;
+    target[name] = (...args: any[]) => {
+      const releases: (() => void)[] = [], end = () => {for (const release of releases) release();};
+      for (const provider of providers(...args)) {
+        const cli = CLI_OF[String(provider)];
+        if (!cli) continue;
+        const release = kind === 'task' ? gate.tryTask(cli) : gate.tryTurn(cli);
+        if (release) {releases.push(release); continue;}
+        end();
+        const error = Error(refusalText(cli));
+        if (async) return Promise.reject(error);
+        throw error;
+      }
+      let result: any;
+      try {result = original.apply(target, args);} catch (error) {end(); throw error;}
+      if (typeof result?.then === 'function') return result.finally(end);
+      end();
+      return result;
+    };
+  }
+  const claude = () => ['claude-code'];
+  guard(runtime, 'launch', 'task', input => [input?.provider], true);
+  guard(runtime, 'create', 'task', input => Array.isArray(input?.members) ? input.members.map((member: any) => member?.provider) : [], true);
+  guard(runtime, 'reopen', 'task', input => [desk(input?.deskId)], true);
+  guard(runtime, 'startChat', 'task', claude, true);
+  guard(runtime, 'startDeskChat', 'task', input => [desk(input?.deskId)], true);
+  guard(runtime, 'sendChat', 'turn', claude, false);
+  guard(runtime, 'sendDeskChat', 'turn', input => [desk(input?.deskId)], false);
+  guard((runtime as any).onboarding, 'auth', 'turn', provider => [provider], true);
+  // Reading Codex's usage starts Codex. During its update the kept reading is shown.
+  const read: Method | undefined = (runtime as any).usageLimits;
+  if (typeof read === 'function') (runtime as any).usageLimits = async (refresh: boolean) => {
+    const release = refresh ? gate.tryTurn('codex') : null;
+    try {return await read.call(runtime, !!release);}
+    finally {release?.();}
+  };
+}
+
+/** GET and POST /api/workplace/agent-updates. */
+export async function agentUpdatesRequest(req: IncomingMessage, res: ServerResponse, token: string, updates: AgentUpdates | undefined) {
+  const reply = (status: number, value: unknown) => {res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value));};
+  const refuse = (status: number, code: ErrorCode, error: string) => reply(status, {error, code});
+  try {
+    const origin = `http://${req.headers.host}`;
+    if (!tokenEquals(req.headers['x-agent-world-token'], token) || req.headers.origin && req.headers.origin !== origin ||
+        req.method !== 'GET' && req.headers.origin !== origin) return refuse(403, 'FORBIDDEN', '허용되지 않은 요청입니다.');
+    if (!updates) return refuse(404, 'NOT_FOUND', '에이전트 프로그램 설정을 사용할 수 없어요.');
+    if (req.method === 'GET') return reply(200, await updates.view());
+    if (req.method !== 'POST') return refuse(405, 'METHOD', '허용되지 않은 메서드입니다.');
+    if (!req.headers['content-type']?.startsWith('application/json')) return refuse(415, 'CONTENT_TYPE', 'JSON만 허용합니다.');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {if ((size += chunk.length) <= 4096) chunks.push(chunk as Buffer);}
+    if (size > 4096) return refuse(413, 'TOO_LARGE', '요청이 너무 큽니다.');
+    let body: any;
+    try {body = JSON.parse(Buffer.concat(chunks).toString('utf8'));} catch {}
+    const keys = body && typeof body === 'object' ? Object.keys(body).sort().join() : '';
+    const known = async () => (await updates.ids()).includes(body.id);
+    if (keys === 'action,automatic' && body.action === 'consent' && typeof body.automatic === 'boolean') await updates.consent(body.automatic);
+    else if (keys === 'action,automatic,id' && body.action === 'auto' && typeof body.automatic === 'boolean' && await known()) {
+      await updates.automatic(body.id, body.automatic);
+    } else if (keys === 'action,id' && body.action === 'update' && await known()) void updates.update(body.id);
+    else return refuse(400, 'INVALID', '요청을 확인하세요.');
+    return reply(200, await updates.view());
+  } catch {
+    if (!res.headersSent) refuse(500, 'INTERNAL', '에이전트 프로그램을 확인하지 못했어요.');
+  }
+}

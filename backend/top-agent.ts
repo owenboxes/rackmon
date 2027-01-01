@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DEFAULT_MODELS, EFFORTS, resolve, validateModelId, type Effort, type ModelPolicy} from '../shared/model-settings.mjs';
 import {normalizeUsage, positive, row, type Usage} from '../shared/run-usage.mjs';
+import {cliGate} from './agent-updates.js';
 
 type Cli = 'claude' | 'antigravity';
 export type Models = Record<'claude' | 'codex' | 'antigravity', string>;
@@ -129,7 +130,16 @@ function agyAnswer(output: string, schema: object) {
     session: typeof envelope.conversation_id === 'string' ? envelope.conversation_id : undefined};
 }
 
-export function createAsk({spawn = nodeSpawn, executable = installed, env, timeoutMs = 300000, signal}: Options = {}): Ask {
+/** A call waits while its CLI is being replaced; its time limit starts after that. */
+export function createAsk(options: Options = {}): Ask {
+  const ask = askCli(options);
+  return async (who, prompt, schema) => {
+    let release: () => void;
+    try {release = await cliGate.turn(who.cli, options.signal);} catch {return failure('앱이 종료되는 중입니다.');}
+    try {return await ask(who, prompt, schema);} finally {release();}
+  };
+}
+function askCli({spawn = nodeSpawn, executable = installed, env, timeoutMs = 300000, signal}: Options): Ask {
   return async (who, prompt, schema) => {
     const {cli, model, effort} = who;
     if (cli !== 'claude' && cli !== 'antigravity') return failure('최상위 코디네이터는 Claude나 Antigravity만 맡을 수 있습니다.');

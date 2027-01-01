@@ -25,6 +25,7 @@ import { claudeTokenRoot, codexTokenRoot } from './pty-token-records.js';
 import { writeUsageSnapshot } from './usage-snapshot.js';
 import { aiUsage, keepPcReadings, usageStore } from './account-usage.js';
 import { readLogos } from './logos.js';
+import {agentUpdatesRequest,appSessions,createAgentUpdates,guardRuntime,type AgentUpdates} from './agent-updates.js';
 import { projectData } from './project-api.js';
 import type { SessionHistoryAgent } from '../shared/session-history.js';
 import type { Desk } from '../shared/workplace.js';
@@ -53,6 +54,7 @@ function deskHistoryTarget(runtime: RuntimeManager, desk: Desk | undefined, sess
 export interface Options extends Partial<SupervisorActionsOptions> { store: WorldStore; teams?:TeamApi; projects?:ProjectApi; models?:LocalModels;
   runtime?:RuntimeManager; staticRoot?:string; supervisorRequestsFile?:string; userApproval?:UserApproval; approvalDataRoot?:string; approvalEndpointRoot?:string; devMiddleware?: (req: any, res: any, next: () => void) => void;
   sessionHistoryRoots?: {claude?: string; codex?: string};
+  agentUpdates?: AgentUpdates;
 }
 export interface SupervisorHandle {
   state:SupervisorState; actions:SupervisorActions|null; requests:SupervisorRequests|null;
@@ -65,7 +67,7 @@ function scopedFile(file:string,projectId:string|null){
   if(!validProjectId(projectId))throw Error('Invalid project');
   return join(dirname(file),'projects',projectId,basename(file));
 }
-export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models }: Options): WorldServer {
+export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supervisorDir,supervisorDispatchFile,supervisorNodePath,dashboardActionsFile,supervisorRequestsFile,projectRoot,userApproval:providedApproval,approvalDataRoot,approvalEndpointRoot,errorLog,sessionHistoryRoots,teams,projects,models,agentUpdates }: Options): WorldServer {
   const token = randomBytes(32).toString('hex');
   const configuredRoots = sessionHistoryRoots ?? {claude: claudeTokenRoot(process.env), codex: codexTokenRoot(process.env)};
   const historyRoots = {claude: configuredRoots.claude, codex: configuredRoots.codex};
@@ -263,6 +265,8 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
   // The app data folder is where the runtime keeps its own settings; team runners keep account readings there too.
   const appData=runtime?.modelSettings&&dirname(runtime.modelSettings.file);
   const usage=appData?usageStore(appData):undefined;
+  const updates=agentUpdates??(runtime&&appData?createAgentUpdates({file:join(appData,'agent-updates.json'),busy:appSessions(runtime)}):undefined);
+  if(runtime)guardRuntime(runtime);
   const readAiUsage=runtime&&appData&&usage?async()=>{
     await keepPcReadings(runtime,usage);
     return aiUsage(runtime,usage,runtime.projectList().map(project=>{
@@ -480,6 +484,8 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
         if(req.method!=='GET'){res.setHeader('Allow','GET');return json(405,{error:'GET 요청이 필요해요.'});}
         return json(200,{logos:appData?await readLogos(join(appData,'logos')):{}});
       }
+      // Also before runtimeRequest.
+      if(supervisorPath==='/api/workplace/agent-updates'){await agentUpdatesRequest(req,res,token,updates);return;}
       let runtimePath=path;
       if(supervisorPath==='/api/supervisor/usage'||supervisorPath==='/api/workplace/usage-limits'){
         if(!tokenEquals(req.headers['x-agent-world-token'],token))return json(403,{error:'전달 연결을 다시 확인해 주세요.'});
@@ -550,11 +556,12 @@ export function createWorldServer({ store, devMiddleware,runtime,staticRoot,supe
       void refreshUsageSnapshot();
     });
   }
+  server.once('listening',()=>{if(!closed)updates?.start();});
   const close=server.close;
   const shutdown=()=>{
     closed=true;runtime?.events.off('change',onRuntimeChange);runtime?.events.off('change',keepUsage);void teams?.close();void projects?.close();void models?.close();
     for(const resource of resources.values()){resource.actions.close();stopSupervisorPoll(resource);}
-    stopUsageSnapshot();eventClients.clear();
+    stopUsageSnapshot();updates?.close();eventClients.clear();
   };
   server.close=function(callback) {shutdown();return close.call(this,callback);};
   server.on('close',shutdown);

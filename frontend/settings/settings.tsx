@@ -16,6 +16,7 @@ import {words as usageWords} from '../usage/words.js';
 import {SignIn} from './sign-in.js';
 import {words} from './words.js';
 import {UpdateSettings} from './updates.js';
+import {AgentUpdateSettings} from './agent-updates.js';
 
 export function Settings() {
   const {api, lang, setLang, theme, setTheme, snapshot, auth} = useApp(), t = useWords(words), shared = useWords(common);
@@ -85,6 +86,7 @@ export function Settings() {
         }))}
       </div>}
     </div>
+    <AgentUpdateSettings />
     <UpdateSettings />
     {leaving && <Confirm title={t.signOutTitle(AI_NAMES[leaving])} body={t.signOutBody} action={t.signOut}
       run={() => signOut(leaving)} onClose={() => setLeaving(null)} />}

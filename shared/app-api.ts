@@ -121,6 +121,21 @@ export type UsageLimitsView = {codex: UsageSource; claude?: UsageSource; 'agy-ge
 export type AuthTerminalMessage = {type: 'output'; data: string} | {type: 'exit'} | {type: 'error'; message: string};
 export type AuthTerminalInput = {type: 'input'; data: string} | {type: 'resize'; cols: number; rows: number};
 
+// ---- Agent programs (docs/specs/agent-updates.md): the CLIs on this PC and their updates. No paths are sent.
+export type AgentProgramId = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'copilot';
+export type AgentProgramStatus = 'unchecked' | 'latest' | 'waiting' | 'updating' | 'updated' | 'failed' | 'unknown';
+/** Why it waits, or why it failed or ended unknown. */
+export type AgentProgramReason = 'app-task' | 'app-session' | 'outside' | 'process-list'
+  | 'exit' | 'version' | 'connect' | 'start' | 'timeout' | 'closed' | 'restart';
+/** available: the newer version that waits. holders: names of the outside programs that use it. */
+export type AgentProgramView = {id: AgentProgramId; name: string; version: string | null; available: string | null;
+  checkedAt: string | null; status: AgentProgramStatus; reason: AgentProgramReason | null; holders: string[];
+  automatic: boolean; untested: boolean; manual: string};
+/** consent null: not asked yet, so nothing happens by itself. */
+export type AgentUpdatesView = {consent: boolean | null; programs: AgentProgramView[]};
+export type AgentUpdatesAction = {action: 'consent'; automatic: boolean}
+  | {action: 'auto'; id: AgentProgramId; automatic: boolean} | {action: 'update'; id: AgentProgramId};
+
 // ---- Errors. Upper case like the conversation API, whose codes are included.
 export const ERROR_CODES = [
   'FORBIDDEN', 'INVALID', 'NOT_FOUND', 'METHOD', 'CONTENT_TYPE', 'TOO_LARGE', 'BUSY', 'INTERNAL',
@@ -194,6 +209,8 @@ export interface ApiMap {
   'POST /api/models/test': Route<{model: string}, {ok: true}>;
   /** 409 IN_USE while a team uses it, unless confirmed is true. */
   'POST /api/models/delete': Route<{model: string; confirmed?: boolean}, {ok: true}>;
+  'GET /api/workplace/agent-updates': Route<null, AgentUpdatesView>;
+  'POST /api/workplace/agent-updates': Route<AgentUpdatesAction, AgentUpdatesView>;
 }
 export type ApiRoute = keyof ApiMap;
 export type ApiRequest<K extends ApiRoute> = ApiMap[K]['request'];
@@ -218,6 +235,7 @@ const routes: Record<ApiRoute, true> = {
   'POST /api/workplace/auth/login': true, 'POST /api/workplace/auth/logout': true, 'GET /api/workplace/usage-limits': true,
   'GET /api/models': true, 'POST /api/models/download': true, 'POST /api/models/download/stop': true,
   'POST /api/models/test': true, 'POST /api/models/delete': true,
+  'GET /api/workplace/agent-updates': true, 'POST /api/workplace/agent-updates': true,
 };
 export const API_ROUTES = Object.keys(routes) as ApiRoute[];
 
