@@ -1,3 +1,4 @@
+import type {ResolvedPatch} from './patch.mjs';
 // The one contract between the app screens and the server (docs/specs/app-ui.md, sections 2-4).
 // Browser-safe: only type imports, because org.mjs and model-settings.mjs reach node modules.
 import type {Agent, PolicyChange} from './model-settings.mjs';
@@ -73,6 +74,8 @@ export type TaskView = {
   hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
 } & {container: boolean; approval: ApprovalView | null};
 export type GoalView = {
+  wiring?: ResolvedPatch;
+  route?: {module: string; name: string; branch: string; branchName: string; to: string; reason: string}[];
   id: string; status: GoalStatus; text: string; question: string | null; summary: string | null; reason: string | null;
   cost: {usd: number; tokens: number; partial: boolean}; tasks: TaskView[];
   queued: QueueInfo | null; hold: LandingHold | null;
