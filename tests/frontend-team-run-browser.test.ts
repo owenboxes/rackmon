@@ -166,7 +166,7 @@ test('a failed or conflicting save keeps the edits, and other settings are not l
   other.tenants[0]!.teams[1]!.name = 'Writers';
   await api.call('PUT /api/projects/:id/org', {params, request: {org: other, revision: view.revision}});
   // The screen keeps the edit, also after looking elsewhere.
-  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
   await page.goBack();
   await teamTab(page);
   await box(page, 'Storefront').waitFor();
@@ -230,7 +230,9 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await panel.getByRole('button', {name: '보내기'}).click();
   await panel.getByText(/전달하지 못했습니다: 지금 일하고 있지 않아/).first().waitFor();
   assert.equal(await input.inputValue(), '나중에 해 주세요');
-  assert.ok(await panel.getByRole('button', {name: '바꾸기', exact: true}).isDisabled());
+  await panel.getByRole('button',{name:'AI 설정',exact:true}).click();
+  assert.ok(await page.getByRole('dialog').getByRole('button',{name:'모델',exact:true}).isDisabled());
+  await page.getByRole('dialog').press('Escape');
   await builder.click();
   assert.equal(await input.inputValue(), '버튼 문구를 바꿔 주세요');
 
@@ -244,8 +246,10 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await panel.getByText('지시를 보냈습니다.').waitFor();
   assert.equal(await input.inputValue(), '');
 
-  await panel.getByRole('combobox', {name: '모델'}).selectOption('gpt-6-astra');
-  await panel.getByRole('button', {name: '바꾸기', exact: true}).click();
+  await panel.getByRole('button',{name:'AI 설정',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'모델',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'gpt-6-astra',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'완료',exact:true}).click();
   await builder.getByText('gpt-6-astra').waitFor();
 
   await box(page, 'style 작업').getByRole('button', {name: /web-1/}).click();

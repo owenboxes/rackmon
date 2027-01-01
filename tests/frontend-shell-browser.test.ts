@@ -215,7 +215,7 @@ test('in the desktop app a narrow window keeps the title bar and the list, and t
   assert.equal(await page.locator('nav.side').isVisible(), true);
   assert.equal(await width(page, '.side'), 248);
   assert.ok(await page.evaluate(() => [...document.querySelectorAll('.aw, .main, .side')].every(e => e.scrollWidth <= e.clientWidth + 1)));
-  await page.getByRole('button', {name: '설정'}).click();
+  await page.getByRole('button', {name: '설정', exact: true}).click();
   await page.getByLabel('화면 색').selectOption('light');
   await page.waitForFunction(() => (window as unknown as {stub: Stub}).stub.themes.join() === 'system,light');
 });

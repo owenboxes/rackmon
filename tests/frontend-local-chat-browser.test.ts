@@ -51,13 +51,15 @@ const sees = (page: Page, text: string | RegExp) => page.getByText(text).first()
 
 test('a model of this PC is picked from its own group, answers, and is listed, continued, renamed and deleted like other chats', {skip}, async t => {
   const {page, sent} = await open(t, 'working');
-  const ai = page.getByLabel('AI', {exact: true}), model = page.getByLabel('모델', {exact: true});
-  await model.locator('optgroup[label="이 PC의 모델"] option').first().waitFor({state: 'attached'});
-  const names = await model.locator('optgroup option').allTextContents();
+  const ai = page.getByRole('button', {name:'AI 설정',exact:true});
+  await ai.click();const dialog=page.getByRole('dialog');
+  await dialog.getByRole('button',{name:'에이전트',exact:true}).click();await dialog.getByRole('button',{name:'이 PC',exact:true}).click();
+  await dialog.getByRole('button',{name:'모델',exact:true}).click();
+  const names = await dialog.locator('.ai-setting-options button>span:first-child').allTextContents();
   assert.ok(names.length && !names.some(name => name.startsWith('lmstudio')), names.join());
-  await model.selectOption('local:' + names[0]);
+  await dialog.locator('.ai-setting-options button').first().click();await dialog.getByRole('button',{name:'완료',exact:true}).click();await dialog.waitFor({state:'detached'});
   await sees(page, '이 대화는 이 PC에만 저장됩니다.');
-  assert.equal(await ai.inputValue(), 'local');
+  assert.ok((await ai.textContent())!.includes('이 PC'));
   await shot(page, 'local-01-new');
   await page.locator('textarea').fill('이 PC에서 답해 줘');
   await page.locator('.composer button.pri:enabled').click();
@@ -65,7 +67,7 @@ test('a model of this PC is picked from its own group, answers, and is listed, c
   await page.waitForURL(/#chat\/[0-9a-f-]+$/);
   await sees(page, '이 PC의 가짜 답입니다.');
   await sees(page, '토큰: 입력 12 · 출력 7 · 0원');
-  assert.ok(await ai.isDisabled(), 'a chat stays on this PC');
+  await ai.click();assert.ok(await dialog.getByRole('button',{name:'에이전트',exact:true}).isDisabled());await dialog.press('Escape');
   assert.equal(await page.getByText('이 대화는 이 PC에만').count(), 0);
   assert.ok(!sent.some(path => path.includes('desk-chat')), sent.join());
   await shot(page, 'local-02-answer');
@@ -104,11 +106,14 @@ test('a choice of this PC never turns into a cloud message when Ollama is gone',
   const {page} = await open(t, 'empty', {local: 'qwen3.5:9b'});
   await sees(page, 'Ollama에 연결할 수 없습니다.');
   await page.locator('textarea').fill('밖으로 나가면 안 되는 말');
-  assert.equal(await page.getByLabel('AI', {exact: true}).inputValue(), 'local');
+  assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('이 PC'));
   assert.ok(await page.locator('.composer button.pri').isDisabled());
   await shot(page, 'local-05-off');
   // Only the user's own choice goes back to a cloud AI.
-  await page.getByLabel('AI', {exact: true}).selectOption('claude-code');
+  await page.getByRole('button',{name:'AI 설정',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'에이전트',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Claude',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'완료',exact:true}).click();
   await page.locator('.composer button.pri:enabled').waitFor();
   assert.equal(await page.locator('textarea').inputValue(), '밖으로 나가면 안 되는 말');
 });
@@ -129,5 +134,5 @@ test('a saved chat whose model was deleted says so and does not move to another 
   await sees(page, '이 모델이 이 PC에 없습니다.');
   await page.locator('textarea').fill('다시');
   assert.ok(await page.locator('.composer button.pri').isDisabled());
-  assert.equal(await page.getByLabel('모델', {exact: true}).inputValue(), 'local:granite4.2:3b');
+  assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('granite4.2:3b'));
 });

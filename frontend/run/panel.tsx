@@ -7,10 +7,10 @@ import {errorText} from '../core/client.js';
 import {useApp, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
-import {Button, Failed, Select, Status, Time} from '../ui/index.js';
+import {Button, Failed, Status, Time} from '../ui/index.js';
 import {agentKind, canChangeModel, canDecide, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
 import {queueWords, words} from './words.js';
-import {ModelEffort, type Choice} from '../ui/model-effort.js';
+import {AiSettings,type AiChoice} from '../ui/ai-settings.js';
 
 export type Catalog = ModelSettingsView['catalog'] | undefined;
 export const modelName = (catalog: Catalog, agent: AgentView, lang: 'ko' | 'en' = 'ko') => {
@@ -95,7 +95,7 @@ export function AgentPanel({projectId, goal, reload, label, task, agent, team, c
     <Orders orders={ordersFor(goal, agent.role)} status={goal.status} />
     <OrderBox key={agent.role} projectId={projectId} goal={goal} reload={reload} role={agent.role}
       note={!coordinator && (team.coordinator || team.container) ? t.toPair : t.toAgent} />
-    <ModelBox projectId={projectId} goal={goal} reload={reload} task={task} agent={agent} catalog={catalog} />
+    <ModelBox projectId={projectId} goal={goal} reload={reload} task={task} agent={agent} name={label(agent.role)} catalog={catalog} />
     <div><Button kind="sec" aria-expanded={details} onClick={() => setDetails(!details)}>{t.details}</Button></div>
     {details && <Details projectId={projectId} goal={goal} reload={reload} label={label} task={task} />}
   </>;
@@ -146,27 +146,25 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
   </div>;
 }
 
-function ModelBox({projectId, goal, reload, task, agent, catalog}: Shared & {task: TaskView; agent: AgentView; catalog: Catalog}) {
-  const {api} = useApp(), t = useWords(words), {busy, error, run} = useAction();
-  const [picked, setPicked] = useState<Choice | null>(null), [sent, setSent] = useState(false);
-  const value = picked ?? {agent:agent.cli, model:agent.model, effort:agent.effort ?? ''}, can = canChangeModel(task.status);
-  const change = () => {
+function ModelBox({projectId, goal, reload, task, agent, name, catalog}: Shared & {task: TaskView; agent: AgentView; name:string; catalog: Catalog}) {
+  const {api,lang} = useApp(), t = useWords(words);
+  const [sent, setSent] = useState(false);
+  const value = {agent:agent.cli, model:agent.model, effort:agent.effort ?? ''}, can = canChangeModel(task.status);
+  const change = async (next:AiChoice<typeof agent.cli>) => {
     setSent(false);
-    void run(async () => {
       await api.call('POST /api/projects/:id/goals/:goal/tasks/:task/model',
-        {params: {id: projectId, goal: goal.id, task: task.id}, request: {role: agent.role, model: value.model, effort: value.effort}});
+        {params: {id: projectId, goal: goal.id, task: task.id}, request: {role: agent.role, model: next.model, effort: next.effort}});
       setSent(true);
       await reload();
-    });
   };
   return <div className="stack">
     <div className="rn-model">
-      <ModelEffort label={t.model} {...value} catalog={catalog ?? []} disabled={!can || busy} onChange={next => {setPicked(next); setSent(false);}} />
-      <Button kind="sec" disabled={!can || busy || value.model === agent.model && value.effort === (agent.effort ?? '')} onClick={change}>{t.changeModel}</Button>
+      <AiSettings choice={value} name={name} agents={[{value:agent.cli,label:agent.cli==='claude'?'Claude':agent.cli==='codex'?'Codex':agent.cli}]}
+        catalog={catalog??[]} agentLocked={lang==='ko'?'이 과제의 에이전트는 고정되어 있습니다.':'This task keeps its agent.'}
+        modelLocked={!can?t.modelLater:undefined} onApply={change} />
     </div>
     {!can && <span className="mute sm">{t.modelLater}</span>}
     <div role="status" className="mute sm">{sent && t.modelSent}</div>
-    {error !== null && <Failed error={error} />}
   </div>;
 }
 

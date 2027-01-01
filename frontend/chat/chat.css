@@ -11,6 +11,7 @@
 .comp:has(textarea:focus){outline:2px solid var(--on);outline-offset:1px}
 .comp .two{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:570px;max-width:100%;min-width:0}
 .comp .two>select{width:auto;flex:0 1 130px}
+.comp .two>.ai-settings-trigger{flex:1}
 @media(max-width:700px){.comp .bar{flex-wrap:wrap}.comp .two{width:100%}.comp .two>.model-effort{flex-basis:100%}.comp .model-effort>select:first-child{flex:1 1 150px}.comp .model-effort>.select-prefix{flex:0 1 140px}}
 .msg{margin:0;line-height:1.6;min-width:0;overflow-wrap:anywhere}
 .turn{display:flex;flex-direction:column;gap:6px;min-width:0}

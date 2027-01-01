@@ -3,7 +3,7 @@ import {dict} from '../i18n/dict.js';
 export const words = dict({
   greeting: '무엇을 도와드릴까요?', message: '메시지', placeholder: '메시지를 입력하세요', send: '보내기', sending: '보내는 중…', stop: '중지',
   answering: '응답 중…', ai: 'AI', model: '모델', cliDefault: 'CLI 기본 모델',
-  modelHint: '모델·노력은 이 AI의 모든 대화에 적용됩니다. 응답 중에는 기다린 뒤 다음 전송 때 반영됩니다.', fixedAi: '이 대화의 AI는 바꿀 수 없습니다. 바꾸려면 새 대화를 시작하세요.',
+  modelHint: '모델·추론 수준은 이 AI의 모든 대화에 적용됩니다. 응답 중에는 기다린 뒤 다음 전송 때 반영됩니다.', fixedAi: '이 대화의 AI는 바꿀 수 없습니다. 바꾸려면 새 대화를 시작하세요.',
   missing: '설치되지 않음', signedOut: '로그인 필요', missingWhy: (name: string) => `${name}: 이 PC에 설치되어 있지 않아 고를 수 없습니다.`,
   signedOutWhy: (name: string) => `${name}: 로그인해야 쓸 수 있습니다.`,
   untitled: '새 대화', rename: '대화 이름', deleteTitle: '대화를 삭제할까요?',
@@ -28,7 +28,7 @@ export const words = dict({
 }, {
   greeting: 'What can I help with?', message: 'Message', placeholder: 'Type a message', send: 'Send', sending: 'Sending…', stop: 'Stop',
   answering: 'Answering…', ai: 'AI', model: 'Model', cliDefault: 'CLI default model',
-  modelHint: 'Model and effort apply to every chat of this AI. A running response finishes before the next send uses the change.', fixedAi: 'A chat keeps its AI. Start a new chat to change it.',
+  modelHint: 'Model and reasoning apply to every chat of this AI. A running response finishes before the next send uses the change.', fixedAi: 'A chat keeps its AI. Start a new chat to change it.',
   missing: 'not installed', signedOut: 'sign-in needed', missingWhy: name => `${name} cannot be chosen: it is not installed on this PC.`,
   signedOutWhy: name => `${name}: sign in to use it.`,
   untitled: 'New chat', rename: 'Chat name', deleteTitle: 'Delete this chat?',
