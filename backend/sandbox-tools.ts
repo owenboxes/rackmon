@@ -16,6 +16,9 @@ const files = [archive, ...cliFiles] as const;
 type File = typeof files[number];
 type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'> & Partial<Pick<Sandbox, 'list'>>;
 export type CliVersions = {claude: string; codex: string};
+export type ToolsPreparationStep=1|2|3;
+export type ToolsPreparationProgress=(step:ToolsPreparationStep|null)=>void;
+export const toolsPreparationReason=(step:ToolsPreparationStep)=>`컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${step}/3)`;
 type Hashes = Record<typeof cliFiles[number], string>;
 type Manifest = {versions: Record<string, string>; hashes: Record<File, string>};
 
@@ -161,8 +164,13 @@ async function digest(path: string) {
 
 export class SandboxTools {
   private current?: {dir: string; hashes: Record<File, string>};
+  private preparing:ToolsPreparationStep|null=null;
+  private preparationListeners=new Set<ToolsPreparationProgress>();
 
   constructor(private readonly cache: string, private readonly box: Box) {}
+  /** A task joining an existing preparation sees the current stage immediately. */
+  onPrepare(listener:ToolsPreparationProgress){this.preparationListeners.add(listener);if(this.preparing!==null)try{listener(this.preparing);}catch{/* Advisory only. */}return ()=>{this.preparationListeners.delete(listener);};}
+  private progress(step:ToolsPreparationStep|null){this.preparing=step;for(const listener of this.preparationListeners)try{listener(step);}catch{/* An advisory must not change preparation or other listeners. */}}
 
   async prepare(repo: string) {
     this.current = undefined;
@@ -191,6 +199,7 @@ export class SandboxTools {
         const hashes = {} as Record<File, string>;
         const versions: Record<string, string> = {node};
         for (const image of ['shell', 'claude', 'codex'] as const) {
+          this.progress(image==='shell'?1:image==='claude'?2:3);
           await this.box.prepare(image, async name => {
             const outputs: readonly File[] = image === 'shell' ? [archive] : image === 'claude' ? [image] : cliFiles.slice(1);
             for (const file of outputs) {
@@ -209,7 +218,7 @@ export class SandboxTools {
           if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((error as NodeJS.ErrnoException).code!)) throw error;
         }
       } finally {
-        await rm(temp, {recursive: true, force: true});
+        try{await rm(temp, {recursive: true, force: true});}finally{this.progress(null);}
       }
     }
     const record = JSON.parse(await readFile(manifest, 'utf8'));

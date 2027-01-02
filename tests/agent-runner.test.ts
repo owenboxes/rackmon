@@ -279,6 +279,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
   const events: string[] = [], sent: any[] = [], sessions: string[] = [];
   const installs: unknown[] = [];
   const completions = new Map<string, () => void>();
+  const activeStops=new Map<string,()=>void>();
   const task: Task = {id: 'task:x', team: 'team:x', tenant: 'tenant:x', base: 'a'.repeat(40),
     owns: ['a'], check: ['private-check'], accounts: ['account:one', 'account:two'],
     agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
@@ -321,7 +322,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
       step('guard'); alert = notify;
       return {
         async memoryBytes() {return 123},
-        async stop(agent?: string) {step(agent ? 'kill-'+agent : 'kill')},
+        async stop(agent?: string) {step(agent ? 'kill-'+agent : 'kill');if(agent)activeStops.get(agent)?.();else for(const stop of activeStops.values())stop();},
         start(agent: string, provider: string, args: string[], account?: string) {
           step('launch');
           const n = ++calls;
@@ -332,9 +333,13 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
           assert.ok(args.includes(provider === 'claude'?'Agent,Task': 'features.multi_agent=false'));
           assert.ok(!args.join(' ').includes('private-'));
           const child = Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true});
+          let closed=false,pendingInput:number|undefined;
           const emit = (obj: unknown) => child.stdout.write(JSON.stringify(obj)+'\r\n');
           const model = args[args.indexOf('--model')+1];
           const sid = args[args.indexOf(args.includes('--resume')?'--resume': '--session-id')+1];
+          const exit=(code:number)=>{if(closed)return;closed=true;if(code===0&&pendingInput!==undefined){modelInputs.set(sid,pendingInput);events.push('saved-model');}child.emit('close',code);};
+          activeStops.set(agent,()=>exit(137));
+          child.stdin.once('finish',()=>{if(fault!=='exit-stall')setImmediate(()=>exit(0));});
           if (provider === 'claude') sessions.push(sid);
           completions.set(agent, () => emit({type: 'result', session_id: sid, is_error: false}));
           events.push(account ?? '-');
@@ -365,16 +370,16 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
               if (fault === 'rogue') return alert('등록되지 않은 CLI');
               emit({type: 'system', subtype: 'init', session_id: sid, model});
               if(fault.startsWith('command')&&req.message.content.startsWith('/')){
-                const command=req.message.content,at=Date.now(),before=modelInputs.get(sid)??tokens;
+                const command=req.message.content,at=Date.now(),before=modelInputs.get(sid)??0;
                 if(command==='/wait')return;
                 if(fault==='command-audit'||fault==='command-forbidden')for(let i=0;i<4;i++)emit({type:'assistant',message:{content:[{type:'tool_use',id:'tool-'+i,name:'Bash',input:{command:fault==='command-forbidden'?'git push':'npm test'}}]}});
                 if(command==='/outside')outside=true;
-                const amount=command==='/context'?0:50,current=before+amount;modelInputs.set(sid,current);
+                const amount=command==='/context'?0:50,current=fault==='command-reset'?0:before+amount;pendingInput=current;
                 if(command==='/compact')emit({type:'system',subtype:'compact_boundary',session_id:sid,compact_metadata:{pre_tokens:36055,post_tokens:10498}});
                 if(command==='/code-review low'&&fault==='command-limit')emit({type:'assistant',session_id:sid,error:'rate_limit'});
                 if(command!=='/compact'&&command!=='/empty')emit({type:'assistant',message:{content:[{type:'text',text:'command answer'}]}});
                 if(amount&&fault!=='command-late')history.push({session:sid,model,id:'command-'+n,source:'sidechain',at,usage:{input:amount,cached:0,cacheWrite:0,cacheWrite1h:0,output:0}});
-                emit({type:'result',subtype:command==='/failure'?'error':'success',session_id:sid,is_error:command==='/failure'||fault==='command-limit',result:command==='/empty'?'':'command answer',usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},modelUsage:{[model]:{inputTokens:current,outputTokens:0,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:current*.000001,contextWindow:10000}},total_cost_usd:current*.000001});queueMicrotask(()=>child.emit('close',0));return;
+                emit({type:'result',subtype:command==='/failure'?'error':'success',session_id:sid,is_error:command==='/failure'||fault==='command-limit',result:command==='/empty'?'':'command answer',usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},modelUsage:{[model]:{inputTokens:current,outputTokens:0,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:current*.000001,contextWindow:10000}},total_cost_usd:current*.000001});return;
               }
               if(fault==='command-peer-wait'&&agent==='worker1')return;
               if (fault === 'login' || fault === 'unrecognised' || (fault === 'limit' && account === 'aw-one')) {
@@ -396,7 +401,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
               stream({type: 'message_stop'});
               if (fault === 'hook') return emit({type: 'control_request', request_id: 'hook', request: {subtype: 'hook_callback', callback_id: 'budget'}});
               if (fault === 'hang-after') return;
-              const current=(modelInputs.get(sid)??0)+tokens;modelInputs.set(sid,current);
+              const current=(modelInputs.get(sid)??0)+tokens;pendingInput=current;
               emit({type: 'result', session_id: fault === 'sid'?'wrong': sid,
                 usage: {...usage, output_tokens: fault === 'gap' ? 330 : fault === 'short' ? 20 : streamed ? 301 : 0},
                 modelUsage: fault==='command-no-baseline'?{}:{[model]: {inputTokens:current,outputTokens:0,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:current*.000001,contextWindow: fault === 'small'?6: 10000}},total_cost_usd:current*.000001,is_error: fault === 'result' || (fault === 'once' && n === 2), result: '완료'});
@@ -412,6 +417,45 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Pa
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
+test('C52 normal shutdown persists cumulative usage before a queued context command resumes',async t=>{
+  const f=fixture(t);f.fault('command');f.task.limits={usd:1};let queued=false;const results:any[]=[];
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'context',args:''},v=>{if(v.result)results.push(v.result);});}});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'pass',state.reason??'expected pass');assert.equal(results[0].ok,true);assert.equal(state.usage?.tokens,10);assert.ok(f.events.filter(e=>e==='saved-model').length>=2);
+});
+test('C52 forced cleanup after five seconds preserves the ordinary result but refuses commands without a saved baseline',{timeout:8000},async t=>{
+  const f=fixture(t);f.fault('exit-stall');let queued=false;const results:any[]=[];const start=Date.now();
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'context',args:''},v=>{if(v.result)results.push(v);});}});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'pass');assert.ok(Date.now()-start>=4800);assert.ok(Date.now()-start<7000);assert.equal(f.argv.length,1);assert.equal(state.agents[0].claudeTotals,undefined);assert.equal(results[0].delivered,false);assert.match(results[0].result.text,/기준값/);assert.equal(f.events.includes('saved-model'),false);
+});
+for(const key of ['callMs','taskMs','user stop'] as const)test(`C52 ${key} interrupts the post-result wait immediately`,{timeout:2000},async t=>{
+  const f=fixture(t);f.fault('exit-stall');if(key==='user stop')f.during(()=>{setTimeout(()=>f.runner.stop(f.task.id),20);});else f.task.limits={[key]:60};const start=Date.now();const state=await f.runner.run(f.task);assert.equal(state.status,'stopped');assert.ok(Date.now()-start<1000);assert.equal(state.agents[0].claudeTotals,undefined);
+});
+for(const limits of [undefined,{tokens:100},{usd:1}])test(`C52 reset cumulative usage ${limits?'stops a capped task':'preserves actual success without caps'}`,async t=>{
+  const f=fixture(t);f.fault('command-reset');f.task.limits=limits;let queued=false;const results:any[]=[];
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'context',args:''},v=>{if(v.result)results.push(v.result);});}});
+  const state=await f.runner.run(f.task);assert.equal(state.status,limits?'stopped':'pass');assert.equal(state.usage?.partial,true);assert.equal(results[0].ok,!limits);
+});
+test('B090 a preparing task stays running, shows each stage and clears the notice on completion',async t=>{
+  let entered!:()=>void,release!:()=>void,notify:((stage:1|2|3|null)=>void)|undefined,calls=0;
+  const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+  const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){if(++calls===1){notify=progress;progress?.(1);entered();await gate;}return Buffer.alloc(0);},async install(){return {claude:'a',codex:'b','codex-exec-server':'c','codex-code-mode-host':'d'};}}});
+  const done=f.runner.run(f.task);await ready;
+  try{for(const stage of [1,2,3] as const){notify?.(stage);const state=f.runner.status(f.task.id);assert.equal(state.status,'running');assert.equal(state.reason,`컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${stage}/3)`);}}
+  finally{release();await done;}
+  assert.equal(f.runner.status(f.task.id).reason,undefined);
+});
+test('B090 stop during preparation waits for the existing build and clears the notice afterwards',async t=>{
+  let entered!:()=>void,release!:()=>void,settled=false,calls=0;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+  const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){if(++calls===1){progress?.(1);entered();await gate;}return Buffer.alloc(0);},async install(){return {claude:'a',codex:'b','codex-exec-server':'c','codex-code-mode-host':'d'};}}});
+  const done=f.runner.run(f.task).then(s=>{settled=true;return s;});await ready;
+  let state:Awaited<typeof done>|undefined;
+  try{f.runner.stop(f.task.id);await new Promise(r=>setTimeout(r,30));assert.equal(settled,false);assert.match(f.runner.status(f.task.id).reason!,/받는 중/);}finally{release();state=await done;}
+  assert.equal(state.status,'stopped');assert.doesNotMatch(state.reason??'',/받는 중/);
+});
+test('B090 preparation failure does not leave the receiving notice on the failed task',async t=>{
+  const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){progress?.(1);throw Error('Linux 도구를 준비하거나 전송하지 못했습니다.');},async install(){throw Error('Linux 도구를 준비하거나 전송하지 못했습니다.');}}});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'failed');assert.doesNotMatch(state.reason??'',/받는 중/);
+});
 
 test('C52 container commands run FIFO after success, are separate from steer, and close admission',async t=>{
   const f=fixture(t);f.fault('command');const results:any[]=[];let queued=false;

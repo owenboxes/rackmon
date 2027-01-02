@@ -8,7 +8,7 @@ import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
 import {LimitLedger, type Call, type Limits} from './limit-ledger.js';
 import {Sandbox, type Size} from './sandbox.js';
 import {CheckError, SandboxFiles} from './sandbox-files.js';
-import {SandboxTools} from './sandbox-tools.js';
+import {SandboxTools,toolsPreparationReason,type ToolsPreparationProgress} from './sandbox-tools.js';
 import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
 import {count, emptyUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
 import {EFFORTS, supportedEfforts, resolve as resolveModel, validateModelId, type Effort} from '../shared/model-settings.mjs';
@@ -75,7 +75,7 @@ type Deps = {
   usage?: Pick<UsageStore, 'keep' | 'begin'>;
   admission: Pick<Admission, 'reserve' | 'markRunning' | 'release'>;
   box: Pick<Sandbox, 'start' | 'stop' | 'create' | 'remove'>;
-  tools: Pick<SandboxTools, 'check'> & {install: (name: string, resumed?: boolean) => Promise<CliHashes>};
+  tools: {check:(progress?:ToolsPreparationProgress)=>Promise<Buffer>;install: (name: string, resumed?: boolean) => Promise<CliHashes>};
   files: (task: Source) => {
     put: (name: string, agents: string[]) => Promise<unknown>;
     collect: (name: string, agent: string) => Promise<Buffer>;
@@ -501,7 +501,13 @@ export class TeamRunner {
       // The first run builds the Linux tools in sandboxes of their own: before the team takes memory, or the two can
       // never fit together. Any other failure shows again at install and is reported there.
       let tooling = '';
-      await this.deps.tools.check().catch(error => {if (/^Linux 도구 준비 대기 중/.test(error?.message)) tooling = error.message;});
+      let preparationReason:string|undefined;
+      const preparation:ToolsPreparationProgress=step=>{
+        if(step!==null){preparationReason=state.reason=toolsPreparationReason(step);persist();}
+        else if(preparationReason!==undefined&&state.reason===preparationReason){delete state.reason;preparationReason=undefined;persist();}
+      };
+      try{await this.deps.tools.check(preparation).catch(error => {if (/^Linux 도구 준비 대기 중/.test(error?.message)) tooling = error.message;});}
+      finally{preparation(null);}
       if (tooling) {state.status = 'waiting'; state.reason = tooling; persist(); return state;}
       const reservation = await admission.reserve({tenant: task.tenant, teamsRunning: task.teamsRunning === undefined?2: task.teamsRunning,
         name: state.name, cpus: task.size?.cpus, memoryGB: task.size?.memoryGB}, memoryReader(this.dir));
@@ -630,7 +636,7 @@ export class TeamRunner {
             deadlines.set(a.role, Date.now()+callMs);
             const calls = new Map<string, {usage: Usage;model: string}>();
             let launched = false, actual = model, ok = false, toolCalls = 0;
-            let totals:Member['claudeTotals'];
+            let totals:Member['claudeTotals'],normalExit=false;
             a.active = true;
             delete a.rates;
             persist();
@@ -644,6 +650,7 @@ export class TeamRunner {
               }));
               ok = await runCli({cli: a.cli, model, effort: effortOf(a, model), session: a.session, initial: a.key, signal: childController.signal,
                 command:command?.command,
+                gracefulExit:normal=>{normalExit=normal;},
                 maxBudgetUsd:command&&usd!=null?Math.max(0,usd-ledger.check(Date.now()).knownUsd):undefined,
                 commandResult:result=>{if(command)command.result=result;},
                 commands:value=>{const role=commandRoles.get(a.role);if(role)role.commands=value;},
@@ -774,7 +781,7 @@ export class TeamRunner {
                   for(const k of ['input','cached','cacheWrite','output'] as const){const n=end.usage[k],old=start?.usage[k]??0;if(n===null||old===null||n<old){valid=false;break;}usage[k]=n-old;}
                   usage.cacheWrite1h=usage.cacheWrite===0?0:null;
                   return {model:m,usage,valid,usd:end.usd!==undefined&&(start?.usd===undefined||end.usd>=start.usd)?end.usd-(start?.usd??0):undefined};});
-                if(deltas.some(d=>!d.valid)||totals.usd!==undefined&&baseline.usd!==undefined&&totals.usd<baseline.usd){ledger.unregistered();halt('명령어 사용량을 확인하지 못해 중단했습니다.');}
+                if(deltas.some(d=>!d.valid)||totals.usd!==undefined&&baseline.usd!==undefined&&totals.usd<baseline.usd){ledger.unregistered();if(usd!=null||tokens!=null)halt('명령어 사용량을 확인하지 못해 중단했습니다.');}
                 const exactModelCosts=deltas.every(d=>d.usd!==undefined)&&(cost===undefined||Math.abs(deltas.reduce((sum,d)=>sum+d.usd!,0)-cost)<1e-9);
                 if(!exactModelCosts&&deltas.length>1)ledger.unregistered();
                 const weight=deltas.reduce((sum,d)=>sum+(priceUsage(d.model,d.usage,startedAt).usd??0),0);let allocated=0;
@@ -796,7 +803,7 @@ export class TeamRunner {
                   persist();reconcile(ledger,state,after);persist();
                 }catch{ledger.unregistered();}
               }else if(command&&launched){ledger.unregistered();if(usd!=null||tokens!=null)halt('명령어 사용량을 확인하지 못해 중단했습니다.');}
-              if(a.cli==='claude'){if(totals)a.claudeTotals=totals;else if(launched)delete a.claudeTotals;}
+              if(a.cli==='claude'){if(totals&&normalExit)a.claudeTotals=totals;else if(launched)delete a.claudeTotals;}
               a.active = false;
               delete a.doing;
               persist();
@@ -1121,7 +1128,7 @@ export function createRunner(repo: string, {audit, judge, data:givenData, admiss
     }),
     tools: {
       async install(name, resumed) {await prepare(); return tools.install(name, resumed);},
-      async check() {await prepare(); return tools.check();},
+      async check(progress) {const off=progress?tools.onPrepare(progress):()=>{};try{await prepare();return await tools.check();}finally{off();}},
     },
     open: (name, hashes, alert) => openGuard(box, name, hashes, alert),
     recover: name => recoverAgents(box, name),

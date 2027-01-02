@@ -310,7 +310,7 @@ export function createHostRunner(deps:Deps){
         child.stderr!.on('data',(b:Buffer)=>{stderr=(stderr+b.toString()).slice(-4096);stderrHint=classify(stderr)??stderrHint;});
         child.once('error',()=>resolve(false));
         child.once('close',code=>{read(decoder.end()+'\n');const pass=code===0&&valid&&completed&&!finalFailed&&!failed&&!j.stopped;
-          if(!completed||failed){if(claude)delete member.claudeUsage;else if(!agy)delete member.codexUsage;}
+          if(!completed||failed||claude&&(code!==0||j.stopped)){if(claude)delete member.claudeUsage;else if(!agy)delete member.codexUsage;}
           if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;budgetExceeded=selected.budget===true;fatal=true;}}stderr='';resolve(pass);});
         child.stdin!.on('error',()=>{failed=true;});
         void ownership.then(()=>{if(!j.stopped){started?.();child.stdin!.end(agy?JSON.stringify({event:'user',message:{content:text}})+'\n':claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);}},()=>{failed=true;killChild(child);});

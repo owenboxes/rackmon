@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {createHostRunner,type HostTask} from '../backend/host-runner.js';
 import {createClaudeCommandsReader} from '../backend/claude-commands.js';
 import {discoverProviders} from '../backend/runtime.js';
+import {priceUsage} from '../shared/run-usage.mjs';
 
 function fixture(cli:'claude'|'codex'='claude',transform=(text:string)=>text){
   const dir=mkdtempSync(join(tmpdir(),'host-command-')),script=join(dir,'cli.cjs');
@@ -21,6 +22,11 @@ function fixture(cli:'claude'|'codex'='claude',transform=(text:string)=>text){
     processList:async()=>[{pid:process.pid,parent:process.ppid,start:'1'},...[...children].filter(pid=>{try{process.kill(pid,0);return true;}catch{return false;}}).map(pid=>({pid,parent:process.pid,start:'2'}))]});
   return {dir,task,runner,inputs,hook,clean:()=>rmSync(dir,{recursive:true,force:true})};
 }
+test('C52 host resume after a forced exit never subtracts the uncommitted cumulative cost',async()=>{
+  const unit=priceUsage('claude-haiku-5-5',{input:2,cached:0,cacheWrite:0,cacheWrite1h:0,output:3}).usd!;
+  const f=fixture('claude',s=>s.replace("n++;fs.writeFileSync('count',String(n));","n++;process.on('exit',code=>{if(code===0)fs.writeFileSync('count',String(n));});").replace('total_cost_usd:n*.01',`total_cost_usd:n*${unit}`).replace('});});',"});if(!fs.existsSync('forced')){fs.writeFileSync('forced','1');process.exit(7);}});"));
+  try{assert.equal((await f.runner.run(f.task)).status,'failed');const next=await f.runner.run(f.task,true);assert.equal(next.status,'pass');assert.ok(Math.abs(next.usage.knownUsd-2*unit)<1e-12);const records=readFileSync(join(f.dir,'data','runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s));assert.equal(records[1].usdSource,'price-table');}finally{f.clean();}
+});
 test('coordinator orders queued during member work reach review without blocking the event loop',{timeout:12000},async()=>{
   // A synchronous spin also blocks node:test's own timeout. Run the probe without test-worker
   // isolation so the parent's independent timeout can kill exactly the spinning process.

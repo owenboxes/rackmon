@@ -4,6 +4,19 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {runCli, type Activity} from '../backend/agent-runner-cli.js';
 import type {CliCommandInfo} from '../shared/app-api.js';
+test('C52 ordinary Claude waits for normal exit and ignores output after its first result',async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});let settled=false;const totals:(number|undefined)[]=[],exits:boolean[]=[],activity:Activity[]=[];
+  const options:Parameters<typeof runCli>[0]&{gracefulExit:(ok:boolean)=>void}={cli:'claude',model:'model',initial:'session',prompt:'work',signal:new AbortController().signal,ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,launch:()=>child as never,warning(){},totals:(_m,usd)=>totals.push(usd),gracefulExit:ok=>exits.push(ok),activity:value=>activity.push(value)};
+  const done=runCli(options).then(ok=>{settled=true;return ok;});
+  for(const event of [{type:'system',subtype:'init',session_id:'session',model:'model'},{type:'result',session_id:'session',subtype:'success',is_error:false,total_cost_usd:.01},{type:'result',session_id:'session',subtype:'error',is_error:true,total_cost_usd:99}])child.stdout.write(JSON.stringify(event)+'\n');
+  child.stdout.write(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'late-tool',name:'Bash',input:{command:'git push'}}]}})+'\n');
+  await new Promise<void>(r=>setImmediate(r));assert.equal(settled,false);child.emit('close',0);assert.equal(await done,true);assert.deepEqual(totals,[.01]);assert.deepEqual(exits,[true]);assert.equal(activity.some(e=>e.gitWrite),true);
+});
+test('C52 nonzero exit preserves the ordinary verdict but cannot commit its baseline',async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});const exits:boolean[]=[];
+  const done=runCli({cli:'claude',model:'model',initial:'session',prompt:'work',signal:new AbortController().signal,ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,launch:()=>child as never,warning(){},gracefulExit:ok=>exits.push(ok)});
+  for(const event of [{type:'system',subtype:'init',session_id:'session',model:'model'},{type:'result',subtype:'success',session_id:'session',is_error:false}])child.stdout.write(JSON.stringify(event)+'\n');child.emit('close',7);assert.equal(await done,true);assert.deepEqual(exits,[false]);
+});
 
 test('C52 initialize publishes the installed role command list without launching another process',async()=>{
   const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});
@@ -16,6 +29,7 @@ test('C52 initialize publishes the installed role command list without launching
   const done=runCli(options);await new Promise<void>(resolve=>setImmediate(resolve));
   child.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:'session',model:'model'})+'\n');
   child.stdout.write(JSON.stringify({type:'result',subtype:'success',session_id:'session',is_error:false})+'\n');
+  child.emit('close',0);
   assert.equal(await done,true);assert.equal(launches,1);assert.deepEqual(commands?.map(c=>c.name),['context','compact','project:skill']);
 });
 for(const code of [0,2])test(`C52 command waits for exit ${code}, sends exact content, and registers no steer or warning`,async()=>{
