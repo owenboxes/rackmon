@@ -247,7 +247,7 @@ function OrderBox({projectId, goal, reload, role, note, task, agent, coordinator
       await reload();
     });
   }
-  return <div className="stack">
+  return <div className="stack rn-order">
     <CommandTextarea box={box} rows={3} maxLength={4000} aria-label={t.order} placeholder={t.orderHint} value={text}
       onChange={event => {setSaid(null); setText(event.target.value);}}
       onKeyDown={event => {

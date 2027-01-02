@@ -370,3 +370,53 @@ test('routes: token, origin, method, body and error codes', async t => {
   assert.deepEqual(await ask('POST', '/api/models/test', '{"model":"granite4.2:3b"}'), [200, undefined]);
   await models.settled();
 });
+
+for (const [gb, wired, expected] of [[16, 0, 16 * 2 / 3], [36, 0, 24], [48, 0, 36], [48, 8192, 8192 * 1048576 / GB]])
+test(`Mac shared memory estimate ${gb}/${wired}`, async t => {
+  const {fake, models} = await setup(t, [granite], {platform: 'darwin', gpu: undefined, memory: () => gb * GB,
+    command: async (file, args) => file.endsWith('system_profiler')
+      ? JSON.stringify({SPDisplaysDataType: [{sppci_model: 'Apple M4 Pro', sppci_cores: '20'}]})
+      : args.includes('hw.memsize') ? String(gb * GB) : args.includes('iogpu.wired_limit_mb') ? String(wired) : 'Apple M4 Pro'});
+  fake.state.loaded = [{name: 'other', size: 3 * GB, size_vram: 3 * GB, context_length: 32768}];
+  const view = await models.view(), gpu = view.pc.gpu!;
+  assert.equal(gpu.name, 'Apple M4 Pro');
+  assert.equal(gpu.shared, true);
+  assert.equal(gpu.cores, 20);
+  assert.ok(Math.abs(gpu.total - expected * GB) < 1);
+  assert.equal(gpu.free, gpu.total);
+  assert.equal(row(view, granite.name).fit, 'good');
+  assert.equal(fitOf(gpu.total + 1, gpu, gb * GB), 'hard');
+  await assert.rejects(prepareModel(granite.name, {ollama: fake.url, platform: 'darwin', freeMemory: () => 1,
+    gpu: async () => gpu}), refused(409, 'NO_SPACE'));
+  assert.ok(!fake.state.calls.some(c => c.path === '/api/create'));
+});
+
+test('Intel Mac shows GPU name with CPU fit; failed Mac commands fall back to memory', async t => {
+  for (const fail of [false, true]) {
+    const {models} = await setup(t, [granite], {platform: 'darwin', gpu: undefined,
+      command: async (file, args) => {
+        if (fail) throw new Error('unavailable');
+        return file.endsWith('system_profiler') ? JSON.stringify({SPDisplaysDataType: [{sppci_model: 'Intel Iris Plus'}]})
+          : args.includes('hw.memsize') ? String(16 * GB) : 'Intel Core i5';
+      }});
+    const view = await models.view();
+    assert.equal(view.pc.memory, 16 * GB);
+    assert.equal(view.pc.gpu?.name ?? null, fail ? null : 'Intel Iris Plus');
+    assert.equal(view.pc.gpu?.shared, undefined);
+    assert.equal(row(view, granite.name).fit, 'slow');
+  }
+});
+
+test('Mac optional wired limit and GPU cores may be unavailable', async t => {
+  const bytes = 36 * 1073741824;
+  const {models} = await setup(t, [], {platform: 'darwin', gpu: undefined, memory: () => bytes,
+    command: async (file, args) => {
+      if (args.includes('iogpu.wired_limit_mb')) throw new Error('missing sysctl');
+      return file.endsWith('system_profiler') ? '{"SPDisplaysDataType":[{"sppci_model":"Apple M4"}]}'
+        : args.includes('hw.memsize') ? String(bytes) : 'Apple M4';
+    }});
+  const gpu = (await models.view()).pc.gpu!;
+  assert.equal(gpu.total, bytes * 2 / 3);
+  assert.equal(gpu.cores, undefined);
+  assert.equal(gpu.shared, true);
+});

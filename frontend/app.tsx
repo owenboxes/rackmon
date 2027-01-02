@@ -21,7 +21,7 @@ import {ModelsPage} from './models/models-page.js';
 import {RunPage} from './run/run-page.js';
 import {AgentUpdateAsk} from './settings/agent-update-card.js';
 import {Settings} from './settings/settings.js';
-import {UpdateNotice} from './settings/updates.js';
+import {UpdateNotice, UpdateToast} from './settings/updates.js';
 import {TeamPage} from './team/team-page.js';
 import {CommandPanel, CommandToggle, useCommandPanel} from './ui/command-panel.js';
 import {Icon} from './ui/icons.js';
@@ -281,6 +281,7 @@ export function Root() {
         {route.view === 'run' && <RunPage key={route.goal} projectId={route.project} goalId={route.goal} />}
       </main>
       <CommandPanel panel={panel} />
+      <UpdateToast screen={routeHash(route)} />
       {searching && <Search onClose={() => setSearching(false)} />}
     </div>
   </AppContext.Provider>;

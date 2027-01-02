@@ -8,7 +8,7 @@ import {Button, Failed, Modal, Select} from '../ui/index.js';
 import {
   canCustomDownload, downloadPercent, effectiveBytes, effectiveContext, effectiveTools, effectiveVision,
   failedMostCoding, filterAndSort, formatBytes, formatContext, formatCount, formatDurationLeft, formatLikes,
-  formatReleaseShort, isDownloaded, memoryBreakdown, needsPolling, ollamaState, type SortOrder, type UseFilter,
+  formatReleaseShort, gpuSummary, isDownloaded, memoryBreakdown, needsPolling, ollamaState, type SortOrder, type UseFilter,
 } from './logic.js';
 import {OLLAMA_DOWNLOAD_URL, words} from './words.js';
 import {OllamaSetup} from '../setup/setup.js';
@@ -143,9 +143,7 @@ export function ModelsPage() {
     oState === 'ready' ? t.ollamaReady : oState === 'stopped' ? t.ollamaStopped : t.ollamaMissing,
     ...(lmReady ? [t.lmStudioReady] : []),
   ].join(' · ');
-  const gpuLabel = view.pc.gpu
-    ? (view.pc.gpu.total > 0 ? t.gpuValue(view.pc.gpu.name, formatBytes(view.pc.gpu.total, t.unknown), formatBytes(view.pc.gpu.free, t.unknown)) : view.pc.gpu.name)
-    : t.unknown;
+  const gpuLabel = gpuSummary(view.pc.gpu, t);
   const memLabel = view.pc.memory > 0 ? formatBytes(view.pc.memory, t.unknown) : t.unknown;
   const diskLabel = view.pc.diskFree !== null ? formatBytes(view.pc.diskFree, t.unknown) : t.unknown;
 
@@ -266,7 +264,7 @@ export function ModelsPage() {
           <span title={t.colReleasedTip}>{t.colReleased}</span>
           <span title={t.colSizeTip}>{t.colSize}</span>
           <span title={t.colPopularityTip}>{t.colPopularity}</span>
-          <span title={t.colFitTip}>{t.colFit}</span>
+          <span title={view.pc.gpu?.shared ? t.colFitTipShared : t.colFitTip}>{t.colFit}</span>
         </div>}
         {filtered.map(row => {
           const key = `${row.server}:${row.id}`;
@@ -400,20 +398,28 @@ function ModelListRow({row, view, open, onToggle, fitText, useText, actions}: {
               <span className="mute sm md-mem-note">{t.memoryFormula}</span>
             </div>
           </div>
-          <div className="md-measure">
-            <span className="mute sm">{t.gpuMemory}</span>
-            {memory.gpu
-              ? <b>{t.gpuMemUsed(formatBytes(memory.gpu.used, t.unknown), formatBytes(memory.gpu.free, t.unknown), formatBytes(memory.gpu.total, t.unknown))}</b>
-              : <span className="mute">{t.noGpuInfo}</span>}
-          </div>
-          <div className="md-measure">
-            <span className="mute sm">{t.ramMemory}</span>
-            <b>{memory.ramUsed === 0
-              ? t.ramUnused
-              : memory.gpu === null
-              ? t.ramAll(formatBytes(memory.ramUsed, t.unknown), formatBytes(memory.ramTotal, t.unknown))
-              : t.ramExtra(formatBytes(memory.ramUsed, t.unknown), formatBytes(memory.ramTotal, t.unknown))}</b>
-          </div>
+          {memory.shared ? <div className="md-measure">
+            <span className="mute sm">{t.sharedMemory}</span>
+            <div>
+              <b>{t.sharedMemUsed(formatBytes(memory.total, t.unknown), formatBytes(memory.gpu!.free, t.unknown), formatBytes(memory.ramTotal, t.unknown))}</b>
+              <span className="mute sm md-mem-note">{t.sharedMemNote}</span>
+            </div>
+          </div> : <>
+            <div className="md-measure">
+              <span className="mute sm">{t.gpuMemory}</span>
+              {memory.gpu
+                ? <b>{t.gpuMemUsed(formatBytes(memory.gpu.used, t.unknown), formatBytes(memory.gpu.free, t.unknown), formatBytes(memory.gpu.total, t.unknown))}</b>
+                : <span className="mute">{t.noGpuInfo}</span>}
+            </div>
+            <div className="md-measure">
+              <span className="mute sm">{t.ramMemory}</span>
+              <b>{memory.ramUsed === 0
+                ? t.ramUnused
+                : memory.gpu === null
+                ? t.ramAll(formatBytes(memory.ramUsed, t.unknown), formatBytes(memory.ramTotal, t.unknown))
+                : t.ramExtra(formatBytes(memory.ramUsed, t.unknown), formatBytes(memory.ramTotal, t.unknown))}</b>
+            </div>
+          </>}
           {memory.hard && <p className="err sm" data-memory-hard="">{t.memoryNotEnough}</p>}
         </> : <p className="mute sm">{t.noData}</p>}
       </div>

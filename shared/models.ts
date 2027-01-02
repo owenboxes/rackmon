@@ -29,7 +29,7 @@ export interface ModelRow {
   download: DownloadView | null; testing: boolean; testError: string | null; measured: Measured | null;
 }
 export interface ModelsView {
-  pc: {gpu: {name: string; total: number; free: number} | null; memory: number; diskFree: number | null};
+  pc: {gpu: {name: string; total: number; free: number; shared?: true; cores?: number} | null; memory: number; diskFree: number | null};
   servers: {id: 'ollama' | 'lmstudio'; state: 'ready' | 'stopped' | 'missing'; version: string | null}[];
   /** model null: nothing fits this PC for that use. */
   recommended: {use: ModelUse; model: string | null; why: Text}[];

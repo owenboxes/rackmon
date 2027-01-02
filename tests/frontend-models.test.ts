@@ -8,7 +8,7 @@ import {parseRoute, routeHash} from '../frontend/core/route.js';
 import {
   canCustomDownload, downloadPercent, effectiveBytes, effectiveContext, effectiveTools, effectiveVision,
   failedMostCoding, filterAndSort, formatBytes, formatContext, formatCount, formatDurationLeft, formatLikes,
-  formatReleaseShort, formatYearMonth, isDownloaded, memoryBreakdown, needsPolling, ollamaState,
+  formatReleaseShort, formatYearMonth, gpuSummary, isDownloaded, memoryBreakdown, needsPolling, ollamaState,
 } from '../frontend/models/logic.js';
 import {OLLAMA_DOWNLOAD_URL, words} from '../frontend/models/words.js';
 import {startFakeApi, type Scenario} from './fakes/app-api.js';
@@ -162,6 +162,57 @@ test('memoryBreakdown covers fits entirely, split, does not fit, no card, and no
 
   // No data: needBytes null.
   assert.equal(memoryBreakdown({needBytes: null, fit: 'unknown'}, pcWithGpu), null);
+});
+
+test('gpuSummary formats shared memory (with and without cores), discrete GPU, Intel Mac, and CPU-only in ko/en', () => {
+  const sharedWithCores: ModelsView['pc']['gpu'] = {name: 'Apple M4 Pro', total: gib(24), free: gib(24), shared: true, cores: 20};
+  const sharedNoCores: ModelsView['pc']['gpu'] = {name: 'Apple M4', total: gib(24), free: gib(24), shared: true};
+  const discrete: ModelsView['pc']['gpu'] = {name: 'RTX 5060 Laptop', total: gib(8), free: gib(6)};
+  const intelMac: ModelsView['pc']['gpu'] = {name: 'Intel Iris Plus', total: 0, free: 0};
+
+  assert.equal(gpuSummary(sharedWithCores, words.ko), 'Apple M4 Pro · GPU 20코어 · 메모리 공유');
+  assert.equal(gpuSummary(sharedWithCores, words.en), 'Apple M4 Pro · 20-core GPU · Shared memory');
+  assert.equal(gpuSummary(sharedNoCores, words.ko), 'Apple M4 · 메모리 공유');
+  assert.equal(gpuSummary(sharedNoCores, words.en), 'Apple M4 · Shared memory');
+
+  assert.equal(gpuSummary(discrete, words.ko), 'RTX 5060 Laptop · 8GB 중 6GB 비어 있음');
+  assert.equal(gpuSummary(discrete, words.en), 'RTX 5060 Laptop · 6GB free of 8GB');
+  assert.equal(gpuSummary(intelMac, words.ko), 'Intel Iris Plus');
+  assert.equal(gpuSummary(intelMac, words.en), 'Intel Iris Plus');
+  assert.equal(gpuSummary(null, words.ko), '알 수 없음');
+  assert.equal(gpuSummary(null, words.en), 'Unknown');
+});
+
+test('memoryBreakdown does not split or double-count shared memory', () => {
+  const pcShared: ModelsView['pc'] = {
+    gpu: {name: 'Apple M4 Pro', total: gib(24), free: gib(24), shared: true, cores: 20},
+    memory: gib(36),
+    diskFree: gib(200),
+  };
+
+  const fitsShared = memoryBreakdown({needBytes: gib(7.4), fit: 'good'}, pcShared)!;
+  assert.equal(fitsShared.shared, true);
+  assert.equal(fitsShared.total, gib(7.4));
+  assert.equal(fitsShared.gpu?.used, gib(7.4));
+  assert.equal(fitsShared.gpu?.free, gib(24));
+  assert.equal(fitsShared.ramUsed, 0);
+  assert.equal(fitsShared.ramTotal, gib(36));
+  assert.equal(fitsShared.hard, false);
+
+  // Even when needBytes exceeds the GPU limit, shared memory is never split into separate RAM.
+  const hardShared = memoryBreakdown({needBytes: gib(30), fit: 'hard'}, pcShared)!;
+  assert.equal(hardShared.shared, true);
+  assert.equal(hardShared.total, gib(30));
+  assert.equal(hardShared.gpu?.used, gib(30));
+  assert.equal(hardShared.ramUsed, 0);
+  assert.equal(hardShared.ramTotal, gib(36));
+  assert.equal(hardShared.hard, true);
+
+  // Non-shared GPUs and CPU-only keep shared: false.
+  const discrete = memoryBreakdown({needBytes: gib(9), fit: 'fair'}, {gpu: {name: 'GPU', total: gib(8), free: gib(7.7)}, memory: gib(31), diskFree: gib(100)})!;
+  assert.equal(discrete.shared, false);
+  const cpuOnly = memoryBreakdown({needBytes: gib(7.4), fit: 'slow'}, {gpu: null, memory: gib(16), diskFree: gib(100)})!;
+  assert.equal(cpuOnly.shared, false);
 });
 
 test('formatting helpers format bytes, counts, dates, context, durations, and percentages', () => {
