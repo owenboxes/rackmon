@@ -608,3 +608,11 @@ Copilot CLI 1.0.126과 Gemini CLI 0.73.0을 임시 git 폴더에서 `scripts/acp
 | Claude의 `total_cost_usd`, `modelUsage` | 대화를 이어 가면 누적값 |
 | Codex의 `usage` | 대화를 이어 가면 누적값 (입력 16,678 → 33,412 → 50,202) |
 | `--max-budget-usd` | 누적이 아니라 이번 실행에서 쓴 만큼과 비교 |
+
+컨테이너 팀의 인자(`agent-runner-cli.ts`)로 이 컴퓨터에서 다시 시험했다(Haiku, 각 1회). 실제 컨테이너 안에서는 아직 미검증이다.
+
+| 확인한 것 | 결과 |
+|---|---|
+| `/context`, `/compact`, `/code-review low`, 저장소 명령어 | 가능. `Agent,Task`를 막아도 `/code-review`가 됨 |
+| `/compact`, `/code-review`의 진행 중 사용량 | 나오지 않음. `message_start`가 없고 `usage`도 0. 끝난 뒤 `modelUsage`의 늘어난 만큼으로만 알 수 있음 |
+| `/compact`가 쓴 양 | 입력 4,435, 캐시 31,889, 출력 994 토큰 |
