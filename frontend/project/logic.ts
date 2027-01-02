@@ -4,6 +4,7 @@ import type {Preset} from '../../shared/org.mjs';
 import type {ModelSettingsView} from '../../shared/workplace.js';
 import {money, relativeTime} from '../core/format.js';
 import type {Lang} from '../i18n/dict.js';
+import {taskReason} from '../run/words.js';
 
 // What /work took from the Chat box, until a project's goal box takes it.
 let carried = '';
@@ -216,7 +217,9 @@ export const repeatsStatus = (reason: string, statusLabel: string): boolean =>
 export function goalReason(goal: GoalView, statusLabel: string, lang: Lang, now = Date.now()): string | null {
   if (goal.status === 'queued') return goal.queued?.message || goal.reason || null;
   if (goal.status === 'running') {
-    return goal.reason || goal.tasks.find(t => (t.status === 'running' || t.status === 'waiting') && t.reason)?.reason || null;
+    const preparing = goal.tasks.find(t => t.status === 'running' && t.preparing)?.preparing;
+    return goal.reason || (preparing ? taskReason({preparing, reason: null}, lang) : null)
+      || goal.tasks.find(t => (t.status === 'running' || t.status === 'waiting') && t.reason)?.reason || null;
   }
   if (goal.status === 'waiting') {
     const base = goal.reason || goal.tasks.find(t => t.status === 'waiting' && t.reason)?.reason || null;

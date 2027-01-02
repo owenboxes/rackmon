@@ -59,12 +59,12 @@ const organisation = (teams: AppTeam[]): AppOrg => ({version: 1, tenants: [{id: 
 const twoTeams = () => organisation([team('web', true, ['codex'], 'claude'), team('docs', false, ['claude'])]);
 
 // One agent of a running task works at a time (3.1): the first member, after a coordinator.
-function acting(status: TaskStatus, agents: Pick<AgentView, 'role' | 'cli' | 'model' | 'effort'>[]): AgentView[] {
+function acting(status: TaskStatus, agents: Pick<AgentView, 'role' | 'cli' | 'model' | 'effort'>[], preparing?: TaskView['preparing']): AgentView[] {
   const rest: Record<TaskStatus, AgentStatus> = {pending: 'idle', queued: 'idle', blocked: 'idle', running: 'idle', waiting: 'waiting',
     paused: 'waiting', 'needs-user': 'waiting', checked: 'done', landing: 'done', unchecked: 'done', applied: 'done',
     stopped: 'stopped', failed: 'failed'};
   return agents.map(({role, cli, model, effort}, i) => {
-    const works = status === 'running' && i === Math.min(1, agents.length - 1);
+    const works = status === 'running' && !preparing && i === Math.min(1, agents.length - 1);
     return {role, cli, model, ...(effort !== undefined ? {effort} : {}), status: works ? 'working' : rest[status], doing: works ? '파일을 고치고 있습니다.' : null};
   });
 }
@@ -75,12 +75,15 @@ function task(org: AppOrg, name: string, teamName: string, status: TaskStatus, e
   const found = org.tenants[0]!.teams.find(t => t.id === 'team:' + teamName)!;
   const container = usesContainer(found), started = !['pending', 'queued', 'blocked'].includes(status);
   const approved = ['applied', 'landing'].includes(status) && container;
+  const {preparing, ...rest} = extra;
+  const stage = status === 'running' && container ? preparing : undefined;
   return {id: 'task:' + name, team: found.id, title: name + ' 작업', risk: 'mid', status, after: [], reason: null,
     startedAt: started ? at : null, endedAt: ['applied', 'failed', 'unchecked'].includes(status) ? at : null,
-    agents: acting(status, [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: r.model ?? DEFAULT_MODELS[r.agent]}))),
+    agents: acting(status, [...(found.coordinator ? [found.coordinator] : []), ...found.members].map(r => ({role: r.id, cli: r.agent, model: r.model ?? DEFAULT_MODELS[r.agent]})), stage),
     orders: [],
     hash: ['checked', 'needs-user', 'landing', 'applied', 'unchecked'].includes(status) ? hashOf(name) : null,
-    audits: [], sessionContinued: null, queued: null, ...extra,
+    audits: [], sessionContinued: null, queued: null, ...rest,
+    ...(stage !== undefined ? {preparing: stage} : {}),
     ...(container ? {container: true as const, approval: (extra as {approval?: TaskView['approval']}).approval
       ?? (approved ? {status: 'approved', level: 'team', by: found.coordinator!.id, reason: '검사를 통과했습니다.'} : null)}
       : {container: false as const, approval: null})};
@@ -173,9 +176,9 @@ const DEFAULT_CLI_COMMANDS: CliCommandInfo[] = [
 
 /** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
 /** askAgents: the question about automatic agent updates is still open. */
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = [], reply: replyText, localReply, cliCommands, cliOrder}:
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = [], preparing, reply: replyText, localReply, cliCommands, cliOrder}:
   {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean; agents?: AgentInfo[];
-    reply?: (text: string) => string; localReply?: (text: string) => string;
+    preparing?: TaskView['preparing']; reply?: (text: string) => string; localReply?: (text: string) => string;
     cliCommands?: CliCommandInfo[] | ((task: TaskView) => CliCommandInfo[] | {error: string});
     cliOrder?: (order: {role: string; text: string; command: CliCommand; task: TaskView | undefined; goal: GoalView}) => CliOrderBehavior}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
@@ -200,7 +203,18 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   // ---- Goals
   const goalOf = (p: ProjectState, id: string) => p.goals.find(g => g.id === id) ?? fail(404, 'NOT_FOUND', '목표를 찾을 수 없습니다.');
   const taskOf = (g: GoalView, id: string) => g.tasks.find(t => t.id === id) ?? fail(404, 'NOT_FOUND', '과제를 찾을 수 없습니다.');
-  const moved = (p: ProjectState, g: GoalView) => {for (const t of g.tasks) t.agents = acting(t.status, t.agents); emit({type: 'goal', project: p.info.id, goal: g.id, status: g.status}); return {id: g.id, status: g.status};};
+  const moved = (p: ProjectState, g: GoalView) => {for (const t of g.tasks) t.agents = acting(t.status, t.agents, t.preparing); emit({type: 'goal', project: p.info.id, goal: g.id, status: g.status}); return {id: g.id, status: g.status};};
+  const setPreparing = (step: TaskView['preparing'] | null, reason: string | null = null) => {
+    for (const p of state.values()) for (const g of p.goals) {
+      const t = g.tasks.find(x => x.status === 'running' && x.container);
+      if (!t) continue;
+      if (step !== null) {t.preparing = step; t.reason = null;}
+      else {delete t.preparing; t.reason = reason;}
+      moved(p, g);
+      return;
+    }
+  };
+  if (preparing !== undefined) setPreparing(preparing);
   const target = (params: Record<string, string>) => {
     const p = find(params.id!), g = goalOf(p, params.goal!);
     return {p, g};
@@ -581,6 +595,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       Object.assign(g, {status: 'stopped', reason: '사용자가 정지했습니다.', question: null, queued: null, limit: null}); // a kept result stays (3.3)
       for (const t of g.tasks) if (['queued', 'running', 'waiting', 'paused', 'needs-user', 'landing'].includes(t.status)) {
         Object.assign(t, {status: 'stopped', reason: '사용자가 정지했습니다.', queued: null});
+        delete t.preparing;
         if (t.container && t.approval?.status === 'needs-user') t.approval = null;
       }
       return moved(p, g);
@@ -1032,7 +1047,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
   await new Promise<void>((accept, reject) => {server.once('error', reject); server.listen(port, '127.0.0.1', () => accept());});
   const listening = (server.address() as AddressInfo).port;
   return {
-    url: `http://127.0.0.1:${listening}`, port: listening, token,
+    url: `http://127.0.0.1:${listening}`, port: listening, token, setPreparing,
     async close() {
       for (const chat of chats.values()) clearTimeout(chat.timer);
       for (const timer of modelTimers.values()) clearTimeout(timer);
