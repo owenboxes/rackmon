@@ -151,6 +151,17 @@ test('commands route returns an empty container list and rejects command orders 
     assert.deepEqual((await f.call('GET',`/api/goals/${id}`)).body.tasks[0].orders,[]);
   }finally{release();}
 });
+test('C52 goal API forwards container inventory and coordinator command metadata without text steering',async t=>{
+  let release!:()=>void;const gate=new Promise<void>(r=>release=r),received:unknown[]=[];
+  const f=await fixture(t,{tasks:[work('price')],script:async()=>{await gate;return {};}});
+  f.fake.runner.commands=(_id,role)=>role==='role:price-dev'?[{name:'project-only',about:'custom',hint:'',kind:'custom'}]:[{name:'context',about:'context',hint:'',kind:'builtin'}];
+  f.fake.runner.command=(id,role,command,_update)=>{received.push({id,role,command});return {delivered:false,reason:'다음 차례에 전달합니다.'};};
+  try{const id=await f.start();for(let i=0;i<1000&&!f.fake.runs.length;i++)await delay(10);const task=f.fake.runs[0].task.id;
+    const listed=await f.call('GET',`/api/goals/${id}/tasks/${task}/commands`);assert.equal(listed.status,200);assert.equal(listed.body.commands[0].name,'context');
+    const denied=await f.call('POST',`/api/goals/${id}/orders`,{role:'role:price-dev',text:'/context',command:{name:'context',args:''}});assert.equal(denied.body.delivered,false);assert.notEqual(denied.body.reason,'다음 차례에 전달합니다.');
+    const sent=await f.call('POST',`/api/goals/${id}/orders`,{role:'role:price-lead',text:'display-only',command:{name:'context',args:''}});assert.equal(sent.status,200);assert.equal(sent.body.reason,'다음 차례에 전달합니다.');assert.deepEqual(received,[{id:task,role:'role:price-lead',command:{name:'context',args:''}}]);assert.deepEqual(f.fake.orders,[]);
+  }finally{release();}
+});
 
 test('0.5.0 saved default container team starts a goal and never assigns its Antigravity adviser', async t => {
   const task = {id:'task:dev',team:'team:dev',title:'Edit',risk:'low',difficulty:'low',owns:['src/value.mjs'],after:[],

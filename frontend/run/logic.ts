@@ -103,9 +103,9 @@ export const canChangeModel = (status: TaskStatus) => status === 'running' || st
 export const canDecide = (task: TaskView, changes: Pick<TaskChanges, 'hash'> | undefined) =>
   (task.container || !!task.approval) && task.status === 'needs-user' && !!task.hash && changes?.hash === task.hash;
 
-/** CLI-only commands are read only for a non-coordinator Claude worker on a running containerless task. */
+/** Container roles close command admission individually; host leads are reviewers. */
 export const canUseCliCommands = (task: Pick<TaskView, 'container' | 'status'>, agent: Pick<AgentView, 'role' | 'cli'>, coordinator: string | null) =>
-  agent.cli === 'claude' && agent.role !== coordinator && !task.container && task.status === 'running';
+  agent.cli === 'claude' && (task.container || agent.role !== coordinator) && task.status === 'running';
 
 export type CommandOrderState = 'queued' | 'running' | 'done' | 'failed' | 'not-run';
 export function commandOrderState(order: Pick<OrderView, 'delivered' | 'reason' | 'result'>, goal: GoalStatus): CommandOrderState {

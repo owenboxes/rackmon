@@ -18,6 +18,7 @@ type Event =
   | {kind: 'start'; key: string; at: number; input: number}
   | {kind: 'end'; key: string; agent: string; session: string; tokens: number; usd: number | null;
       interrupted: boolean; snapshot?: Snapshot; partial: boolean}
+  | {kind:'supplement';key:string;agent:string;tokens:number;usd:number|null;expectedTokens:number;expectedUsd:number}
   | {kind: 'codex'; agents: string[]}
   | {kind: 'warn' | 'partial' | 'reject' | 'recover'};
 
@@ -117,6 +118,7 @@ export class LimitLedger {
   private sessions = new Set<string>();
   private totals = new Map<string, {key: string; snapshot: Snapshot; baseline?: Snapshot}>();
   private recorded = new Map<string, Size & {interrupted: boolean; agent: string}>();
+  private supplements=new Map<string,Size&{agent:string}>();
   private unknown = 0;
   private stopped = new Set<string>();
   private history = new Map<string, {calls: Map<string, Size>; last: Size; growth: Size}>();
@@ -182,6 +184,13 @@ export class LimitLedger {
       case 'warn': this.warned = true; return;
       case 'partial': this.partial = true; return;
       case 'reject': this.rejected++; this.partial = true; return;
+      case 'supplement': {
+        const old=this.supplements.get(e.key)??{tokens:0,usd:0};
+        this.tokens=Math.max(0,this.tokens+e.tokens-old.tokens);this.usd=Math.max(0,round(this.usd+(e.usd??0)-old.usd));
+        this.unknownPrice ||= e.usd===null;
+        this.supplements.set(e.key,{tokens:e.tokens,usd:e.usd??0,agent:e.agent});
+        this.updateHistory(e.agent,e.key,{tokens:e.expectedTokens,usd:e.expectedUsd});return;
+      }
       case 'reserve':
         this.sessions.add(e.call.session);
         this.stopped.delete(e.call.agent);
@@ -264,7 +273,7 @@ export class LimitLedger {
     if (!c || Array.isArray(c) || !validId(c.id) || !validId(c.session) || !validId(c.agent) ||
         !validateModelId('claude', c.model).ok || !instant(now)) this.reject();
     const key = keyOf(c);
-    const known = this.pending.get(key) ?? this.recorded.get(key);
+    const known = this.pending.get(key) ?? this.recorded.get(key) ?? this.supplements.get(key);
     if (known && known.agent !== hash(c.agent)) this.reject();
     return key;
   }
@@ -287,6 +296,19 @@ export class LimitLedger {
   }
 
   unregistered() { this.save({kind: 'partial'}); }
+
+  /** Only the provisional part may shrink. Identified transcript messages remain immutable. */
+  supplement(c:Call,expected:Usage,covered:Usage,usd:number|null,coveredUsd:number,now:number){
+    const key=this.validate(c,now);
+    const fields=['input','cached','cacheWrite','output'] as const;
+    if(!fields.every(k=>size(expected[k])&&size(covered[k]))||!size(totalTokens(expected))||usd!==null&&!positive(usd)||!positive(coveredUsd))this.reject();
+    const tokens=fields.reduce((sum,k)=>sum+Math.max(0,expected[k]!-covered[k]!),0);
+    if(!size(tokens))this.reject();
+    const amount=usd===null?null:round(Math.max(0,usd-coveredUsd));
+    const old=this.supplements.get(key);
+    if(old&&old.tokens===tokens&&amount===old.usd)return;
+    this.save({kind:'supplement',key,agent:hash(c.agent),tokens,usd:amount,expectedTokens:totalTokens(expected)!,expectedUsd:usd??0});
+  }
 
   private threshold(fraction: number) {
     const {tokens, usd} = this.limits;

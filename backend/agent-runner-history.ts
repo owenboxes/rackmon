@@ -23,7 +23,9 @@ for kind,folder in [('claude','.claude/projects'),('codex','.codex/sessions')]:
                         fields=['input_tokens','output_tokens','cache_creation_input_tokens','cache_read_input_tokens']
                         usage={k:u.get(k) for k in fields}
                         usage['cache_creation']={k:v for k,v in (u.get('cache_creation') or {}).items() if k in ['ephemeral_5m_input_tokens','ephemeral_1h_input_tokens']}
-                        print(json.dumps([kind,d['sessionId'],m['model'],m['id'],usage]))
+                        source='sidechain' if d.get('isSidechain') is True or 'subagents' in path.parts else 'normal'
+                        at=d.get('timestamp')
+                        print(json.dumps([kind,d['sessionId'],m['model'],m['id'],usage,{'source':source,'at':at if isinstance(at,str) else None}]))
                     elif kind=='codex':
                         if d.get('type')=='session_meta': sid=p['id']
                         if d.get('type')=='turn_context': model=p['model']
@@ -33,7 +35,7 @@ for kind,folder in [('claude','.claude/projects'),('codex','.codex/sessions')]:
                 except Exception: print('null')
 `;
 
-export type Historical = Measurement & {session: string};
+export type Historical = Measurement & {session: string;source?:'normal'|'sidechain';at?:number};
 export type History = Historical[] & {partial?: boolean};
 export async function readHistory(box: Pick<Sandbox, 'exec'>, name: string): Promise<History> {
   const child = box.exec(name, ['python3', '-I', '-']);
@@ -57,12 +59,13 @@ export async function readHistory(box: Pick<Sandbox, 'exec'>, name: string): Pro
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
-      const [cli, session, model, id, data] = JSON.parse(line);
+      const [cli, session, model, id, data,meta] = JSON.parse(line);
       if (!identifier(session) || !validateModelId(cli, model).ok || /^sk-/i.test(model)) throw Error();
       if (cli === 'claude' && identifier(id)) {
         const usage = normalizeUsage('claude', [{id, model, usage: data}]);
         if (totalTokens(usage) === null) throw Error();
-        history.push({session, model, id, usage});
+        const details=row(meta),at=typeof details.at==='string'?Date.parse(details.at):NaN;
+        history.push({session, model, id, usage,...(details.source==='normal'||details.source==='sidechain'?{source:details.source}:{}),...(Number.isFinite(at)?{at}:{})});
       } else if (cli === 'codex') {
         const total = snapshot(row(data));
         history.push({session, model, id: 'c-'+total.input_tokens+'-'+total.output_tokens, total});

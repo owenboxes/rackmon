@@ -273,7 +273,7 @@ test('E CLI shows safe switches, unknown waits, one warning and explicit login c
   assert.match(result.stdout,/run\(task, true\)/);
   assert.equal(run(['start',join(dir,'task.json'),'--login-changed']).status,1);
 });
-function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
+function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude',overrides:Partial<ConstructorParameters<typeof TeamRunner>[1]>={}) {
   const dir = mkdtempSync(join(tmpdir(), 'aw-team-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const events: string[] = [], sent: any[] = [], sessions: string[] = [];
@@ -282,7 +282,8 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
   const task: Task = {id: 'task:x', team: 'team:x', tenant: 'tenant:x', base: 'a'.repeat(40),
     owns: ['a'], check: ['private-check'], accounts: ['account:one', 'account:two'],
     agents: [{role: 'role:x', cli, model: cli === 'claude' ? haiku : luna, prompt: 'private-text'}]};
-  let fault = '', calls = 0, used = 0, tokens = 10, empty = false, history: any[] = [];
+  let fault = '', calls = 0, used = 0, tokens = 10, empty = false, history: any[] = [],outside=false;
+  const modelInputs=new Map<string,number>();
   let alert: (s: string) => void, during: () => void = () => {};
   const seen: {call: string; owns: string[]; base: string}[] = [], argv: string[][] = [];
   function step(s: string) {
@@ -305,9 +306,10 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
     files: (source: {owns: string[]; base: string}) => ({
       async put() {step('put'); seen.push({call: 'put', owns: source.owns, base: source.base})},
       diff(patch: Buffer) {return {files: ['a'], diff: 'diff of ' + patch}},
-      async collect() {step('collect'); return Buffer.from(JSON.stringify(empty ? [task.base] : [task.base, ['a', '100644', 'YQ==']]))},
+      async collect() {step('collect'); return Buffer.from(JSON.stringify(empty ? [task.base] : [task.base, [outside?'outside':'a', '100644', 'YQ==']]))},
       async check(patch: Buffer) {
         step('check');
+        if(outside)return {ok:false as const,reason:'담당 밖 파일을 바꾸었습니다.'};
         seen.push({call: 'check', owns: source.owns, base: source.base});
         if (fault === 'red') throw new CheckError(false, 1, Buffer.alloc(0), Buffer.alloc(0));
         if (fault === 'busy') return {ok: false as const, reason: '메모리 부족'};
@@ -341,6 +343,7 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
             const req = JSON.parse(data.toString());
             sent.push(req);
             queueMicrotask(() => {
+              if(req.type==='control_request'&&req.request?.subtype==='initialize'&&fault!=='command-no-list')emit({type:'control_response',response:{subtype:'success',request_id:req.request_id,response:{commands:[{name:'context',builtin:true},{name:'compact',builtin:true},{name:'code-review',builtin:true},...['failure','empty','wait','outside'].map(name=>({name,source:'project'}))]}}});
               if (req.method === 'initialize') emit({id: req.id, result: {}});
               if (req.method === 'thread/start' || req.method === 'thread/resume') {
                 sessions.push(req.params.threadId ?? 'thread-1');
@@ -361,6 +364,19 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
               if (fault === 'silent') return;
               if (fault === 'rogue') return alert('등록되지 않은 CLI');
               emit({type: 'system', subtype: 'init', session_id: sid, model});
+              if(fault.startsWith('command')&&req.message.content.startsWith('/')){
+                const command=req.message.content,at=Date.now(),before=modelInputs.get(sid)??tokens;
+                if(command==='/wait')return;
+                if(fault==='command-audit'||fault==='command-forbidden')for(let i=0;i<4;i++)emit({type:'assistant',message:{content:[{type:'tool_use',id:'tool-'+i,name:'Bash',input:{command:fault==='command-forbidden'?'git push':'npm test'}}]}});
+                if(command==='/outside')outside=true;
+                const amount=command==='/context'?0:50,current=before+amount;modelInputs.set(sid,current);
+                if(command==='/compact')emit({type:'system',subtype:'compact_boundary',session_id:sid,compact_metadata:{pre_tokens:36055,post_tokens:10498}});
+                if(command==='/code-review low'&&fault==='command-limit')emit({type:'assistant',session_id:sid,error:'rate_limit'});
+                if(command!=='/compact'&&command!=='/empty')emit({type:'assistant',message:{content:[{type:'text',text:'command answer'}]}});
+                if(amount&&fault!=='command-late')history.push({session:sid,model,id:'command-'+n,source:'sidechain',at,usage:{input:amount,cached:0,cacheWrite:0,cacheWrite1h:0,output:0}});
+                emit({type:'result',subtype:command==='/failure'?'error':'success',session_id:sid,is_error:command==='/failure'||fault==='command-limit',result:command==='/empty'?'':'command answer',usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},modelUsage:{[model]:{inputTokens:current,outputTokens:0,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:current*.000001,contextWindow:10000}},total_cost_usd:current*.000001});queueMicrotask(()=>child.emit('close',0));return;
+              }
+              if(fault==='command-peer-wait'&&agent==='worker1')return;
               if (fault === 'login' || fault === 'unrecognised' || (fault === 'limit' && account === 'aw-one')) {
                 emit({type: 'assistant', session_id: sid, error: fault === 'login' ? 'authentication_failed' :
                   fault === 'limit' ? 'rate_limit' : 'unknown_failure'});
@@ -380,9 +396,10 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
               stream({type: 'message_stop'});
               if (fault === 'hook') return emit({type: 'control_request', request_id: 'hook', request: {subtype: 'hook_callback', callback_id: 'budget'}});
               if (fault === 'hang-after') return;
+              const current=(modelInputs.get(sid)??0)+tokens;modelInputs.set(sid,current);
               emit({type: 'result', session_id: fault === 'sid'?'wrong': sid,
                 usage: {...usage, output_tokens: fault === 'gap' ? 330 : fault === 'short' ? 20 : streamed ? 301 : 0},
-                modelUsage: {[model]: {contextWindow: fault === 'small'?6: 10000}}, is_error: fault === 'result' || (fault === 'once' && n === 2), result: '완료'});
+                modelUsage: fault==='command-no-baseline'?{}:{[model]: {inputTokens:current,outputTokens:0,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:current*.000001,contextWindow: fault === 'small'?6: 10000}},total_cost_usd:current*.000001,is_error: fault === 'result' || (fault === 'once' && n === 2), result: '완료'});
             });
           });
           return child;
@@ -390,11 +407,92 @@ function fixture(t: TestContext, cli: 'claude' | 'codex' = 'claude') {
       };
     },
   };
-  const runner = new TeamRunner(dir, deps);
-  return {task, runner, dir, installs, events, sent, sessions, seen, argv, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, deps),
+  const effective={...deps,...overrides},runner = new TeamRunner(dir, effective);
+  return {task, runner, dir, installs, events, sent, sessions, seen, argv, complete: (agent: string) => completions.get(agent)?.(), restart: () => new TeamRunner(dir, effective),
     fault: (s: string) => fault = s, during: (fn: () => void) => during = fn, tokens: (n: number) => tokens = n,
     empty: () => empty = true, history: (h: any[]) => history = h, used: () => used};
 }
+
+test('C52 container commands run FIFO after success, are separate from steer, and close admission',async t=>{
+  const f=fixture(t);f.fault('command');const results:any[]=[];let queued=false;
+  f.during(()=>{const request=f.sent.at(-1);if(!queued){queued=true;assert.ok(f.runner.commands(f.task.id,'role:x').some(c=>c.name==='context'));
+    assert.notEqual(f.runner.command(f.task.id,'role:x',{name:'personal-only',args:''},()=>assert.fail()).reason,'다음 차례에 전달합니다.');
+    for(const [name,args] of [['failure',''],['empty',''],['code-review','low'],['context',''],['compact','']])assert.equal(f.runner.command(f.task.id,'role:x',{name,args},v=>{if(v.result)results.push(v.result);}).reason,'다음 차례에 전달합니다.');
+  }else if(request.message.content.startsWith('/'))void f.runner.order(f.task.id,'role:x','must-not-enter-command').then(ok=>assert.equal(ok,false));});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'pass',state.reason??'expected pass');
+  assert.deepEqual(f.sent.filter(r=>r.type==='user').map(r=>r.message.content),['private-text','/failure','/empty','/code-review low','/context','/compact']);
+  assert.deepEqual(results.map(r=>r.ok),[false,false,true,true,true]);assert.equal(results[1].text,'답이 비어 있습니다.');assert.equal(results[4].text,'토큰 36,055 → 10,498');
+  assert.equal(state.usage?.tokens,210);assert.equal(state.usage?.unknown,0);
+  const recorded=readFileSync(join(f.dir,'runs.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));assert.equal(recorded[4].input,0);assert.equal(recorded[4].output,0);assert.equal(recorded[4].usd,0);
+  assert.notEqual(f.runner.command(f.task.id,'role:x',{name:'context',args:''},()=>assert.fail()).reason,'다음 차례에 전달합니다.');
+  assert.equal(new Set(f.sessions).size,1);assert.equal(f.argv.slice(1).every(args=>args.includes('--resume')),true);
+});
+test('C52 command account limit records the block without retry, fallback or account switching',async t=>{
+  const f=fixture(t);f.fault('command-limit');f.task.accountSwitch={claude:true};const results:any[]=[];let queued=false;
+  f.during(()=>{if(queued)return;queued=true;for(const [name,args] of [['code-review','low'],['context','']])f.runner.command(f.task.id,'role:x',{name,args},v=>{if(v.result)results.push(v);});});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'pass',state.reason??'expected pass');assert.equal(f.argv.length,2);assert.equal(state.switches?.length??0,0);assert.match(results[0].result.text,/계정 한도/);assert.equal(results[1].delivered,false);
+  assert.ok(new AccountBlocks(join(f.dir,'account-blocks.dat')).read().some(b=>b.account==='account:one'));
+});
+test('C52 command token overrun stops before the next queued command and USD cap is passed only to commands',async t=>{
+  const f=fixture(t);f.fault('command');f.task.limits={tokens:50,usd:1};const results:any[]=[];let queued=false;
+  f.during(()=>{if(queued)return;queued=true;for(const name of ['code-review','context'])f.runner.command(f.task.id,'role:x',{name,args:''},v=>{if(v.result)results.push(v);});});
+  const state=await f.runner.run(f.task);assert.equal(state.status,'stopped');assert.equal(f.argv.length,2);assert.ok(!f.argv[0].includes('--max-budget-usd'));assert.ok(f.argv[1].includes('--max-budget-usd'));assert.equal(results[1].delivered,false);
+});
+test('C52 stop during a command cancels it and settles the rest without replay after restart',async t=>{
+  const f=fixture(t);f.fault('command');let queued=false;const results:any[]=[];
+  f.during(()=>{if(!queued){queued=true;for(const name of ['wait','context'])f.runner.command(f.task.id,'role:x',{name,args:''},v=>{if(v.result)results.push(v);});}else if(f.sent.at(-1).message.content==='/wait')f.runner.stop(f.task.id);});
+  assert.equal((await f.runner.run(f.task)).status,'stopped');assert.equal(results.length,2);assert.equal(results[0].result.ok,false);assert.equal(results[1].delivered,false);f.during(()=>{});f.fault('');
+  assert.equal((await f.restart().run(f.task,true)).status,'pass');assert.equal(f.sent.filter(r=>r.type==='user'&&r.message.content==='/context').length,0);
+});
+test('C52 command outside the owned files is rejected by the final collection check',async t=>{
+  const f=fixture(t);f.fault('command');let queued=false;
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'outside',args:''},()=>{});}});
+  const state=await f.runner.run(f.task);assert.notEqual(state.status,'pass');assert.match(state.reason!,/담당 밖/);
+});
+test('C52 missing initialize inventory is retryable rather than an empty list',async t=>{
+  const f=fixture(t);f.fault('command-no-list');let checked=false;f.during(()=>{assert.throws(()=>f.runner.commands(f.task.id),/아직/);checked=true;});assert.equal((await f.runner.run(f.task)).status,'pass');assert.equal(checked,true);
+});
+test('C52 a session without modelUsage baseline refuses the command without inventing usage',async t=>{
+  const f=fixture(t);f.fault('command-no-baseline');let queued=false;const results:any[]=[];
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'code-review',args:''},v=>{if(v.result)results.push(v);});}});
+  assert.equal((await f.runner.run(f.task)).status,'pass');assert.equal(f.argv.length,1);assert.equal(results[0].delivered,false);assert.match(results[0].result.text,/기준값/);
+});
+test('C52 late command transcript sync adds no second usage when the saved task resumes',async t=>{
+  const f=fixture(t);f.fault('command-late');let queued=false;
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'code-review',args:''},()=>{});}});
+  const first=await f.runner.run(f.task);assert.equal(first.usage?.tokens,60);const member=first.agents[0],group=member.commandUsage![0];
+  f.history([{session:member.session,model:haiku,id:'late-command',at:Math.floor((group.start+group.end)/2),source:'sidechain',usage:{input:50,cached:0,cacheWrite:0,cacheWrite1h:0,output:0}}]);f.during(()=>{});f.fault('');
+  const next=await f.restart().run(f.task,true);assert.equal(next.status,'pass');assert.equal(next.usage?.tokens,70);assert.equal(next.usage?.knownUsd,.000052);
+});
+test('C52 history exports only source, time, IDs, model and usage metadata',async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});
+  child.stdin.on('data',()=>queueMicrotask(()=>{child.stdout.write(JSON.stringify(['claude','session','claude-haiku-5-5','message',{input_tokens:3,output_tokens:2,cache_read_input_tokens:0,cache_creation_input_tokens:0},{source:'sidechain',at:'2027-01-02T00:00:00Z',path:'/home/private',content:'private-dialogue',command:'private-command'}])+'\n');child.emit('close',0);}));
+  const history=await readHistory({exec:()=>child as never},'box');assert.equal(history[0].source,'sidechain');assert.equal(history[0].at,Date.parse('2027-01-02T00:00:00Z'));assert.doesNotMatch(JSON.stringify(history),/private|path|content|command/);
+});
+test('C52 a closed Claude role rejects commands while a peer is still working',async t=>{
+  const f=fixture(t);f.fault('command-peer-wait');f.task.agents.push({...f.task.agents[0],role:'role:peer'});
+  const done=f.runner.run(f.task);
+  try{
+    for(let i=0;i<200;i++){if(existsSync(join(f.dir,'x.json'))&&f.runner.status(f.task.id).agents.some(a=>a.role==='role:peer'&&a.session)&&f.runner.commands(f.task.id,'role:x').length===0)break;await new Promise(r=>setTimeout(r,5));}
+    assert.equal(f.runner.status(f.task.id).status,'running');assert.deepEqual(f.runner.commands(f.task.id,'role:x'),[]);
+    assert.notEqual(f.runner.command(f.task.id,'role:x',{name:'context',args:''},()=>assert.fail()).reason,'다음 차례에 전달합니다.');
+  }finally{f.complete('worker1');assert.equal((await done).status,'pass');}
+});
+for(const forbidden of [false,true])test(`C52 command audit ${forbidden?'forbidden action stops the task':'repeat stops only the command without usage judging'}`,async t=>{
+  let info:Parameters<NonNullable<ConstructorParameters<typeof TeamRunner>[1]['audit']>>[0],activities=0,usages=0;
+  const f=fixture(t,'claude',{audit:input=>{info=input;return {activity:async(role,event)=>{assert.equal(typeof role==='object'&&role.cli,'claude');if(event.phase==='started'&&++activities===4){const entry={severity:'pause' as const,kind:'waste' as const,at:new Date().toISOString(),reason:'repeat',agent:'role:x',rule:'repeat'};if(forbidden)info.onStop({...entry,severity:'stop',kind:'forbidden'});else info.onPause(entry);}},usage:async()=>{usages++;},changed(){},approval(){},summary:()=>({findings:[],audits:0,audited:false,status:'감사 불필요'}),end:async()=>({findings:[],audits:0,audited:false,status:'감사 불필요'})};},judge:async()=>{assert.fail('command entered decide');}});
+  f.task.goal='goal:x';f.fault(forbidden?'command-forbidden':'command-audit');let queued=false;const results:any[]=[];
+  f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'code-review',args:''},v=>{if(v.result)results.push(v.result);});}});
+  const state=await f.runner.run(f.task);assert.equal(state.status,forbidden?'failed':'pass');assert.equal(results[0].ok,false);if(!forbidden)assert.equal(results[0].text,'같은 명령을 반복해 멈췄습니다.');assert.equal(usages,1);
+});
+test('C52 known audit limitation: a late repeat verdict can stop the next command of the same role',async t=>{
+  let activities=0,scheduled=false;
+  const f=fixture(t,'claude',{audit:info=>({activity:async()=>{if(++activities===4&&!scheduled){scheduled=true;setTimeout(()=>info.onPause({severity:'pause',kind:'waste',at:new Date().toISOString(),reason:'repeat',agent:'role:x',rule:'repeat'}),5);}},usage:async()=>{},changed(){},approval(){},summary:()=>({findings:[],audits:0,audited:false,status:'감사 불필요'}),end:async()=>({findings:[],audits:0,audited:false,status:'감사 불필요'})})});
+  f.task.goal='goal:x';f.fault('command-audit');const results:any[]=[];let queued=false;
+  f.during(()=>{if(!queued){queued=true;for(const name of ['code-review','wait'])f.runner.command(f.task.id,'role:x',{name,args:''},v=>{if(v.result)results.push(v.result);});}});
+  assert.equal((await f.runner.run(f.task)).status,'pass');assert.deepEqual(results.map(r=>r.ok),[true,false]);assert.equal(results[1].text,'같은 명령을 반복해 멈췄습니다.');
+  t.diagnostic('Known limitation reported to the coordinator; audit code and attribution were left unchanged as instructed.');
+});
 
 test('the Linux tools are built before the team takes memory, and the team waits when even that does not fit', async t => {
   const f = fixture(t); f.fault('tools-wait');

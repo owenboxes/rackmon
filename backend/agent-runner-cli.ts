@@ -2,6 +2,8 @@ import {createHmac, randomBytes, randomUUID} from 'node:crypto';
 import {posix, win32} from 'node:path';
 import type {Launch} from './sandbox.js';
 import {count, normalizeUsage, row, type Row, type Usage} from '../shared/run-usage.mjs';
+import {commandList,compactResult,finishCommand,modelTotals,type ModelTotals} from './claude-commands.js';
+import type {CliCommand,CliCommandInfo} from '../shared/app-api.js';
 
 export type Cli = 'claude' | 'codex';
 export type Snapshot = {input_tokens: number; cached_input_tokens: number; cache_write_input_tokens: number; output_tokens: number};
@@ -142,6 +144,12 @@ type Options = {
   loginFailed?: () => void;
   activity?: (event: Activity) => void;
   workFolder?: string;
+  command?:CliCommand;
+  commands?:(value:CliCommandInfo[])=>void;
+  totals?:(models:ModelTotals|undefined,usd:number|undefined)=>void;
+  commandResult?:(value:{ok:boolean;text:string})=>void;
+  budgetExceeded?:()=>void;
+  maxBudgetUsd?:number;
 };
 
 const save = '한도의 80%에 도달했습니다. 작업을 저장하고 정리한 뒤 인계 메모를 작성하세요.';
@@ -180,10 +188,12 @@ export function runCli(o: Options) {
     '--permission-mode', 'bypassPermissions', '--model', o.model, ...(o.effort ? ['--effort', o.effort] : []),
     ...(o.session ? ['--resume', o.session] : ['--session-id', o.initial])]
     : ['app-server', '-c', 'features.multi_agent=false', '-c', 'mcp_servers={}'];
+  if(claude&&o.command&&o.maxBudgetUsd!==undefined)args.push('--max-budget-usd',String(o.maxBudgetUsd));
   const child = o.launch(args);
   return new Promise<boolean>(resolve => {
     let ended = false, buffer = '', session = o.session ?? (claude ? o.initial : undefined), model = o.model, turn = '', ready = false;
-    let resetAt: number | undefined;
+    let resetAt: number | undefined,answer='',fallback='',compact:string|undefined,protocolOk=false;
+    const initialize=randomUUID();
     let messageId = 100;
     const messages = new Map<number, (ok: boolean) => void>();
     const finish = (ok = false) => {
@@ -193,7 +203,9 @@ export function runCli(o: Options) {
       messages.clear();
       o.signal.removeEventListener('abort', abort);
       child.stdin.end();
-      resolve(ok && ready);
+      const passed=ok&&ready;
+      if(o.command){const result=finishCommand(o.command.name,passed&&protocolOk,answer||fallback,compact);o.commandResult?.(result);resolve(result.ok);}
+      else resolve(passed);
     };
     const abort = () => finish();
     const send = (data: unknown) => {
@@ -224,6 +236,9 @@ export function runCli(o: Options) {
         }
       }
       if (m.type === 'system' && m.subtype === 'init') identify(m.session_id, m.model);
+      if(m.type==='control_response'){const response=row(m.response);if((response.request_id===initialize||m.request_id===initialize)&&response.subtype==='success'&&Array.isArray(row(response.response).commands))o.commands?.(commandList(row(response.response).commands));}
+      if(o.command&&m.type==='assistant')for(const part of Array.isArray(row(m.message).content)?row(m.message).content as unknown[]:[]){const value=row(part);if(value.type==='text'&&typeof value.text==='string')answer=(answer+value.text).slice(-32768);}
+      if(o.command?.name==='compact'&&m.type==='system'&&m.subtype==='compact_boundary'&&m.session_id===session)compact=compactResult(m.compact_metadata);
       if (m.type === 'control_request') {
         const r = row(m.request);
         if (r.subtype !== 'hook_callback' || r.callback_id !== 'budget' || !o.allow()) return finish();
@@ -264,10 +279,14 @@ export function runCli(o: Options) {
         } else if (event.type === 'message_stop') current = undefined;
       }
       if (m.type === 'result') {
+        o.totals?.(modelTotals(m.modelUsage),typeof m.total_cost_usd==='number'&&Number.isFinite(m.total_cost_usd)&&m.total_cost_usd>=0?m.total_cost_usd:undefined);
+        if(typeof m.result==='string')fallback=m.result.slice(-32768);
+        if(/max_budget|budget_exceeded/.test(String(m.subtype)))o.budgetExceeded?.();
+        protocolOk=m.session_id===session&&m.subtype==='success'&&m.is_error===false;
         if (m.usage && m.session_id === session) o.finalUsage(normalizeUsage('claude', [{id: 'result', usage: m.usage}]));
         const size = row(row(m.modelUsage)[model]).contextWindow;
         if (count(size) && size>0) o.window(model, size);
-        finish(m.session_id === session && m.is_error === false);
+        if(o.command)child.stdin.end();else finish(m.session_id === session && m.is_error === false);
       }
     }
     function receiveCodex(m: Row) {
@@ -330,7 +349,7 @@ export function runCli(o: Options) {
         o.answer?.(row(p.item).text as string);
       } else if (m.method && m.id !== undefined) send({id: m.id, error: {code: -32601, message: '지원하지 않습니다.'}});
     }
-    child.once('error', abort).once('close', abort);
+    child.once('error', abort).once('close', code=>o.command?finish(code===0&&protocolOk):abort());
     child.stdin.on('error', abort);
     child.stderr.on('error', abort).resume();
     child.stdout.setEncoding('utf8').on('error', abort).on('data', (chunk: string) => {
@@ -348,9 +367,9 @@ export function runCli(o: Options) {
     });
     o.signal.addEventListener('abort', abort, {once: true});
     if (o.signal.aborted) return abort();
-    o.warning(() => claude ? user(save) : turn && send({id: 4, method: 'turn/steer',
+    if(!o.command)o.warning(() => claude ? user(save) : turn && send({id: 4, method: 'turn/steer',
       params: {threadId: session, expectedTurnId: turn, input: input(save)}}));
-    o.message?.(text => {
+    if(!o.command)o.message?.(text => {
       if (ended || !ready || (!claude && !turn)) return Promise.resolve(false);
       if (claude) {user(text); return Promise.resolve(true);}
       return new Promise<boolean>(resolve => {
@@ -361,9 +380,9 @@ export function runCli(o: Options) {
       });
     });
     if (claude) {
-      send({type: 'control_request', request_id: randomUUID(), request: {subtype: 'initialize',
+      send({type: 'control_request', request_id: initialize, request: {subtype: 'initialize',
         hooks: {PreToolUse: [{hookCallbackIds: ['budget']}]}}});
-      user(o.prompt);
+      user(o.command?'/'+o.command.name+(o.command.args?' '+o.command.args:''):o.prompt);
     } else send({id: 1, method: 'initialize', params: {clientInfo: {name: 'agent_world', version: '1.0.0'}}});
   });
 }

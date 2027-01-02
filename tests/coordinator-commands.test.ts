@@ -27,6 +27,7 @@ async function fixture(t:TestContext,container=false,recoveryProbe=false){
     command:(_id,_role,_command,changed)=>{if(phase!=='members')return {delivered:false,reason:'지금 이 팀원에게 명령어를 실행할 수 없습니다.'};sent++;update=changed;return {delivered:false,reason:'다음 차례에 전달합니다.'};}};
   const plan={summary:'plan',coverage:[{request:'work',tasks:['task:web']}],tasks:[{id:'task:web',team:'team:web',title:'web',risk:'low',difficulty:'low',owns:['src/web.ts'],after:[],agents:[{role:'role:lead',prompt:'lead'},{role:'role:dev',prompt:'write'},{role:'role:other',prompt:'read'}]}]};
   const fake=fakeRunner(async()=>{started();return done;});
+  if(container){fake.runner.commands=(_id,role)=>role==='role:other'?[]:[{name:'context',about:'context',hint:'',kind:'builtin'}];fake.runner.command=host.command;}
   const co=createCoordinator({repo:env.repo,landing:env.landing,runner:fake.runner,host,readOrg:async()=>({org}),ask:async(_who,_prompt,schema)=>({ok:true,value:'tasks' in (schema as {properties:object}).properties?plan:{summary:'done'}}),approve:async()=>({status:'approved',by:'program',reason:'test'}),command:async()=>true,
     changed:recoveryProbe?()=>{const state=JSON.parse(readFileSync(stateFile,'utf8'));if(co.busy('goal:command')&&state.orders?.[0]?.result)recoveredWhileRunning.push(state.orders[0]);}:undefined});
   t.after(()=>{finish({status:'stopped'});co.close();});
@@ -48,8 +49,10 @@ test('command records follow queued, running, completed states and use command m
   f.update({delivered:true,reason:null,result:{ok:true,text:'answer'}});assert.equal(f.co.status('goal:command').tasks[0].orders[0].result?.ok,true);
   f.phase('review');assert.notEqual((await f.co.order('goal:command','role:dev','display',{name:'context',args:''}) as {reason:string}).reason,'다음 차례에 전달합니다.');assert.equal(f.sent,1);f.finish({status:'stopped'});await f.running;
 });
-test('container teams have an empty list and reject commands without history',async t=>{
-  const f=await fixture(t,true);assert.deepEqual(await f.co.commands('goal:command','task:command_web'),[]);assert.notEqual((await f.co.order('goal:command','role:dev','display',{name:'context',args:''}) as {reason:string}).reason,'다음 차례에 전달합니다.');assert.deepEqual(f.co.status('goal:command').tasks[0].orders,[]);f.finish({status:'stopped'});await f.running;
+test('C52 container coordinators can execute their reported commands and reject absent personal names',async t=>{
+  const f=await fixture(t,true);assert.equal((await f.co.commands('goal:command','task:command_web')).length,1);
+  assert.equal((await f.co.order('goal:command','role:lead','display',{name:'context',args:''}) as {reason:string}).reason,'다음 차례에 전달합니다.');
+  assert.notEqual((await f.co.order('goal:command','role:dev','display',{name:'personal-only',args:''}) as {reason:string}).reason,'다음 차례에 전달합니다.');assert.equal(f.co.status('goal:command').tasks[0].orders.length,1);f.finish({status:'stopped'});await f.running;
 });
 test('persisted unfinished commands are settled when read after restart',async t=>{
   const f=await fixture(t);await f.co.order('goal:command','role:dev','display',{name:'context',args:''});f.finish({status:'stopped'});await f.running;

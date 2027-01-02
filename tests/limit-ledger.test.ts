@@ -6,6 +6,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LimitLedger, type Limits} from '../backend/limit-ledger.js';
+import {reconcile} from '../backend/agent-runner.js';
 
 const ref = (id: string, agent = id) => ({id, agent, session: agent, model: 'claude-opus-5-6'});
 if (process.argv[2] === '--ledger-fixture') {
@@ -20,6 +21,39 @@ if (process.argv[2] === '--ledger-fixture') {
 }
 
 const usage = (input: number) => ({input, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0});
+test('C52 transcript replay replaces command supplements without increasing the total',t=>{
+  const {ledger:l,open}=setup(t);const command=ref('command','worker'),message=ref('message','worker');
+  assert.ok(l.reserve(command,0).ok);l.start(command,1);l.complete(command,usage(0),2);
+  (l as any).supplement(command,usage(100),usage(0),.01,0,2);
+  assert.equal(l.check(2).tokens,100);assert.equal(l.check(2).knownUsd,.01);
+  l.complete(message,usage(40),3);
+  const billed=40*.000004;
+  (l as any).supplement(command,usage(100),usage(40),.01,billed,3);
+  assert.equal(l.check(3).tokens,100);assert.equal(l.check(3).knownUsd,.01);
+  l.close();const recovered=open();recovered.complete(message,usage(40),4);
+  (recovered as any).supplement(command,usage(100),usage(40),.01,billed,4);
+  assert.equal(recovered.check(4).tokens,100);assert.equal(recovered.check(4).knownUsd,.01);
+});
+test('C52 late identified sidechain messages replace supplements across models, sync and restart',t=>{
+  const {ledger:l,open}=setup(t),models=['claude-opus-5-6','claude-haiku-5-5'];
+  const state={agents:[{role:'worker',key:'worker',session:'session',aliases:{},commandUsage:[{id:'command',start:10,end:20,before:[],models:Object.fromEntries(models.map(model=>[model,{usage:usage(100),usd:.01}]))}]}],past:[]} as unknown as Parameters<typeof reconcile>[1];
+  for(const model of models){const c={...ref('reserve-'+model,'worker'),model};assert.ok(l.reserve(c,0).ok);l.start(c,0);l.complete(c,usage(0),1);}
+  reconcile(l,state,[]);assert.equal(l.check(1).tokens,200);assert.equal(l.check(1).knownUsd,.02);
+  const history=models.map((model,i)=>({session:'session',model,id:'late-'+i,at:15,source:'sidechain' as const,usage:usage(100)}));
+  reconcile(l,state,history);assert.equal(l.check(2).tokens,200);assert.equal(l.check(2).knownUsd,.02);reconcile(l,state,history);assert.equal(l.check(3).tokens,200);
+  l.close();const recovered=open();reconcile(recovered,state,history);assert.equal(recovered.check(4).tokens,200);assert.equal(recovered.check(4).knownUsd,.02);
+});
+test('C52 ambiguous history overcounts conservatively and marks partial',t=>{
+  const {ledger:l}=setup(t);const c=ref('reserve','worker');l.reserve(c,0);l.start(c,0);l.complete(c,usage(0),1);
+  const state={agents:[{role:'worker',key:'worker',session:'session',aliases:{},commandUsage:[{id:'command',start:10,end:20,before:[],models:{[c.model]:{usage:usage(100),usd:.01}}}]}],past:[]} as unknown as Parameters<typeof reconcile>[1];
+  reconcile(l,state,[{session:'session',model:c.model,id:'unknown',usage:usage(100)}]);assert.equal(l.check(2).tokens,200);assert.equal(l.check(2).partial,true);
+});
+test('C52 repeated snapshots of one message cover the same supplement only once at their high water mark',t=>{
+  const {ledger:l}=setup(t);const c=ref('reserve','worker');l.reserve(c,0);l.start(c,0);l.complete(c,usage(0),1);
+  const state={agents:[{role:'worker',key:'worker',session:'session',aliases:{},commandUsage:[{id:'command',start:10,end:20,before:[],models:{[c.model]:{usage:usage(100),usd:.01}}}]}],past:[]} as unknown as Parameters<typeof reconcile>[1];
+  const history=[40,100,40].map(input=>({session:'session',model:c.model,id:'same',at:15,source:'sidechain' as const,usage:usage(input)}));
+  reconcile(l,state,history);assert.equal(l.check(2).tokens,100);assert.equal(l.check(2).knownUsd,.01);reconcile(l,state,history);assert.equal(l.check(3).tokens,100);
+});
 function setup(t: test.TestContext, limits: Limits = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
   const ledgers: LimitLedger[] = [];

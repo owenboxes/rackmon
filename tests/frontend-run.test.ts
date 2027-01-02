@@ -143,12 +143,13 @@ test('the map takes the wiring the goal saved; an old goal gets the default one 
   assert.deepEqual(saved.map(x => x.key), ['team:docs', 'team:web']);
 });
 
-test('CLI commands are eligible only for non-coordinator Claude workers on running containerless tasks', () => {
+test('CLI commands allow container Claude coordinators and preserve host reviewer exclusions', () => {
   const hostRun = {container: false, status: 'running' as const};
   assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'claude'}, null), true);
   assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'claude'}, 'role:docs-lead'), true);
   assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-lead', cli: 'claude'}, 'role:docs-lead'), false, 'coordinator excluded');
-  assert.equal(canUseCliCommands({container: true, status: 'running'}, {role: 'role:web-1', cli: 'claude'}, null), false, 'container excluded');
+  assert.equal(canUseCliCommands({container: true, status: 'running'}, {role: 'role:web-1', cli: 'claude'}, null), true);
+  assert.equal(canUseCliCommands({container:true,status:'running'},{role:'role:lead',cli:'claude'},'role:lead'),true);
   assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'codex'}, null), false, 'non-claude excluded');
   for (const status of TASK_STATUSES.filter(s => s !== 'running'))
     assert.equal(canUseCliCommands({container: false, status}, {role: 'role:docs-1', cli: 'claude'}, null), false, status);
