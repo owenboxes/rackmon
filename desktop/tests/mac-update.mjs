@@ -66,7 +66,7 @@ try{
  await edit('updater.ts',"new URL(details.url).protocol!=='https:'","!details.url.startsWith("+JSON.stringify(feed)+")");
  await edit('main.ts','dataFolders(process.platform,process.env,homedir())',JSON.stringify({data,userData:settings}));
  // Fail after the atomic exchange. The real helper must restore and reopen the old app.
- await edit('mac-swap.c','if (launch(app) == 0)', 'if (rename('+JSON.stringify(join(work,'rollback'))+', '+JSON.stringify(join(work,'exchanged'))+') != 0 && launch(app) == 0)');
+ await edit('mac-swap.c','if (launch(app, 1) == 0)', 'if (rename('+JSON.stringify(join(work,'rollback'))+', '+JSON.stringify(join(work,'exchanged'))+') != 0 && launch(app, 1) == 0)');
  // Start the check at service readiness, without a second timer racing the fixture.
  await edit('main.ts','recovered?3600000:10000','3600000');
  await edit('main.ts','ready=served=true;',`ready=served=true;
@@ -98,7 +98,17 @@ try{
   if(scenario==='success')assert.equal(row.phase,'idle');
   assert.equal(await readFile(join(data,'project.txt'),'utf8'),'original');
   assert.equal(await readFile(join(settings,'updates.json'),'utf8'),'{"automatic":true}');
-  assert.deepEqual(await readdir(dir),[name+'.app']);
+  const entries=await readdir(dir);
+  for(const entry of entries.filter(n=>n.startsWith('.desktop-update-'))){
+   const pending=await readFile(join(settings,'pending-mac-update.json'),'utf8').then(JSON.parse).catch(()=>null);
+   let helper='unknown';
+   if(pending?.name===entry&&pending.pid>1){
+    try{process.kill(pending.pid,0);helper='alive';}catch(error){helper=error.code==='ESRCH'?'gone':'unknown';}
+   }
+   const files=await readdir(join(dir,entry)).catch(error=>[error.code]);
+   console.log('stage remaining',scenario,{files,helper,cleanupError:pending?.cleanupError});
+  }
+  assert.deepEqual(entries,[name+'.app']);
   assert.equal(run('/usr/libexec/PlistBuddy','-c','Print :CFBundleShortVersionString',join(app,'Contents/Info.plist')).toString().trim(),row.current);
   run('/usr/bin/codesign','--verify','--deep','--strict',app);
   console.log(scenario,row.current,row.phase,downloads);
