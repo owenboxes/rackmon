@@ -82,6 +82,9 @@ test('a chat streams straight from Ollama, without tools, and keeps the server c
   assert.match(stream.body.model, /^aw32k-/);
   assert.equal(fake.state.calls.find(c => c.path === '/api/create')!.body.parameters.num_ctx, 32768);
   assert.deepEqual(stream.body.messages[0], {role: 'system', content: CHAT_RULE});
+  assert.match(stream.body.messages[0].content, /이 대화에는 작업 폴더가 없다/);
+  assert.match(stream.body.messages[0].content, /현재 폴더.*앱 내부 경로.*말하지/);
+  assert.match(stream.body.messages[0].content, /Chat은 폴더와 연결되지 않으며 파일 작업은 Work에서/);
   stream.send({message: {role: 'assistant', content: '', thinking: '속으로 생각'}, done: false});
   stream.say('<think>숨길 생각</think>반갑');
   await until(async () => last(await chat.get(id)).text === '반갑');
