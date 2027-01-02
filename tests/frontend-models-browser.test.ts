@@ -605,3 +605,96 @@ test('column headers align within 1px across widths, stick on scroll without hid
     await shot(page, '05-narrow-390');
   }
 });
+
+test('shared memory PC shows chip, GPU cores, shared label, and single-pool memory in ko/en while Intel Mac stays unchanged', {skip}, async t => {
+  const gib = (n: number) => Math.round(n * 1024 ** 3);
+
+  // 1. Korean: shared memory with GPU cores (fit good + fit hard), no separate GPU/RAM split.
+  {
+    const {page, go} = await open(t, 'working', {lang: 'ko', theme: 'dark', width: 1200, height: 900});
+    await page.route('**/api/models', async route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch(), data = await res.json() as ModelsView;
+      data.pc = {
+        gpu: {name: 'Apple M4 Pro', total: gib(24), free: gib(24), shared: true, cores: 20},
+        memory: gib(36),
+        diskFree: gib(500),
+      };
+      const good = data.models.find(m => m.id === 'ornith-1.5:9b');
+      if (good) {good.fit = 'good'; good.needBytes = gib(7.4);}
+      const huge = data.models.find(m => m.id === 'gpt-oss:120b');
+      if (huge) {huge.fit = 'hard'; huge.needBytes = gib(30);}
+      await route.fulfill({response: res, json: data});
+    });
+    await go('#models');
+    const pc = page.locator('.md-pc');
+    await pc.getByText('Apple M4 Pro · GPU 20코어 · 메모리 공유').waitFor();
+    await pc.getByText('36GB').waitFor();
+    assert.equal(await pc.getByText(/비어 있음/).count(), 0, 'shared memory PC summary does not claim separate free VRAM');
+
+    // Fit good: single shared memory row, no separate 그래픽 메모리 / 일반 메모리 rows.
+    const ornith = page.locator('[data-model="ornith-1.5:9b"]');
+    await ornith.locator('> button').click();
+    const ornithMem = ornith.locator('[data-section=memory]');
+    await ornithMem.getByText('공유 메모리').waitFor();
+    await ornithMem.getByText('사용 7.4GB · 그래픽 최대 24GB (전체 36GB)').waitFor();
+    assert.equal(await ornithMem.locator('.md-measure').count(), 2, 'only total + shared memory rows');
+    assert.equal(await ornithMem.getByText('그래픽 메모리').count(), 0);
+    assert.equal(await ornithMem.getByText('일반 메모리').count(), 0);
+    assert.equal(await ornithMem.getByText('쓰지 않음').count(), 0);
+    assert.equal(await ornithMem.locator('[data-memory-hard]').count(), 0);
+
+    // Fit hard: no spillover into additional RAM, shows shortage notice.
+    const huge = page.locator('[data-model="gpt-oss:120b"]');
+    await huge.locator('> button').click();
+    const hugeMem = huge.locator('[data-section=memory]');
+    await hugeMem.getByText('사용 30GB · 그래픽 최대 24GB (전체 36GB)').waitFor();
+    assert.equal(await hugeMem.getByText(/추가로/).count(), 0, 'never double-counts into separate normal memory');
+    await hugeMem.locator('[data-memory-hard]').getByText('이 컴퓨터에는 메모리가 모자랍니다.').waitFor();
+    assert.ok(await fits(page), 'fits without horizontal overflow');
+  }
+
+  // 2. English: shared memory with and without GPU cores, plus Intel Mac fallback.
+  {
+    const {page, go} = await open(t, 'working', {lang: 'en', theme: 'light', width: 1200, height: 900});
+    let mode: 'shared-cores' | 'shared-nocores' | 'intel' = 'shared-cores';
+    await page.route('**/api/models', async route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch(), data = await res.json() as ModelsView;
+      if (mode === 'shared-cores') {
+        data.pc = {gpu: {name: 'Apple M4 Pro', total: gib(24), free: gib(24), shared: true, cores: 20}, memory: gib(36), diskFree: gib(500)};
+      } else if (mode === 'shared-nocores') {
+        data.pc = {gpu: {name: 'Apple M4', total: gib(24), free: gib(24), shared: true}, memory: gib(36), diskFree: gib(500)};
+      } else {
+        data.pc = {gpu: {name: 'Intel Iris Plus', total: 0, free: 0}, memory: gib(16), diskFree: gib(200)};
+      }
+      const row = data.models.find(m => m.id === 'ornith-1.5:9b');
+      if (row) {row.fit = mode === 'intel' ? 'slow' : 'good'; row.needBytes = gib(7.4);}
+      await route.fulfill({response: res, json: data});
+    });
+
+    await go('#models');
+    const pc = page.locator('.md-pc');
+    await pc.getByText('Apple M4 Pro · 20-core GPU · Shared memory').waitFor();
+    const ornith = page.locator('[data-model="ornith-1.5:9b"]');
+    await ornith.locator('> button').click();
+    const ornithMem = ornith.locator('[data-section=memory]');
+    await ornithMem.getByText('Shared memory').waitFor();
+    await ornithMem.getByText('Uses 7.4GB · up to 24GB for GPU (36GB total)').waitFor();
+    assert.equal(await ornithMem.getByText('Graphics memory').count(), 0);
+    assert.equal(await ornithMem.getByText('Normal memory').count(), 0);
+
+    // Without cores: omits core count cleanly.
+    mode = 'shared-nocores';
+    await page.reload();
+    await pc.getByText('Apple M4 · Shared memory').waitFor();
+    assert.equal(await pc.getByText(/core/i).count(), 0);
+
+    // Intel Mac (total: 0, not shared): shows GPU name only, without shared label or free VRAM text.
+    mode = 'intel';
+    await page.reload();
+    await pc.getByText('Intel Iris Plus', {exact: true}).waitFor();
+    assert.equal(await pc.getByText(/Shared memory/i).count(), 0);
+    assert.equal(await pc.getByText(/free of/i).count(), 0);
+  }
+});

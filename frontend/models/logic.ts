@@ -87,25 +87,43 @@ export function formatBytes(bytes: number | null | undefined, unknownText: strin
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}GB`;
 }
 
+export function gpuSummary(gpu: ModelsView['pc']['gpu'], t: {
+  unknown: string;
+  gpuShared: string;
+  gpuCores(cores: number): string;
+  gpuValue(name: string, total: string, free: string): string;
+}): string {
+  if (!gpu) return t.unknown;
+  if (gpu.shared) {
+    return [gpu.name, ...(gpu.cores && Number.isFinite(gpu.cores) && gpu.cores > 0 ? [t.gpuCores(gpu.cores)] : []), t.gpuShared].join(' · ');
+  }
+  return gpu.total > 0 ? t.gpuValue(gpu.name, formatBytes(gpu.total, t.unknown), formatBytes(gpu.free, t.unknown)) : gpu.name;
+}
+
 export type MemoryBreakdown = {
   total: number;
+  shared: boolean;
   gpu: {used: number; free: number; total: number} | null;
   ramUsed: number;
   ramTotal: number | null;
   hard: boolean;
 };
 
-/** Splits estimated needBytes across free GPU memory and normal memory using only needBytes and view.pc. */
+/** Splits estimated needBytes across free GPU memory and normal memory, or keeps shared memory as one pool. */
 export function memoryBreakdown(row: Pick<ModelRow, 'needBytes' | 'fit'>, pc: ModelsView['pc']): MemoryBreakdown | null {
   if (row.needBytes === null || !Number.isFinite(row.needBytes) || row.needBytes < 0) return null;
   const ramTotal = pc.memory > 0 && Number.isFinite(pc.memory) ? pc.memory : null;
   if (!pc.gpu) {
-    return {total: row.needBytes, gpu: null, ramUsed: row.needBytes, ramTotal, hard: row.fit === 'hard'};
+    return {total: row.needBytes, shared: false, gpu: null, ramUsed: row.needBytes, ramTotal, hard: row.fit === 'hard'};
   }
   const free = Math.max(0, pc.gpu.free);
+  const total = Math.max(0, pc.gpu.total);
+  if (pc.gpu.shared) {
+    return {total: row.needBytes, shared: true, gpu: {used: row.needBytes, free, total}, ramUsed: 0, ramTotal, hard: row.fit === 'hard'};
+  }
   const gpuUsed = Math.min(row.needBytes, free);
   const ramUsed = Math.max(0, row.needBytes - gpuUsed);
-  return {total: row.needBytes, gpu: {used: gpuUsed, free, total: Math.max(0, pc.gpu.total)}, ramUsed, ramTotal, hard: row.fit === 'hard'};
+  return {total: row.needBytes, shared: false, gpu: {used: gpuUsed, free, total}, ramUsed, ramTotal, hard: row.fit === 'hard'};
 }
 
 export function formatCount(count: number, lang: Lang): string {
