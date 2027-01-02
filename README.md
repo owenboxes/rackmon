@@ -6,7 +6,7 @@
 
 **[⬇ 다운로드](https://github.com/owenboxes/rackmon/releases/latest)** · **[업데이트 소식](https://github.com/owenboxes/rackmon/releases)**
 
-RackMon(랙몬)은 Claude Code, Codex, Antigravity와 내 컴퓨터의 오픈 모델을 **한 팀처럼 일하게 하는 Windows·Mac 앱**입니다. 목표를 적으면 AI 팀이 일을 나눠 맡고, 검토와 검사를 거쳐 결과를 프로젝트에 합칩니다.
+RackMon(랙몬)은 Claude Code, Codex, Antigravity와 내 컴퓨터의 오픈 모델을 **한 팀처럼 일하게 하는 Windows·Mac 앱**입니다. 어떤 AI로 팀을 꾸릴지 직접 정하거나 준비된 구성에서 고릅니다. 목표를 적으면 코디네이터가 그 팀들에 일을 나눠 맡기고, 정해 둔 검토와 검사를 거친 결과를 프로젝트에 합칩니다.
 
 | 팀 구성 | 작업 화면 |
 |---|---|

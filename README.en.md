@@ -6,7 +6,7 @@
 
 **[⬇ Download](https://github.com/owenboxes/rackmon/releases/latest)** · **[What's new](https://github.com/owenboxes/rackmon/releases)**
 
-RackMon is an **app for Windows and Mac that makes Claude Code, Codex, Antigravity and the open models on your own computer work as one team**. Write down a goal: the AI team splits the work, reviews and checks the results, and merges them into your project. The app is available in Korean and English.
+RackMon is an **app for Windows and Mac that makes Claude Code, Codex, Antigravity and the open models on your own computer work as one team**. You decide which AIs make up your teams, or pick a ready-made setup. Then write down a goal: a coordinator splits the work among those teams, and the results are merged into your project after the reviews and checks you set. The app is available in Korean and English.
 
 | Team setup | Work screen |
 |---|---|
