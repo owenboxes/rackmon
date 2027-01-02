@@ -37,6 +37,21 @@ test('Korean and English dictionaries have identical keys and official Ollama UR
   assert.equal(OLLAMA_DOWNLOAD_URL, 'https://ollama.com/download');
 });
 
+test('column header labels and explanatory tooltips exist in both Korean and English', () => {
+  const required = [
+    'colModel', 'colUse', 'colInput', 'colReleased', 'colSize', 'colPopularity', 'colFit',
+    'colDownloadsShort', 'colLikesShort',
+    'colSizeTip', 'colPopularityTip', 'colFitTip',
+  ] as const;
+  for (const lang of ['ko', 'en'] as const) {
+    const dict = words[lang] as Record<string, unknown>;
+    for (const key of required) {
+      assert.equal(typeof dict[key], 'string', `${lang}.${key} is a string`);
+      assert.ok((dict[key] as string).trim().length > 0, `${lang}.${key} is non-empty`);
+    }
+  }
+});
+
 test('unfinished, stopped, or failed download NEVER counts as downloaded', () => {
   const installed = {bytes: gib(4), vision: false, tools: true, context: 32768};
   assert.equal(isDownloaded(row({installed: null, download: null})), false);

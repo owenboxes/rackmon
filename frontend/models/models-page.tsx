@@ -259,6 +259,15 @@ export function ModelsPage() {
       </div>
 
       <div className="md-list md-all-list">
+        {filtered.length > 0 && <div className="md-cols" aria-hidden="true">
+          <span>{t.colModel}</span>
+          <span>{t.colUse}</span>
+          <span title={t.colInputTip}>{t.colInput}</span>
+          <span title={t.colReleasedTip}>{t.colReleased}</span>
+          <span title={t.colSizeTip}>{t.colSize}</span>
+          <span title={t.colPopularityTip}>{t.colPopularity}</span>
+          <span title={t.colFitTip}>{t.colFit}</span>
+        </div>}
         {filtered.map(row => {
           const key = `${row.server}:${row.id}`;
           return <ModelListRow key={key} row={row} view={view} open={openKey === key}
@@ -284,22 +293,27 @@ function FitBadge({fit, label}: {fit: Fit; label: string}) {
   return <span className={`md-fit ${fit}`}>{label}</span>;
 }
 
-function Popularity({downloads, likes, keepColumn = false}: {
+function Popularity({downloads, likes, keepColumn = false, narrowLabels = false}: {
   downloads: {count: number; readAt: string} | null;
   likes: {count: number; readAt: string} | null;
   keepColumn?: boolean;
+  narrowLabels?: boolean;
 }) {
   const {lang} = useApp(), t = useWords(words);
   if (!downloads && !likes) return keepColumn ? <span className="md-pop empty" aria-hidden="true" /> : null;
   const both = !!downloads && !!likes;
   return <span className={'md-pop' + (both ? '' : ' one')}>
     {downloads && <span title={t.ollamaDownloads} data-stat="downloads">
-      <span className="hidden-text">{t.ollamaDownloads} </span>
-      <span aria-hidden="true">↓ </span>{formatCount(downloads.count, lang)}
+      <span className="hidden-text">{narrowLabels ? ', ' : ''}{t.ollamaDownloads} </span>
+      <span aria-hidden="true">↓ </span>
+      {narrowLabels && <span className="md-nw-k" aria-hidden="true">{t.colDownloadsShort} </span>}
+      {formatCount(downloads.count, lang)}
     </span>}
     {likes && <span title={t.hfLikes} data-stat="likes">
-      <span className="hidden-text">{t.hfLikes} </span>
-      <span aria-hidden="true">♥ </span>{formatLikes(likes.count, lang)}
+      <span className="hidden-text">{narrowLabels ? ', ' : ''}{t.hfLikes} </span>
+      <span aria-hidden="true">♥ </span>
+      {narrowLabels && <span className="md-nw-k" aria-hidden="true">{t.colLikesShort} </span>}
+      {formatLikes(likes.count, lang)}
     </span>}
   </span>;
 }
@@ -320,22 +334,37 @@ function ModelListRow({row, view, open, onToggle, fitText, useText, actions}: {
   return <div className="md-row" data-model={row.id} data-server={row.server}>
     <button type="button" aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
       <span className="md-cell-name">
+        <span className="hidden-text">{t.colModel} </span>
         {row.id}
         <small className="mute sm">
+          <span className="hidden-text">, {t.maker} </span>
           {maker}{row.server === 'lmstudio' && row.info ? ' · LM Studio' : ''}
-          {releaseShort && <span className="md-nw"> · {releaseShort}</span>}
+          {releaseShort && <span className="md-nw"> · <span className="hidden-text">{t.colReleased} </span>{releaseShort}</span>}
         </small>
       </span>
-      <span className="mute sm md-h">{row.info ? useText(row.info.use) : t.noData}</span>
+      <span className="mute sm md-h">
+        <span className="hidden-text">, {t.colUse} </span>
+        {row.info ? useText(row.info.use) : t.noData}
+      </span>
       <span className="md-h">
+        <span className="hidden-text">, {t.colInput} </span>
         <i className={`md-tag${vision ? ' v' : ''}`}>
           {vision === null ? t.noData : vision ? t.textAndImage : t.textOnly}
         </i>
       </span>
-      <span className="mute sm md-h md-rel">{releaseShort ?? t.noData}</span>
-      <span className="mute sm md-h">{formatBytes(bytes, t.noData)}</span>
-      <Popularity downloads={downloads} likes={likes} keepColumn />
-      <FitBadge fit={row.fit} label={fitText(row.fit)} />
+      <span className="mute sm md-h md-rel">
+        <span className="hidden-text">, {t.colReleased} </span>
+        {releaseShort ?? t.noData}
+      </span>
+      <span className="mute sm md-h">
+        <span className="hidden-text">, {t.colSize} </span>
+        {formatBytes(bytes, t.noData)}
+      </span>
+      <Popularity downloads={downloads} likes={likes} keepColumn narrowLabels />
+      <span className="md-cell-fit">
+        <span className="md-k"><span className="hidden-text">, </span>{t.colFit}<span className="hidden-text"> </span></span>
+        <FitBadge fit={row.fit} label={fitText(row.fit)} />
+      </span>
     </button>
 
     {open && <div id={detailsId} className="md-dt">

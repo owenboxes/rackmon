@@ -394,3 +394,214 @@ test('both themes, English, keyboard, and widths 420px to 1400px with list open 
     await shot(page, '05-models-en-light-820', true);
   }
 });
+
+test('column headers align within 1px across widths, stick on scroll without hiding focus, and adapt cleanly at 390px', {skip}, async t => {
+  async function assertColumnsAligned(page: Page, label: string) {
+    const result = await page.evaluate(() => {
+      const header = document.querySelector<HTMLElement>('.md-all-list .md-cols');
+      if (!header) return {ok: false, reason: 'missing .md-cols'};
+      const hStyle = getComputedStyle(header);
+      if (hStyle.display === 'none') return {ok: false, reason: '.md-cols is hidden'};
+      const hCells = [...header.children] as HTMLElement[];
+      const hLefts = hCells.map(el => el.getBoundingClientRect().left);
+      const rows = [...document.querySelectorAll<HTMLElement>('.md-all-list .md-row > button')];
+      if (!rows.length) return {ok: false, reason: 'no rows'};
+      const diffs: {row: number; col: number; headerLeft: number; cellLeft: number; diff: number}[] = [];
+      let maxDiff = 0;
+      for (let r = 0; r < rows.length; r++) {
+        const cells = [...rows[r]!.children] as HTMLElement[];
+        if (cells.length !== hCells.length) {
+          return {ok: false, reason: `row ${r} has ${cells.length} cells, header has ${hCells.length}`};
+        }
+        for (let c = 0; c < cells.length; c++) {
+          const cellLeft = cells[c]!.getBoundingClientRect().left;
+          const diff = Math.abs(cellLeft - hLefts[c]!);
+          if (diff > maxDiff) maxDiff = diff;
+          if (diff > 1) diffs.push({row: r, col: c, headerLeft: hLefts[c]!, cellLeft, diff});
+        }
+      }
+      return {ok: diffs.length === 0, count: hCells.length, rows: rows.length, maxDiff, diffs};
+    });
+    assert.equal(result.ok, true, `${label}: ${JSON.stringify(result)}`);
+  }
+
+  // 1. Desktop 1280px (ko dark): header presence, titles, screen-reader labels, alignment, sticky scroll, focus safety, expanded row, command panel.
+  {
+    const {page, go} = await open(t, 'working', {lang: 'ko', theme: 'dark', width: 1280, height: 560});
+    await go('#models');
+    const cols = page.locator('.md-all-list .md-cols');
+    await cols.waitFor();
+    assert.equal(await cols.getAttribute('aria-hidden'), 'true', 'header row is aria-hidden so screen readers do not double-read');
+    assert.equal(await cols.locator('> span').count(), 7, 'all 7 visible columns have headers');
+
+    // Explanatory title attributes on columns that are hard to infer from values alone (size, popularity, fit).
+    const titles = await cols.locator('> span').evaluateAll(els => els.map(e => e.getAttribute('title') ?? ''));
+    assert.ok(titles[4]!.length > 0, `size column has title: ${titles[4]}`);
+    assert.ok(titles[5]!.length > 0, `popularity column has title: ${titles[5]}`);
+    assert.ok(titles[6]!.length > 0, `fit column has title: ${titles[6]}`);
+
+    // Screen reader text on a row button includes every column name alongside its value.
+    const rowText = await page.locator('[data-model="ornith-1.5:9b"] > button').textContent() ?? '';
+    for (const label of ['모델', '만든 곳', '용도', '이미지 지원', '출시', '크기', 'Ollama 다운로드(모든 크기)', 'Hugging Face 좋아요', '맞는 정도']) {
+      assert.ok(rowText.includes(label), `row button accessible text includes "${label}": ${rowText}`);
+    }
+
+    assert.ok(await fits(page), 'no horizontal overflow at 1280px');
+    await assertColumnsAligned(page, '1280px initial');
+
+    // Capture initial view showing the all-models heading, filters, unpinned column header row, and rows.
+    await page.setViewportSize({width: 1280, height: 760});
+    await page.locator('[data-section=all]').evaluate(el => el.scrollIntoView({block: 'start'}));
+    await shot(page, '01-initial');
+
+    // Scroll down into the list at 560px height so rows actually scroll behind the sticky header.
+    await page.setViewportSize({width: 1280, height: 560});
+    const main = page.locator('main');
+    await main.evaluate(el => {el.scrollTop = el.scrollHeight;});
+    await page.waitForTimeout(50);
+    const stickyCheck = await page.evaluate(() => {
+      const title = document.querySelector<HTMLElement>('.aw-title')!.getBoundingClientRect();
+      const mainRect = document.querySelector<HTMLElement>('main')!.getBoundingClientRect();
+      const header = document.querySelector<HTMLElement>('.md-all-list .md-cols')!;
+      const firstRow = document.querySelector<HTMLElement>('.md-all-list .md-row')!;
+      const hRect = header.getBoundingClientRect();
+      const style = getComputedStyle(header);
+      const hit = document.elementFromPoint(hRect.left + hRect.width / 2, hRect.top + hRect.height / 2);
+      const hitTopEdge = document.elementFromPoint(hRect.left + hRect.width / 2, mainRect.top + 3);
+      return {
+        titleBottom: title.bottom,
+        mainTop: mainRect.top,
+        headerTop: hRect.top,
+        headerBottom: hRect.bottom,
+        headerHeight: hRect.height,
+        firstRowTop: firstRow.getBoundingClientRect().top,
+        position: style.position,
+        bg: style.backgroundColor,
+        opaque: style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent',
+        hitIsHeader: !!hit && (hit === header || header.contains(hit)),
+        topEdgeIsHeader: !!hitTopEdge && (hitTopEdge === header || header.contains(hitTopEdge)),
+      };
+    });
+    assert.equal(stickyCheck.position, 'sticky');
+    assert.equal(stickyCheck.opaque, true, `header background is opaque: ${stickyCheck.bg}`);
+    assert.ok(stickyCheck.firstRowTop < stickyCheck.headerTop, `rows actually scrolled behind sticky header: ${JSON.stringify(stickyCheck)}`);
+    assert.ok(stickyCheck.headerTop >= stickyCheck.titleBottom - 1, `does not overlap title bar: ${JSON.stringify(stickyCheck)}`);
+    assert.ok(stickyCheck.headerTop >= stickyCheck.mainTop - 1 && stickyCheck.headerTop <= stickyCheck.mainTop + 2,
+      `pinned flush at top of main: ${JSON.stringify(stickyCheck)}`);
+    assert.equal(stickyCheck.hitIsHeader, true, 'sticky header sits above scrolled rows');
+    assert.equal(stickyCheck.topEdgeIsHeader, true, `no scrolled row peeks above sticky header at main top edge: ${JSON.stringify(stickyCheck)}`);
+    await shot(page, '02-scrolled');
+
+    // Keyboard navigation upward (Shift+Tab) must never leave focused row covered by the sticky header.
+    const rowBtns = page.locator('.md-all-list .md-row > button');
+    const rowCount = await rowBtns.count();
+    await rowBtns.nth(rowCount - 1).focus();
+    await main.evaluate(el => {el.scrollTop = el.scrollHeight;});
+    for (let step = 0; step < Math.min(rowCount - 1, 8); step++) {
+      await page.keyboard.press('Shift+Tab');
+      const focusCheck = await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const header = document.querySelector<HTMLElement>('.md-all-list .md-cols')!.getBoundingClientRect();
+        const rect = active?.getBoundingClientRect();
+        return {
+          isRowBtn: !!active?.matches('.md-all-list .md-row > button'),
+          btnTop: rect?.top ?? 0,
+          headerBottom: header.bottom,
+        };
+      });
+      if (focusCheck.isRowBtn) {
+        assert.ok(focusCheck.btnTop >= focusCheck.headerBottom - 1,
+          `focused row not covered by sticky header at step ${step}: ${JSON.stringify(focusCheck)}`);
+      }
+    }
+
+    // When the list ends, the sticky header scrolls away with the list (does not remain stuck over later content).
+    const leavesWithList = await page.evaluate(() => {
+      const pageEl = document.querySelector<HTMLElement>('.md-page')!;
+      const mainEl = document.querySelector<HTMLElement>('main')!;
+      const spacer = document.createElement('div');
+      spacer.style.height = '1200px';
+      pageEl.appendChild(spacer);
+      mainEl.scrollTop = mainEl.scrollHeight;
+      const hBottom = document.querySelector<HTMLElement>('.md-all-list .md-cols')!.getBoundingClientRect().bottom;
+      const mainTop = mainEl.getBoundingClientRect().top;
+      spacer.remove();
+      return {hBottom, mainTop};
+    });
+    assert.ok(leavesWithList.hBottom <= leavesWithList.mainTop + 1,
+      `sticky header leaves viewport once list ends: ${JSON.stringify(leavesWithList)}`);
+
+    await page.setViewportSize({width: 1280, height: 760});
+
+    // Expanded details keep columns aligned and sticky header working.
+    await page.locator('[data-model="ornith-1.5:9b"] > button').click();
+    await page.locator('[data-model="ornith-1.5:9b"] .md-dt').waitFor();
+    await assertColumnsAligned(page, '1280px with expanded details');
+    assert.ok(await fits(page), 'no overflow with expanded details');
+
+    // Command panel open beside main at 1280px keeps columns aligned and no overflow.
+    await page.evaluate(() => document.querySelector('.aw')!.setAttribute('data-commands', ''));
+    await page.waitForTimeout(50);
+    await assertColumnsAligned(page, '1280px with command panel open');
+    assert.ok(await fits(page), 'no overflow with command panel open at 1280px');
+    await page.evaluate(() => document.querySelector('.aw')!.removeAttribute('data-commands'));
+
+    // Width 1000px (sidebar open): still desktop layout, columns aligned <= 1px, no overflow.
+    await page.setViewportSize({width: 1000, height: 760});
+    await page.waitForTimeout(50);
+    await assertColumnsAligned(page, '1000px sidebar open');
+    assert.ok(await fits(page), 'no overflow at 1000px');
+  }
+
+  // 2. Light theme at 1280px (ko).
+  {
+    const {page, go} = await open(t, 'working', {lang: 'ko', theme: 'light', width: 1280, height: 760});
+    await go('#models');
+    await page.locator('.md-all-list .md-cols').waitFor();
+    await assertColumnsAligned(page, '1280px ko light');
+    await page.locator('[data-section=all]').evaluate(el => el.scrollIntoView({block: 'start'}));
+    await shot(page, '03-light');
+  }
+
+  // 3. English at 1280px and 1000px.
+  {
+    const {page, go} = await open(t, 'working', {lang: 'en', theme: 'dark', width: 1280, height: 760});
+    await go('#models');
+    const cols = page.locator('.md-all-list .md-cols');
+    await cols.waitFor();
+    await assertColumnsAligned(page, '1280px en');
+    assert.ok(await fits(page), 'no overflow at 1280px en');
+    await page.locator('[data-section=all]').evaluate(el => el.scrollIntoView({block: 'start'}));
+    await shot(page, '04-english');
+
+    await page.setViewportSize({width: 1000, height: 760});
+    await page.waitForTimeout(50);
+    await assertColumnsAligned(page, '1000px en');
+    assert.ok(await fits(page), 'no overflow at 1000px en');
+  }
+
+  // 4. Narrow 390px: header row hidden, no horizontal overflow, visible short labels on values.
+  {
+    const {page, go} = await open(t, 'working', {lang: 'ko', theme: 'dark', width: 390, height: 844});
+    await go('#models');
+    const rowBtn = page.locator('[data-model="ornith-1.5:9b"] > button');
+    await rowBtn.waitFor();
+    assert.equal(await page.locator('.md-all-list .md-cols').evaluate(el => getComputedStyle(el).display), 'none',
+      'column header row hidden at 390px');
+    // Visible inline labels on fit and popularity values.
+    const visibleFitLabel = await rowBtn.locator('.md-cell-fit .md-k').evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return {text: el.textContent?.trim(), w: r.width, h: r.height};
+    });
+    assert.ok(visibleFitLabel.w > 10 && visibleFitLabel.h > 8 && visibleFitLabel.text?.includes('맞는 정도'),
+      `fit label visible at 390px: ${JSON.stringify(visibleFitLabel)}`);
+    const visiblePopLabels = await rowBtn.locator('.md-pop .md-nw-k').evaluateAll(els =>
+      els.map(el => ({text: el.textContent?.trim(), w: el.getBoundingClientRect().width, hidden: el.getAttribute('aria-hidden')})));
+    assert.equal(visiblePopLabels.length, 2, 'downloads and likes both show narrow labels');
+    assert.ok(visiblePopLabels.every(l => l.w > 10 && l.hidden === 'true'),
+      `narrow pop labels visible and aria-hidden to prevent double-reading: ${JSON.stringify(visiblePopLabels)}`);
+    assert.ok(await fits(page), 'no horizontal overflow at 390px');
+    await page.locator('[data-section=all]').evaluate(el => el.scrollIntoView({block: 'start'}));
+    await shot(page, '05-narrow-390');
+  }
+});
