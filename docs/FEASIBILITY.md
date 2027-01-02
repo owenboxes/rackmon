@@ -616,3 +616,4 @@ Copilot CLI 1.0.126과 Gemini CLI 0.73.0을 임시 git 폴더에서 `scripts/acp
 | `/context`, `/compact`, `/code-review low`, 저장소 명령어 | 가능. `Agent,Task`를 막아도 `/code-review`가 됨 |
 | `/compact`, `/code-review`의 진행 중 사용량 | 나오지 않음. `message_start`가 없고 `usage`도 0. 끝난 뒤 `modelUsage`의 늘어난 만큼으로만 알 수 있음 |
 | `/compact`가 쓴 양 | 입력 4,435, 캐시 31,889, 출력 994 토큰 |
+| 누적값이 저장되는 때 | Claude가 스스로 정상 종료할 때만. 답을 받자마자 강제로 끝내고 이어 가면 누적값이 0부터 다시 시작함. 실제 컨테이너 첫 시험이 이 때문에 멈춤 |
