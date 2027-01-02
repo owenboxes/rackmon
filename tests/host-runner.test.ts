@@ -88,7 +88,10 @@ test('F15 review: explicit resume refreshes task time while usage remains cumula
     const path=join(f.deps.data,'host-runs',f.task.id+'.json'),saved=JSON.parse(readFileSync(path,'utf8'));saved.usage={tokens:12,usd:0.01,knownUsd:0.01};
     // An hour already spent, far over the limit below: the resumed run passes only with fresh time. The limit is wide so a slow process start fits.
     saved.elapsedMs=3600000;writeFileSync(path,JSON.stringify(saved));f.task.limits.taskMs=60000;
-    f.task.agents[0].prompt='edit';const result=await r.run(f.task,true);assert.equal(result.status,'pass',result.reason??'expected pass');assert.equal(result.usage.tokens,17);assert.ok(result.usage.usd!>0.01);
+    f.task.agents[0].prompt='edit';const result=await r.run(f.task,true);assert.equal(result.status,'pass',result.reason??'expected pass');
+    // The interrupted legacy thread has no cumulative baseline: retain the known subtotal and
+    // report the resumed call as unknown rather than charging its entire session history.
+    assert.equal(result.usage.tokens,12);assert.equal(result.usage.usd,0.01);assert.equal(result.usage.partial,true);
   }finally{await r?.stop(f.task.id);f.clean();}
 });
 test('host sessions edit sequentially, retain args, record usage and resume',async()=>{

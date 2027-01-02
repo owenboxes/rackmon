@@ -16,23 +16,30 @@ import {toArgs,validateModelId,type Effort} from '../shared/model-settings.mjs';
 import {parsePsProcesses} from './platform.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
+import type {CliCommand,CliCommandInfo,OrderView} from '../shared/app-api.js';
+import {commandName,createClaudeCommandsReader} from './claude-commands.js';
 
 export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string;kind?:'worker'|'advisor'|'team-coordinator'};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
-type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string;agyUsage?:Record<string,number>};
+type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string;agyUsage?:Record<string,number>;
+  claudeUsage?:{usd?:number;models:Usage};codexUsage?:Record<string,number>};
 export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
   owner?:{pid:number;start:string};
   changed?:boolean;
   agents:Member[];cursor:number;phase:'assign'|'members'|'review'|'rework'|'done';retryRole?:string;
   elapsedMs?:number;
-  usage:{tokens:number|null;usd:number|null;knownUsd:number};};
+  usage:{tokens:number|null;usd:number|null;knownUsd:number;partial?:boolean};};
 export type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<string>);instructions?:string|((task:HostTask)=>string|Promise<string>);
   prepareLocal?:(model:string)=>Promise<{name:string;context:number}>;acpProgram?:(id:'opencode'|'copilot')=>AcpProgram|null;acpEvent?:(event:AcpEvent)=>void;
   providers?:()=>Promise<Provider[]>;spawn?:typeof spawn;ask?:Ask;processList?:typeof processList;};
 /** sent is called once a turn that carried the order has ended well. */
 type Queued={text:string;sent?:()=>void};
+type CommandQueued={role:string;command:CliCommand;update:(value:Pick<OrderView,'delivered'|'reason'|'result'>)=>void};
+const notRun={delivered:false,reason:null,result:{ok:false,text:'작업이 멈춰 실행하지 않았습니다.'}};
+/** No process was started, so a command can fail without changing the task's outcome. */
+class CommandStartError extends Error {}
 type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
-  orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ending?:ProcessIdentity[];ownership?:Promise<void>;askAbort?:AbortController;reason?:string;};
+  commands:CommandQueued[];orders:Map<string,Queued[]>;coordinatorOrders:string[];stop?:Promise<void>;ending?:ProcessIdentity[];ownership?:Promise<void>;askAbort?:AbortController;reason?:string;};
 const clean=(text:string)=>redactTerminal(text).replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/g,'***').slice(0,32768);
 const safeRef=(id:string)=>identifier(id.replace(/^(task|role):/,''));
 const ref=(kind:string,id:string)=>id.startsWith(kind+':')?id:kind+':'+id;
@@ -148,6 +155,7 @@ export async function acquireLocalTurn(signal:AbortSignal){
 async function prepareLocalDefault(_model:string):Promise<{name:string;context:number}>{throw Error('로컬 모델 준비 기능이 연결되지 않았습니다.');}
 export function createHostRunner(deps:Deps){
   const dir=join(deps.data,'host-runs'),jobs=new Map<string,Job>(),folders=new Map<string,string>();
+  const readCommands=createClaudeCommandsReader(deps);
   const pending=new Map<string,{orders:Map<string,Queued[]>;coordinatorOrders:string[];context:string[]}>();
   const file=(id:string)=>{if(!safeRef(id))throw Error('과제 번호를 확인하세요.');return join(dir,id.replace(':','_')+'.json');};
   const save=(id:string,state:HostState)=>{mkdirSync(dir,{recursive:true,mode:0o700});const dest=file(id),temp=dest+'.tmp';writeFileSync(temp,JSON.stringify(state),{mode:0o600,flush:true});renameSync(temp,dest);};
@@ -181,12 +189,13 @@ export function createHostRunner(deps:Deps){
     if(!changes.unavailable)return hash.update(changes.diff).update(changes.files.map(path=>{try{return createHash('sha256').update(readFileSync(join(folder,path))).digest('hex');}catch{return path;}}).join('\n')).digest('hex');
     const scan=(path:string)=>{if(!existsSync(path)){hash.update('missing');return;}const stat=lstatSync(path);if(stat.isSymbolicLink())return;hash.update(relative(folder,path));if(stat.isDirectory()){for(const name of readdirSync(path).sort())if(!['.git','node_modules'].includes(name))scan(join(path,name));}else if(stat.isFile())hash.update(readFileSync(path));};
     for(const own of owns){const path=resolve(folder,own),rel=relative(folder,path);if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+(process.platform==='win32'?'\\':'/')))throw Error('담당 경로를 확인하세요.');scan(path);}return hash.digest('hex');}
-  async function session(task:HostTask,agent:HostAgent,prompt:string,j:Job,folder:string){
+  async function session(task:HostTask,agent:HostAgent,prompt:string,j:Job,folder:string,command?:CliCommand,started?:()=>void){
     const member=j.state.agents.find(a=>a.role===agent.role)!;
-    const startedAt=new Date().toISOString();let usage:Usage=emptyUsage(),usd:number|undefined,answer='',ok=false,reason='AI 세션이 정상적으로 끝나지 않았습니다.',limited=false;
+    const resumed=!!member.session;let legacyUnknown=false;
+    const startedAt=new Date().toISOString();let usage:Usage=emptyUsage(),usd:number|undefined,answer='',ok=false,reason='AI 세션이 정상적으로 끝나지 않았습니다.',limited=false,budgetExceeded=false,fatal=false,compact:string|undefined;
     const modelArgs=agent.cli==='opencode'||agent.cli==='copilot'?[]:toArgs(agent.cli,{modelArg:agent.model,effortArg:agent.effort??null});
-    const queued=j.orders.get(agent.role)??[];j.orders.delete(agent.role);let cleanup:Promise<void>|undefined;
-    const text=[prompt,...queued.map(q=>'\n[사용자 직접 지시]\n'+q.text)].join('\n');
+    const queued=command?[]:j.orders.get(agent.role)??[];if(!command)j.orders.delete(agent.role);let cleanup:Promise<void>|undefined;
+    const text=command?'/'+command.name+(command.args?' '+command.args:''):[prompt,...queued.map(q=>'\n[사용자 직접 지시]\n'+q.text)].join('\n');
     if(j.stopped)return {ok:false,answer:''};
     if(agent.cli==='opencode'||agent.cli==='copilot'){
       let client:AcpClient|undefined;
@@ -221,8 +230,10 @@ export function createHostRunner(deps:Deps){
       ok=result.ok;if(result.ok){answer=String(row(result.value).answer??'');usage={...usage,...row(result.usage)} as Usage;}else reason=result.reason;
       j.child=undefined;delete member.pid;delete member.start;
     }else{
-      const provider=(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(agent.cli==='claude'?'claude-code':agent.cli==='antigravity'?'antigravity':'codex'));
-      if(!provider?.file)throw Error('설치된 AI CLI를 찾을 수 없습니다.');
+      let provider:Provider|undefined;
+      try{provider=(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(agent.cli==='claude'?'claude-code':agent.cli==='antigravity'?'antigravity':'codex'));}
+      catch(error){if(command&&!j.stopped)throw new CommandStartError();throw error;}
+      if(!provider?.file)throw new (command?CommandStartError:Error)('설치된 AI CLI를 찾을 수 없습니다.');
       const claude=agent.cli==='claude',agy=agent.cli==='antigravity',initial=member.session??randomUUID();
       // Same exec/resume shape as desk-turn; resume does not accept --cwd.
       const args=claude?[...provider.args,'-p','--verbose','--input-format','stream-json','--output-format','stream-json',...modelArgs,...(task.limits?.usd!=null?['--max-budget-usd',String(Math.max(0,task.limits.usd-(j.state.usage.usd??0)))]:[]),member.session?'--resume':'--session-id',initial]
@@ -231,12 +242,15 @@ export function createHostRunner(deps:Deps){
           '--input-format','stream-json','--output-format','stream-json',...modelArgs,...(member.session?['--conversation',member.session]:[]),'-p=']
         :['exec',...(member.session?['resume']:[]),'--json',...provider.args,...modelArgs,...(member.session?[member.session]:[]),'-'];
       if(j.stopped)return {ok:false,answer:''};
-      const child=(deps.spawn??spawn)(provider.file,args,{cwd:folder,env:childEnvironment(),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
+      let child:ChildProcess;
+      try{child=(deps.spawn??spawn)(provider.file,args,{cwd:folder,env:childEnvironment(),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});}
+      catch(error){if(command)throw new CommandStartError();throw error;}
       const ownership=own(child,member,j,task.id);
       ok=await new Promise<boolean>(resolve=>{
         let buffer='',valid=false,completed=false,failed=false,finalFailed=false,stderr='';const decoder=new StringDecoder('utf8');
-        type Hint={reason:string;limited:boolean};let hint:Hint|undefined,stderrHint:Hint|undefined;
+        type Hint={reason:string;limited:boolean;budget?:boolean};let hint:Hint|undefined,stderrHint:Hint|undefined;
         const classify=(value:unknown):Hint|undefined=>{const t=JSON.stringify(value);
+          if(/max_budget|budget_exceeded/i.test(t))return {budget:true,limited:false,reason:'비용 한도에 도달했습니다. 한도를 높인 뒤 재개하세요.'};
           if(/rate_limit|usage.?limit|quota.?exceeded|usageLimitExceeded|limit_reached/i.test(t))return {limited:true,reason:'AI 사용 한도에 도달했습니다. 나중에 재개하세요.'};
           if(/authentication|unauthorized|not.?logged.?in|login.?required|invalid.?api.?key/i.test(t))return {limited:false,reason:'AI 로그인 상태를 확인한 뒤 재개하세요.'};
         };
@@ -265,11 +279,30 @@ export function createHostRunner(deps:Deps){
             member.session=id;valid=true;save(task.id,j.state);
           }
           if(claude&&e.type==='assistant')for(const part of Array.isArray(row(e.message).content)?row(e.message).content as unknown[]:[]){const p=row(part);if(p.type==='text'&&typeof p.text==='string')answer=(answer+p.text).slice(-32768);}
+          if(command?.name==='compact'&&e.type==='system'&&e.subtype==='compact_boundary'&&e.session_id===member.session){const metadata=row(e.compact_metadata);if([metadata.pre_tokens,metadata.post_tokens].every(n=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0))compact=`토큰 ${(metadata.pre_tokens as number).toLocaleString('en-US')} → ${(metadata.post_tokens as number).toLocaleString('en-US')}`;}
           if(!claude&&e.type==='item.completed'&&row(e.item).type==='agent_message')answer=(answer+String(row(e.item).text??'')).slice(-32768);
           if((claude&&e.type==='result')||(!claude&&e.type==='turn.completed')){
             completed=true;finalFailed=claude&&(e.is_error!==false||e.subtype!=='success'||e.session_id!==member.session);
-            usage=normalizeUsage(agent.cli,[claude?{id:'result',usage:e.usage}:{...row(e.usage),cache_write_input_tokens:0}]);
-            if(typeof e.total_cost_usd==='number'&&e.total_cost_usd>=0)usd=e.total_cost_usd;
+            if(finalFailed)hint=classify(e)??hint;
+            if(claude&&!answer&&typeof e.result==='string')answer=e.result.slice(-32768);
+            if(claude){
+              usage=normalizeUsage('claude',[{id:'result',usage:e.usage}]);
+              const models:Usage={input:0,cached:0,cacheWrite:0,cacheWrite1h:0,output:0};
+              const fields={input:'inputTokens',cached:'cacheReadInputTokens',cacheWrite:'cacheCreationInputTokens',output:'outputTokens'} as const;
+              const entries=Object.values(row(e.modelUsage));
+              for(const [key,field] of Object.entries(fields) as [keyof typeof fields,string][]){const values=entries.map(v=>row(v)[field]);models[key]=values.length&&values.every(v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0)?values.reduce<number>((a,b)=>a+(b as number),0):null;}
+              // Zero-usage slash commands can still make model calls. Use only the increase, never session history.
+              if(totalTokens(usage)===0&&member.claudeUsage){const delta={...models};for(const key of Object.keys(delta) as (keyof Usage)[]){const end=models[key],start=member.claudeUsage.models[key];delta[key]=end!==null&&start!==null&&end>=start?end-start:null;}if((totalTokens(delta)??0)>0)usage=delta;}
+              const current=e.total_cost_usd,previous=member.claudeUsage?.usd;
+              if(typeof current==='number'&&Number.isFinite(current)&&current>=0){if(!resumed||previous!==undefined&&current>=previous)usd=current-(previous??0);}
+              // Keep baselines even on failed/limited turns: the provider has already spent that usage.
+              if(valid&&!failed)member.claudeUsage={models,...(typeof current==='number'&&Number.isFinite(current)&&current>=0?{usd:current}:{})};
+            }else{
+              const current={...row(e.usage),cache_write_input_tokens:0};
+              legacyUnknown=resumed&&!member.codexUsage;
+              usage=legacyUnknown?emptyUsage():normalizeUsage('codex',[current],member.codexUsage);
+              if(valid&&!failed)member.codexUsage=Object.fromEntries(Object.entries(current).filter((entry):entry is [string,number]=>typeof entry[1]==='number'&&Number.isSafeInteger(entry[1])&&entry[1]>=0));
+            }
           }
           if(e.type==='turn.failed'){completed=true;finalFailed=true;}
         }
@@ -278,15 +311,17 @@ export function createHostRunner(deps:Deps){
         child.stderr!.on('data',(b:Buffer)=>{stderr=(stderr+b.toString()).slice(-4096);stderrHint=classify(stderr)??stderrHint;});
         child.once('error',()=>resolve(false));
         child.once('close',code=>{read(decoder.end()+'\n');const pass=code===0&&valid&&completed&&!finalFailed&&!failed&&!j.stopped;
-          if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;}}stderr='';resolve(pass);});
+          if(!completed||failed){if(claude)delete member.claudeUsage;else if(!agy)delete member.codexUsage;}
+          if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;budgetExceeded=selected.budget===true;fatal=true;}}stderr='';resolve(pass);});
         child.stdin!.on('error',()=>{failed=true;});
-        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(agy?JSON.stringify({event:'user',message:{content:text}})+'\n':claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;killChild(child);});
+        void ownership.then(()=>{if(!j.stopped){started?.();child.stdin!.end(agy?JSON.stringify({event:'user',message:{content:text}})+'\n':claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);}},()=>{failed=true;killChild(child);});
       });
-      await ownership;
+      try{await ownership;}catch(error){if(command&&child.pid===undefined)throw new CommandStartError();throw error;}
       await cleanup;
       if(agy)await endTrees(list,[member],undefined,[],{live:true});
       j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);
     }
+    if(command&&ok){if(command.name==='compact'){ok=!!compact;answer=compact??'압축 완료를 확인하지 못했습니다.';}else if(!clean(answer).trim()){ok=false;answer='답이 비어 있습니다.';}}
     const cost=agent.cli==='copilot'?{usd:null,usdSource:'unknown' as const}:agent.cli==='opencode'&&usd===0?{usd:0,usdSource:'local' as const}:usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
     const record:RunRecord={...usage,...cost,id:'run:'+randomUUID(),task:ref('task',task.id),tenant:ref('tenant',task.tenant),team:ref('team',task.team),performedBy:ref('role',agent.role),agent:agent.cli,model:agent.model,effort:agent.effort??null,
       step:task.coordinator?.role===agent.role?'review':'implementation',startedAt,seconds:(Date.now()-Date.parse(startedAt))/1000,toolCalls:null,result:j.stopped?'stopped':ok?'pass':'fail',
@@ -294,10 +329,15 @@ export function createHostRunner(deps:Deps){
     await appendRun(join(deps.data,'runs.jsonl'),record);
     // An order that did not get through waits for the next turn of this agent.
     if(ok)for(const q of queued)q.sent?.();else if(queued.length)j.orders.set(agent.role,[...queued,...j.orders.get(agent.role)??[]]);
-    const tokens=totalTokens(usage);j.state.usage.tokens=j.state.usage.tokens===null||tokens===null?null:j.state.usage.tokens+tokens;
-    j.state.usage.usd=j.state.usage.usd===null||cost.usd===null?null:j.state.usage.usd+cost.usd;j.state.usage.knownUsd+=cost.usd??0;
-    if(!ok&&!j.stopped){j.state.status=limited?'waiting':'failed';j.state.reason=reason;}
-    save(task.id,j.state);return {ok,answer:clean(answer)};
+    const tokens=totalTokens(usage);
+    // A 0.5.1 Codex session has no recoverable turn delta. Its run stays unknown; preserve the known
+    // task subtotal and mark it partial so upgrading alone does not trip an existing token cap.
+    if(legacyUnknown)j.state.usage.partial=true;
+    else j.state.usage.tokens=j.state.usage.tokens===null||tokens===null?null:j.state.usage.tokens+tokens;
+    if(!legacyUnknown)j.state.usage.usd=j.state.usage.usd===null||cost.usd===null?null:j.state.usage.usd+cost.usd;
+    j.state.usage.knownUsd+=cost.usd??0;
+    if(!ok&&!j.stopped&&(!command||fatal)){j.state.status=budgetExceeded?'stopped':limited||command&&fatal?'waiting':'failed';j.state.reason=reason;}
+    save(task.id,j.state);return {ok,answer:clean(answer).slice(0,command?8000:32768),...(!ok?{reason}:{}),fatal,budgetExceeded};
   }
   function run(task:HostTask,resume=false):Promise<HostState>{
     file(task.id);if(jobs.has(task.id))return jobs.get(task.id)!.done;
@@ -311,7 +351,7 @@ export function createHostRunner(deps:Deps){
     // Running a passed task again redoes it. Rewind now: every save below, including a wait or a limit stop, must keep the turns to do.
     if(previous?.status==='pass'&&state.phase==='done'){state.phase=task.coordinator?'assign':'members';state.cursor=0;}
     const memory=pending.get(task.id)??{context:[],orders:new Map<string,Queued[]>(),coordinatorOrders:[]};pending.set(task.id,memory);
-    const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,...memory};jobs.set(task.id,j);
+    const j:Job={state,coordinator:task.coordinator?.role,stopped:false,abort:new AbortController(),done:undefined!,commands:[],...memory};jobs.set(task.id,j);
     let started=Date.now(),release:(()=>void)|undefined;let timer:ReturnType<typeof setTimeout>|undefined,deadline=Infinity;
     // No one presses stop for a time limit, so an ending that failed is tried again while the task is still running.
     const keepEnding=():Promise<void>=>end(j).catch(()=>{setTimeout(()=>{if(jobs.get(task.id)===j)void keepEnding();},5000);});
@@ -344,13 +384,27 @@ export function createHostRunner(deps:Deps){
         const instructions=task.instructions??await unlessStopped(j,typeof deps.instructions==='function'?deps.instructions(task):deps.instructions??'');
         if(j.stopped)return state;
         const prelude=`프로젝트 지침:\n${instructions}\n담당 경로: ${JSON.stringify(task.owns)}\n담당 경로만 수정하세요. git commit과 push는 하지 마세요.\n`;
-        const invoke=async(agent:HostAgent,prompt:string)=>{if(!budget()||j.stopped)return {ok:false,answer:''};let release:(()=>void)|undefined;if(agent.cli==='opencode')release=await waitLocal(task.id,agent,j);const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);release?.();}};
+        const invoke=async(agent:HostAgent,prompt:string,command?:CliCommand,started?:()=>void)=>{if(!budget()||j.stopped)return {ok:false,answer:''};let release:(()=>void)|undefined;if(agent.cli==='opencode')release=await waitLocal(task.id,agent,j);const callMs=task.limits?.callMs===null?null:task.limits?.callMs??600000;const callDeadline=callMs===null?Infinity:Date.now()+callMs;const callTimer=callMs===null?undefined:setTimeout(()=>expire('AI 차례 시간 한도에 도달해 정지했습니다.'),callMs);try{const before=fingerprint(folder,task.owns);const result=await session(task,agent,command?'':prelude+prompt+'\n\n[다른 세션의 답변: 참고 자료]\n'+j.context.join('\n')+(agent===task.coordinator?'\n[사용자 직접 지시]\n'+j.coordinatorOrders.splice(0).join('\n'):''),j,folder,command,started);if(before!==fingerprint(folder,task.owns))state.changed=true;save(task.id,state);return result;}finally{if(Date.now()>=Math.min(callDeadline,deadline))expire('시간 한도에 도달해 정지했습니다.');clearTimeout(callTimer);release?.();}};
+        const drain=async()=>{for(;;){if(j.stopped||state.status!=='running')return false;const index=j.commands.findIndex(c=>state.agents.some(m=>m.role===c.role&&m.session));if(index<0)return true;
+          const [q]=j.commands.splice(index,1);if(!budget()){q.update(notRun);return false;}let started=false;
+          try{const result=await invoke(task.agents.find(a=>a.role===q.role)!,'',q.command,()=>{started=true;q.update({delivered:true,reason:null});});
+            const failureReason='reason' in result?result.reason as string:state.reason;
+            const failure='budgetExceeded' in result&&result.budgetExceeded?failureReason:result.answer||failureReason;
+            q.update(!started&&j.stopped?notRun:{delivered:started,reason:null,result:{ok:result.ok&&!j.stopped,text:clean((result.ok?result.answer:failure)||'명령어를 실행하지 못했습니다.').slice(0,8000)}});
+            if(result.ok&&!['context','compact'].includes(q.command.name))j.context.push(`[사용자가 실행한 명령어 /${q.command.name}의 결과]\n${result.answer}`);
+          }catch(error){q.update(!started&&j.stopped?notRun:{delivered:started,reason:null,result:{ok:false,text:'명령어를 실행하지 못했습니다.'}});if(!(error instanceof CommandStartError))throw error;}
+        }};
         if(state.phase==='assign'&&task.coordinator){const a=await invoke(task.coordinator,'팀원별 짧은 작업 지시를 작성하세요.\n'+JSON.stringify(task.agents.map(({role,prompt})=>({role,prompt}))));if(!a.ok)return state;j.context.push(a.answer);state.phase='members';save(task.id,state);}
-        while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);}
+        while(state.phase==='members'&&state.cursor<task.agents.length&&!j.stopped){const a=await invoke(task.agents[state.cursor],task.followUp??task.agents[state.cursor].prompt);if(!a.ok)return state;j.context.push(a.answer);state.cursor++;save(task.id,state);if(!await drain())return state;}
         // A print CLI closes stdin while working. Give queued orders a real next turn.
-        for(const agent of task.agents)while(j.orders.get(agent.role)?.length&&!j.stopped){const a=await invoke(agent,'추가 사용자 지시를 처리하세요.');if(!a.ok)return state;j.context.push(a.answer);}
+        for(;;){for(const agent of task.agents)while(j.orders.get(agent.role)?.length&&!j.stopped){const a=await invoke(agent,'추가 사용자 지시를 처리하세요.');if(!a.ok)return state;j.context.push(a.answer);if(!await drain())return state;}
+          if(!await drain())return state;
+          // No await between the last queue check and the review transition.
+          // Only member orders are drained here. The lead's queue belongs to its review turn.
+          if(task.agents.some(a=>j.orders.get(a.role)?.length)||j.commands.some(c=>state.agents.some(m=>m.role===c.role&&m.session)))continue;
+          for(const q of j.commands.splice(0))q.update(notRun);
+          if(state.phase==='members'){state.phase=task.coordinator?'review':'done';save(task.id,state);}break;}
         if(j.stopped)return state;
-        if(state.phase==='members'){state.phase=task.coordinator?'review':'done';save(task.id,state);}
         if(state.phase==='review'&&task.coordinator){const a=await invoke(task.coordinator,'결과를 확인하세요. 수정이 필요하면 첫 줄에 REWORK와 아래 작업자 ID 하나를 그대로 쓰고 그 한 명에게만 수정 지시를 주세요. 그 외에는 PASS라고 답하세요.\n작업자 ID: '+task.agents.map(a=>a.role).join(', '));if(!a.ok)return state;
           const role=/^REWORK ([a-zA-Z0-9_:-]+)\b/.exec(a.answer)?.[1];
           if(role){if(!task.agents.some(m=>m.role===role))throw Error('수정 담당자를 확인할 수 없습니다.');state.retryRole=role;state.phase='rework';j.context.push(a.answer);}else if(!/^PASS\b/.test(a.answer))throw Error('코디네이터의 확인 결과가 분명하지 않습니다.');else state.phase='done';save(task.id,state);}
@@ -359,7 +413,7 @@ export function createHostRunner(deps:Deps){
         if(task.requiresChanges!==false&&task.owns.length&&!state.changed)throw Error('수정해야 할 파일에 변경이 없어 완료하지 못했습니다.');
         if(Date.now()>=deadline)expire('과제 시간 한도에 도달해 정지했습니다.');if(j.stopped||!budget())return state;state.status='pass';return state;
       }catch(error){if(!writable)throw error;if(!j.stopped){state.status='failed';state.reason=error instanceof Error&&/^[가-힣 ][가-힣 .]*$/.test(error.message)?error.message:'호스트 작업을 완료하지 못했습니다. CLI와 작업 폴더를 확인하세요.';}return state;}
-      finally{try{for(const m of state.agents){delete m.active;delete m.doing;}clearTimeout(timer);state.elapsedMs=(state.elapsedMs??0)+Date.now()-started;let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason=j.reason??'사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);
+      finally{try{for(const q of j.commands.splice(0))q.update(notRun);for(const m of state.agents){delete m.active;delete m.doing;}clearTimeout(timer);state.elapsedMs=(state.elapsedMs??0)+Date.now()-started;let confirmed=true;try{if(j.stop)await j.stop;}catch{confirmed=false;state.status='failed';state.reason='프로세스 종료를 확인하지 못했습니다.';}if(j.stopped&&confirmed){state.status='stopped';state.reason=j.reason??'사용자가 정지했습니다.';}if(writable)save(task.id,state);jobs.delete(task.id);if(state.status==='pass')pending.delete(task.id);
       // Last: the CLI counts as in use until a stopped task's processes are confirmed gone.
       }finally{release?.();}}
     })();return j.done.then(()=>status(task.id));
@@ -380,5 +434,11 @@ export function createHostRunner(deps:Deps){
     await endTrees(list,states.filter(s=>!s.owner||snapshot.get(s.owner.pid)?.start!==s.owner.start).flatMap(s=>s.agents),snapshot);
   }).catch(()=>{/* Recovery cannot make startup fail; run/stop recheck ownership before acting. */});}
   recover();
-  return {run,status,stop,order,recover,async changes(id:string){const folder=folders.get(id)??(typeof deps.folder==='string'?deps.folder:undefined);if(!folder)throw Error('작업 폴더를 연결한 뒤 변경을 확인하세요.');return diff(folder);}};
+  function command(id:string,role:string,value:CliCommand,update:CommandQueued['update']){
+    const j=jobs.get(id),member=j?.state.agents.find(m=>m.role===role);
+    if(!j||j.stopped||j.state.status!=='running'||!['assign','members'].includes(j.state.phase)||role===j.coordinator||member?.cli!=='claude')return {delivered:false as const,reason:'지금 이 팀원에게 명령어를 실행할 수 없습니다.'};
+    if(!value||!commandName.test(value.name)||typeof value.args!=='string'||value.args.length>1000||/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value.args))return {delivered:false as const,reason:'명령어 이름과 한 줄 인자를 확인하세요.'};
+    j.commands.push({role,command:{...value},update});return {delivered:false as const,reason:'다음 차례에 전달합니다.'};
+  }
+  return {run,status,stop,order,command,commands:async(id:string,folder?:string):Promise<CliCommandInfo[]>=>{const cwd=folder??folders.get(id);if(!cwd)throw Error('작업 폴더를 연결한 뒤 명령어를 확인하세요.');return readCommands(cwd);},recover,async changes(id:string){const folder=folders.get(id)??(typeof deps.folder==='string'?deps.folder:undefined);if(!folder)throw Error('작업 폴더를 연결한 뒤 변경을 확인하세요.');return diff(folder);}};
 }

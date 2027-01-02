@@ -292,21 +292,22 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
         limits: limits as Parameters<Coordinator['start']>[0]['limits']}, launched));
       return [202, {id, status: show(id).status}];
     }
-    const match = /^\/api\/goals\/([^/]+)(?:\/(answer|stop|resume|orders)|\/tasks\/([^/]+)\/(decision|model|changes))?$/.exec(path);
+    const match = /^\/api\/goals\/([^/]+)(?:\/(answer|stop|resume|orders)|\/tasks\/([^/]+)\/(decision|model|changes|commands))?$/.exec(path);
     if (!match) throw new Reply(404, 'API를 찾을 수 없습니다.');
     let id = '', task = '';
     try {id = decodeURIComponent(match[1]!); task = decodeURIComponent(match[3] ?? '');} catch {}
     const action = match[2] ?? match[4];
-    allow(!action || action === 'changes' ? 'GET' : 'POST');
+    allow(!action || action === 'changes' || action === 'commands' ? 'GET' : 'POST');
     const current = show(id);
     if (!action) return [200, current];
     if (action === 'changes') return [200, await changes(id, task)];
+    if (action === 'commands') return [200, {commands:await coordinator.commands(id,task)}];
     const input = fields(await body(), action === 'answer' ? ['text'] : action === 'decision' ? ['decision', 'hash']
-      : action === 'orders' ? ['role', 'text'] : action === 'model' ? ['role', 'model', 'effort', 'context', 'handoff'] : []);
+      : action === 'orders' ? ['role', 'text', 'command'] : action === 'model' ? ['role', 'model', 'effort', 'context', 'handoff'] : []);
     if (action === 'orders') {
       const {role, text} = input;
       if (typeof role !== 'string') throw new Reply(400, '역할을 확인하세요.');
-      return [200, await coordinator.order(id, role, text as string)];
+      return [200, await coordinator.order(id, role, text as string, input.command as import('../shared/app-api.js').CliCommand | undefined)];
     }
     if (action === 'model') {
       const {role, model, effort, context, handoff} = input;

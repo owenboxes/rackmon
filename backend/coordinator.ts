@@ -15,7 +15,8 @@ import {Landing, LandingError, type LandResult, type Row as PatchRow} from './la
 import {checkPlan, comparable, type PlanTask} from './plan.js';
 import {next, type Reason, type Ref, type Work} from './schedule.js';
 import {roleModel as builtInRoleModel, type Ask} from './top-agent.js';
-import type {OrderView, QueueInfo} from '../shared/app-api.js';
+import type {CliCommand,CliCommandInfo,OrderView, QueueInfo} from '../shared/app-api.js';
+import {commandName} from './claude-commands.js';
 import {appendRun, count, emptyUsage, positive, priceUsage, row as record, totalTokens, type RunRecord} from '../shared/run-usage.mjs';
 import {supportedEfforts, validateModelId, type Effort, type ModelPolicy} from '../shared/model-settings.mjs';
 import {resolvePatch, reachableTeams, coordinatorTeams, subTeams, reviewsOf, sameModel, type Classify, type ResolvedPatch} from '../shared/patch.mjs';
@@ -59,6 +60,8 @@ export type HostRunner = {
   stop: (id: string) => unknown;
   /** Text for a working agent is kept for its next turn; it is never taken in the middle of one. */
   order?: (id: string, role: string, text: string, sent?: () => void) => Promise<{delivered: boolean}>;
+  commands?: (id:string,folder?:string)=>Promise<CliCommandInfo[]>;
+  command?: (id:string,role:string,command:CliCommand,update:(value:Pick<OrderView,'delivered'|'reason'|'result'>)=>void)=>{delivered:false;reason:string};
 };
 export type LandingPort = Pick<Landing, 'open' | 'folder' | 'collect' | 'addPatch' | 'mergeTask' | 'land' | 'discard'>;
 /** Runs the user's setup or check command in a folder on this PC. */
@@ -339,7 +342,12 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   const load = (id: string): State => {
     const target = file(id);
     if (!existsSync(target)) throw Error('목표를 찾을 수 없습니다.');
-    return JSON.parse(readFileSync(target, 'utf8'));
+    const state:State=JSON.parse(readFileSync(target, 'utf8'));
+    if(jobs.has(id))return state;
+    let recovered=false;
+    for(const order of [...state.orders??[],...state.rows.flatMap(r=>r.orders??[])])if(order.command&&!order.result){order.delivered=false;order.reason=null;order.result={ok:false,text:'작업이 멈춰 실행하지 않았습니다.'};recovered=true;}
+    if(recovered)save(state);
+    return state;
   };
   const current = (id: string) => jobs.get(id)?.state ?? parked?.get(id) ?? load(id);
   const waiting = () => {
@@ -428,7 +436,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     ? `\n\n[사용자에게 물은 것과 답]\n${state.answers.map(a => `질문: ${a.question}\n답: ${a.answer}`).join('\n')}` : '';
   // The top coordinator hears of direct orders only in what it is told anyway, one short line each.
   const ordered = (state: State, top: string) => [...state.orders ?? [], ...state.rows.flatMap(r => r.orders ?? [])]
-    .filter(o => o.role !== top && (o.delivered || o.reason === QUEUED)).slice(-5).map(o => `${o.role}에게 직접 지시: ${scrub(o.text, 120)}`);
+    .filter(o => !o.command && o.role !== top && (o.delivered || o.reason === QUEUED)).slice(-5).map(o => `${o.role}에게 직접 지시: ${scrub(o.text, 120)}`);
   const guidance = () => settings?.().instructions?.trim().slice(0, 8000) ?? '';
   const halted = (j: Job) => j.stopped || j.paused !== undefined;
   const pause = (j: Job, reason: string) => {j.paused ??= reason; j.abort.abort();};
@@ -507,7 +515,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     const top = tenantOf(await organisation(), j.state.tenant).topCoordinator;
     const cli = top.agent as 'claude' | 'antigravity';
     // Orders the user gave the top coordinator are used at its next call.
-    const orders = (j.state.orders ?? []).filter(o => o.role === top.id && !o.delivered);
+    const orders = (j.state.orders ?? []).filter(o => !o.command && o.role === top.id && !o.delivered);
     const told = orders.length ? '\n\n[사용자의 직접 지시]\n' + orders.map(o => o.text).join('\n') : '';
     const answer = await measured(j, {role: top.id, cli, ...await chosen(top, cli)}, prompt + told, schema, seen);
     if (answer.ok && orders.length) {
@@ -692,7 +700,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       if (halted(j) || limited(j, '나누기 사용량 한도에 닿았습니다.')) return;
       const scoped: Org = {...org, tenants: org.tenants.map(t => t.id === state.tenant
         ? {...t, teams: t.teams.filter(s => s.id === r.team || below.includes(s.id))} : t)};
-      const orders = (state.orders ?? []).filter(o => o.role === lead.id && !o.delivered);
+      const orders = (state.orders ?? []).filter(o => !o.command && o.role === lead.id && !o.delivered);
       const prompt = await planPrompt(j, scoped, [], r) + (orders.length ? '\n\n[사용자의 직접 지시]\n' + orders.map(o => o.text).join('\n') : '');
       // Like the first plan, the attempt is saved before the paid call.
       r.splitTries = (r.splitTries ?? 0) + 1;
@@ -1096,7 +1104,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
             roles: r.agents.map(a => a.role)});
           const marked = start.conflicts.length ? `\n\n충돌 표시가 남은 파일이 있습니다. 모두 고치세요: ${start.conflicts.join(', ')}` : '';
           // Orders kept for a role that had no task are used when it gets one.
-          const orders = (goalState.orders ?? []).filter(o => !o.delivered && r.agents.some(a => a.role === o.role));
+          const orders = (goalState.orders ?? []).filter(o => !o.command && !o.delivered && r.agents.some(a => a.role === o.role));
           const built = build(goalState, r);
           if(!r.container)r.hostApproval||=goalState.direct && r.id === rowId(goalState, '_direct') || !!tenantOf(await organisation(),goalState.tenant).teams.find(t=>t.id===r.team)?.approvals;
           r.task = {...built, lessons: notes.text ? notes.ids : [], agents: built.agents.map(a => ({...a, prompt: a.prompt + marked +
@@ -1528,8 +1536,18 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   }
   const order = () => submitted = Math.max(Date.now(), submitted + 1);
 
+  async function commands(id:string,task:string){
+    const state=current(id),r=state.rows.find(r=>r.id===task);
+    if(!r)throw Error('과제를 찾을 수 없습니다.');
+    const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===r.team);
+    if(r.container!==false||!team||team.container!==false||!r.agents.some(a=>a.cli==='claude'&&a.role!==team.coordinator?.id))return [];
+    if(!host?.commands)throw Error('Claude 명령어 목록을 읽을 수 없습니다.');
+    return host.commands(idOf(r),(await landing().folder(work(state),short(r))).cwd);
+  }
+
   return {
     meter,
+    commands,
     busy: (id: string) => jobs.has(id),
     /** What this process is executing now. A work that only waits (an answer, an approval, memory, a limit, another work's files) is not counted. */
     activity: () => ({
@@ -1641,7 +1659,25 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       }
       return view(state);
     },
-    async order(id: string, role: string, value: string): Promise<{delivered: true} | {delivered: false; reason: string}> {
+    async order(id: string, role: string, value: string, command?:CliCommand): Promise<{delivered: true} | {delivered: false; reason: string}> {
+      if(command!==undefined){
+        const reject=(reason:string)=>({delivered:false as const,reason});
+        if(!command||typeof command.name!=='string'||!commandName.test(command.name)||typeof command.args!=='string'||command.args.length>1000||/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command.args))return reject('명령어 이름과 한 줄 인자를 확인하세요.');
+        const job=jobs.get(id);if(!job||job.state.status!=='running'||halted(job))return reject('실행 중인 목표가 아닙니다.');
+        const state=job.state,target=state.rows.find(r=>job.running.has(r.id)&&r.status==='running'&&r.task?.agents.some(a=>a.role===role));
+        if(!target||target.container!==false)return reject('컨테이너 없는 팀의 실행 중인 팀원을 고르세요.');
+        const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===target.team);
+        if(!team||team.container!==false||role===team.coordinator?.id||!target.task?.agents.some(a=>a.role===role&&a.cli==='claude'))return reject('Claude를 쓰는 팀원에게만 명령어를 실행할 수 있습니다.');
+        const available=await commands(id,target.id);
+        if(!available.some(c=>c.name===command.name))return reject('이 작업 폴더에서 쓸 수 없는 명령어입니다.');
+        // Discovery yields; recheck the goal and task before the runner atomically checks its phase.
+        if(jobs.get(id)!==job||state.status!=='running'||halted(job)||!job.running.has(target.id)||target.status!=='running')return reject('지금 실행 중인 과제가 아닙니다.');
+        if(!host?.command)return reject('명령어 실행 기능이 연결되지 않았습니다.');
+        const kept:OrderView={role,text:scrub('/'+command.name+(command.args?' '+command.args:''),1100),command:{name:command.name,args:scrub(command.args,1000)},at:new Date().toISOString(),delivered:false,reason:QUEUED};
+        const result=host.command(idOf(target),role,command,update=>{Object.assign(kept,update);save(state);});
+        if(result.reason!==QUEUED)return result;
+        (target.orders??=[]).push(kept);save(state);return result;
+      }
       if (typeof value !== 'string' || !value.trim() || value.length > 2000) throw Error('지시를 2000자 안으로 적어 주세요.');
       const job = jobs.get(id), state = job?.state ?? current(id);
       if (['done', 'unchecked', 'failed'].includes(state.status)) throw Error('실행 중인 목표가 아닙니다.');

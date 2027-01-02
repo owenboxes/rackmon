@@ -44,7 +44,7 @@ export function validateRun(value) {
     ? {...r, cacheWrite1h: r.cacheWrite} : r;
   const maximum = priceUsage(r.model, upperUsage, r.startedAt, true);
   if ((r.usd === null) !== (r.usdSource === 'unknown') ||
-      (['stopped', 'fail'].includes(r.result) && r.usd === 0 && r.usdSource !== 'local') ||
+      (['stopped', 'fail'].includes(r.result) && r.usd === 0 && r.usdSource !== 'local' && totalTokens(r) !== 0) ||
       (r.usdSource === 'local' && (r.agent !== 'opencode' || !validateModelId('opencode', r.model).ok || r.usd !== 0)) ||
       (r.agent === 'copilot' && (r.usd !== null || r.usdSource !== 'unknown')) ||
       (count(r.cacheWrite1h) && (r.cacheWrite1h > (count(r.cacheWrite) ? r.cacheWrite : 0) || (r.agent !== 'claude' && r.cacheWrite1h !== 0))) ||
