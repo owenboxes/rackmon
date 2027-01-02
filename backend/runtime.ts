@@ -27,6 +27,7 @@ import {AgyDeskTurn,CodexDeskTurn} from './desk-turn.js';
 import {CHAT_ARGS,CHAT_RULE} from './top-agent.js';
 import {HeaderRotation} from './header-rotation.js';
 import {UsageLimits,type UsageLimitsSpawn} from './usage-limits.js';
+import {findAgent,type AcpProgram} from './agents.js';
 import {Onboarding,type AuthSpawn} from './onboarding.js';
 import {TokenTotals} from './token-totals.js';
 import {errorClass,type ErrorLog} from './crash-log.js';
@@ -90,7 +91,7 @@ export async function endStarted(child:Started,{platform=process.platform,end,tr
   catch(error){kill();throw error;}
 }
 export interface RuntimeOptions {rotationFile?:string;defaultCwd?:string;layoutFile?:string;layoutStore?:'app-data'|'project';modelSettingsFile?:string;providers?:Provider[];hookScript?:string;agySettingsFile?:string;claudeSettingsFile?:string;spawn?:(file:string,args:string[],options:any)=>PtyHandle;chatSpawn?:ChatSpawn;
-  usageLimits?:{spawn?:UsageLimitsSpawn;now?:()=>number};
+  usageLimits?:{spawn?:UsageLimitsSpawn;now?:()=>number;copilot?:AcpProgram|null};
   onboarding?:{gate?:boolean;spawn?:AuthSpawn;connectTimeoutMs?:number;maxLifetimeMs?:number};
   errorLog?:ErrorLog;
   /** Ends what a chat or a sign-in started, in place of the choice by platform. */
@@ -765,12 +766,13 @@ export class RuntimeManager {
     this.providers=this.options.providers||await discoverProviders();
     if(this.closed||this.limits)return;
     const executable=this.providers.find(provider=>provider.id==='codex')?.file??null;
+    const copilot=this.options.usageLimits?.copilot!==undefined?this.options.usageLimits.copilot:this.options.providers?null:findAgent('copilot');
     const cwd=this.options.layoutFile?dirname(this.options.layoutFile):tmpdir();
-    if(executable&&this.options.layoutFile){
+    if((executable||copilot)&&this.options.layoutFile){
       await mkdir(cwd,{recursive:true}).catch(()=>{});
       if(this.closed||this.limits)return;
     }
-    this.limits=new UsageLimits({...this.options.usageLimits,executable,cwd});
+    this.limits=new UsageLimits({...this.options.usageLimits,executable,copilot,cwd});
     for(const source of ['claude','agy-gemini','agy-3p'])this.limits.record(source,{fivehour:null,weekly:null});
     void this.limits.refresh().catch(()=>{});
   }

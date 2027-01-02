@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readdirSync} from 'node:fs';
 import type {AccountView, AccountWindow} from '../shared/app-api.js';
-import {clockText, fit, left, level, readTime, shown} from '../frontend/usage/logic.js';
+import {clockText, copilotEntry, dateText, fit, left, level, lowest, monthlyState, readTime, shown} from '../frontend/usage/logic.js';
 
 const now = new Date(2027, 0, 1, 12, 0).getTime(), iso = (at: number) => new Date(at).toISOString();
 const window = (usedPercent: number, until = now + 3600_000, readAt = now): AccountWindow =>
@@ -51,4 +51,30 @@ test('no logo ships: they are read from the user\'s PC, and there is no picture 
   const folder = new URL('../frontend/usage/', import.meta.url);
   assert.equal(existsSync(new URL('logos/', folder)), false);
   assert.deepEqual(readdirSync(folder).filter(name => /\.(svg|png|jpe?g|webp|ico|md)$/i.test(name)), []);
+});
+
+test('monthly allowance handles normal, unlimited, over, expired and unknown without inventing 5-hour or weekly windows', () => {
+  const reset = '2027-02-01T00:00:00.000Z';
+  assert.deepEqual(monthlyState(null, now), {kind: 'unknown'});
+  assert.deepEqual(monthlyState({readAt: iso(now)}, now), {kind: 'unknown'});
+  assert.deepEqual(monthlyState({usedPercent: 10, resetsAt: iso(now), validUntil: iso(now), readAt: iso(now - 1000)}, now), {kind: 'unknown'});
+  assert.deepEqual(monthlyState({usedPercent: 0.9, resetsAt: reset, validUntil: reset, readAt: iso(now)}, now),
+    {kind: 'percent', percent: 99, over: false, resetsAt: reset, readAt: iso(now)});
+  assert.deepEqual(monthlyState({usedPercent: 100, over: true, resetsAt: reset, validUntil: reset, readAt: iso(now)}, now),
+    {kind: 'percent', percent: 0, over: true, resetsAt: reset, readAt: iso(now)});
+  assert.deepEqual(monthlyState({unlimited: true, resetsAt: null, validUntil: reset, readAt: iso(now)}, now),
+    {kind: 'unlimited', resetsAt: null, readAt: iso(now)});
+
+  assert.equal(lowest({fivehour: null, weekly: null, monthly: null}, now), Infinity);
+  assert.equal(lowest({fivehour: null, weekly: null, monthly: {unlimited: true, resetsAt: null, validUntil: reset, readAt: iso(now)}}, now), 100);
+  assert.equal(lowest({fivehour: null, weekly: null, monthly: {usedPercent: 100, over: true, resetsAt: reset, validUntil: reset, readAt: iso(now)}}, now), 0);
+  assert.equal(readTime({fivehour: null, weekly: null, monthly: {readAt: iso(now - 5000)}}), now - 5000);
+  assert.equal(readTime({fivehour: null, weekly: null, monthly: null}), null);
+  assert.equal(copilotEntry(undefined), null);
+  const entry = copilotEntry({fivehour: null, weekly: null, monthly: {usedPercent: 0.9, resetsAt: reset, readAt: iso(now)}, status: 'ok'});
+  assert.equal(entry?.id, 'copilot');
+  assert.equal(entry?.accounts[0]?.limits[0]?.fivehour, null);
+  assert.equal(entry?.accounts[0]?.limits[0]?.weekly, null);
+  assert.match(dateText(reset, 'ko'), /2월 1일/);
+  assert.match(dateText(reset, 'en'), /Feb 1/);
 });

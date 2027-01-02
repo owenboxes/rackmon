@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { version } from '../package.json';
+import { cliGate } from './agent-updates.js';
+import { readCopilotQuota, type CopilotProgram, type CopilotQuotaReading, type CopilotQuotaResult, type CopilotQuotaSpawn } from './copilot-quota.js';
+import type { MonthlyUsageWindow } from '../shared/app-api.js';
 
 const maxReadAgeMs = 10 * 60 * 1000;
 
@@ -17,8 +20,17 @@ type UsageWindowsInput = Windows<Pick<UsageWindow, 'usedPercent' | 'resetsAt'>>;
 
 type SnapshotWindow = UsageWindow | { readAt: string; stale?: true };
 export type UsageSourceSnapshot = Windows<SnapshotWindow> & {
+  monthly?: MonthlyUsageWindow | null;
+  inUse?: boolean;
   status: 'ok' | 'partial' | 'unavailable';
 };
+
+export interface CopilotGate {
+  active(id: 'copilot'): number;
+  tryTurn(id: 'copilot'): (() => void) | null;
+}
+
+type KeptCopilotQuota = CopilotQuotaReading & { readAt: string };
 
 type FailureReason = 'timeout' | 'process-error' | 'protocol-error' | 'invalid-windows' | 'stopped' | 'unavailable';
 type Failure = { ok: false; reason: FailureReason };
@@ -41,6 +53,10 @@ type Kill = (pid: number, signal: 'SIGKILL') => void;
 
 interface UsageLimitsOptions {
   executable: string | null;
+  copilot?: CopilotProgram | null;
+  copilotGate?: CopilotGate;
+  copilotTtlMs?: number;
+  copilotTimeoutMs?: number;
   cwd?: string;
   spawn?: UsageLimitsSpawn;
   now?: () => number;
@@ -107,9 +123,13 @@ export class UsageLimits {
   ]);
   private readonly now: () => number;
   private pending?: Promise<UsageRefreshResult>;
+  private copilotPending?: Promise<CopilotQuotaResult>;
   private cancel?: () => void;
+  private cancelCopilot?: () => void;
   private stopped = false;
   private lastRefresh?: { at: number; result: UsageRefreshResult };
+  private copilotQuota: KeptCopilotQuota | null = null;
+  private lastCopilotRefresh?: { at: number; result: CopilotQuotaResult };
 
   constructor(private readonly options: UsageLimitsOptions) {
     this.now = options.now ?? Date.now;
@@ -137,7 +157,7 @@ export class UsageLimits {
   }
 
   snapshot(now = this.now()): Record<string, UsageSourceSnapshot> {
-    return Object.fromEntries([...this.sources].map(([source, windows]) => {
+    const entries: [string, UsageSourceSnapshot][] = [...this.sources].map(([source, windows]) => {
       const failed = source === 'codex' && this.lastRefresh?.result.ok === false;
       const view = (window: UsageWindow | null): SnapshotWindow | null => {
         if (!window) return null;
@@ -152,20 +172,58 @@ export class UsageLimits {
       const hasWeekly = weekly !== null && 'usedPercent' in weekly;
       const status = hasFivehour && hasWeekly ? 'ok' : hasFivehour || hasWeekly ? 'partial' : 'unavailable';
       return [source, { fivehour, weekly, status }];
-    }));
+    });
+    if (this.options.copilot) {
+      entries.push(['copilot', this.copilotSnapshot(now)]);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  private copilotSnapshot(now: number): UsageSourceSnapshot {
+    const gate = this.options.copilotGate ?? cliGate;
+    const inUse = gate.active('copilot') > 0;
+    const failed = this.lastCopilotRefresh?.result.ok === false;
+    const kept = this.copilotQuota;
+    let monthly: MonthlyUsageWindow | null = null;
+    let status: UsageSourceSnapshot['status'] = 'unavailable';
+    if (kept) {
+      const expired = (kept.resetsAt !== null && Date.parse(kept.resetsAt) <= now) || now - Date.parse(kept.readAt) >= maxReadAgeMs;
+      if (expired) {
+        monthly = { stale: true, readAt: kept.readAt };
+      } else if (failed) {
+        monthly = { readAt: kept.readAt };
+      } else if (kept.unlimited) {
+        monthly = { unlimited: true, resetsAt: kept.resetsAt, readAt: kept.readAt };
+        status = 'ok';
+      } else {
+        monthly = { usedPercent: kept.usedPercent, resetsAt: kept.resetsAt, readAt: kept.readAt, ...(kept.over ? { over: true } : {}) };
+        status = 'ok';
+      }
+    }
+    return { fivehour: null, weekly: null, monthly, ...(inUse ? { inUse: true } : {}), status };
   }
 
   refresh({ force = false }: { force?: boolean } = {}): Promise<UsageRefreshResult> {
     if (this.stopped) return Promise.resolve({ ok: false, reason: 'stopped' });
-    const { executable } = this.options;
-    if (!executable) return Promise.resolve({ ok: false, reason: 'unavailable' });
+    const { executable, copilot } = this.options;
+    if (!executable && !copilot) return Promise.resolve({ ok: false, reason: 'unavailable' });
     if (this.pending) return this.pending;
-    const last = this.lastRefresh;
-    if (!force && last && this.now() - last.at < (this.options.ttlMs ?? 300_000)) {
-      return Promise.resolve(last.result);
+
+    const codexNeeded = !!executable && (force || !this.lastRefresh || this.now() - this.lastRefresh.at >= (this.options.ttlMs ?? 300_000));
+    const copilotTask = copilot ? this.refreshCopilot(copilot, force) : null;
+    if (!codexNeeded) {
+      const codexResult: UsageRefreshResult = executable ? this.lastRefresh!.result : { ok: false, reason: 'unavailable' };
+      if (!copilotTask) return Promise.resolve(codexResult);
+      this.pending = copilotTask.then((copilotResult): UsageRefreshResult => {
+        if (executable) return codexResult;
+        return copilotResult.ok ? { ok: true } : { ok: false, reason: copilotResult.reason === 'invalid-quota' ? 'invalid-windows' : copilotResult.reason };
+      }).finally(() => {
+        this.pending = undefined;
+      });
+      return this.pending;
     }
 
-    this.pending = this.readCodex(executable).then((reading): UsageRefreshResult => {
+    const codexTask = this.readCodex(executable!).then((reading): UsageRefreshResult => {
       const at = this.now();
       if (reading.ok) {
         this.record('codex', reading.windows, at);
@@ -173,15 +231,55 @@ export class UsageLimits {
       }
       this.lastRefresh = { at, result: reading };
       return reading;
-    }).finally(() => {
+    });
+
+    this.pending = (copilotTask ? Promise.all([codexTask, copilotTask]).then(([codexResult]) => codexResult) : codexTask).finally(() => {
       this.pending = undefined;
     });
     return this.pending;
   }
 
+  private refreshCopilot(copilot: CopilotProgram, force: boolean): Promise<CopilotQuotaResult> {
+    if (this.stopped) return Promise.resolve({ ok: false, reason: 'stopped' });
+    if (this.copilotPending) return this.copilotPending;
+    const ttl = this.options.copilotTtlMs ?? this.options.ttlMs ?? 300_000;
+    const last = this.lastCopilotRefresh;
+    if (!force && last && this.now() - last.at < ttl) {
+      return Promise.resolve(last.result);
+    }
+    const gate = this.options.copilotGate ?? cliGate;
+    // Never start Copilot quota read while a work uses Copilot or while Copilot is being updated.
+    if (gate.active('copilot') > 0) return Promise.resolve({ ok: false, reason: 'unavailable' });
+    const release = gate.tryTurn('copilot');
+    if (!release) return Promise.resolve({ ok: false, reason: 'unavailable' });
+
+    this.copilotPending = readCopilotQuota({
+      program: copilot,
+      cwd: this.options.cwd,
+      spawn: this.options.spawn as CopilotQuotaSpawn | undefined,
+      timeoutMs: this.options.copilotTimeoutMs ?? this.options.timeoutMs,
+      platform: this.options.platform,
+      kill: this.options.kill,
+      onCancel: (cancel) => { this.cancelCopilot = cancel; },
+    }).then((reading): CopilotQuotaResult => {
+      const at = this.now();
+      if (reading.ok) {
+        this.copilotQuota = { ...reading.quota, readAt: new Date(at).toISOString() };
+      }
+      this.lastCopilotRefresh = { at, result: reading };
+      return reading;
+    }).finally(() => {
+      this.cancelCopilot = undefined;
+      this.copilotPending = undefined;
+      release();
+    });
+    return this.copilotPending;
+  }
+
   stop(): void {
     this.stopped = true;
     this.cancel?.();
+    this.cancelCopilot?.();
   }
 
   private readCodex(executable: string): Promise<Failure | { ok: true; windows: UsageWindowsInput }> {

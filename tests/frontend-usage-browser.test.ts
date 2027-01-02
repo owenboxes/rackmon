@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium, type Browser, type Page} from 'playwright-core';
 import {rolldown} from 'rolldown';
 import {buildUi} from '../frontend/build.js';
-import type {AccountView, AccountWindow, AiUsage, UsageLimitsView} from '../shared/app-api.js';
+import type {AccountView, AccountWindow, AiUsage, UsageLimitsView, UsageSource} from '../shared/app-api.js';
 import type {ProviderId} from '../shared/workplace.js';
 
 const edge = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA]
@@ -59,9 +59,9 @@ const EIGHT = [...DESIGN,
   ai('sample-stop', 'Stopped sample', account(1, win(40, 2), win(60, 90), {blockedUntil: iso(START + HOUR)})),
   ai('sample-mid', 'Middle sample', account(1, win(30, 2), win(60, 90)))];
 
-type Options = {ais?: AiUsage[]; lang?: 'ko' | 'en'; theme?: 'dark' | 'light'; signedOut?: ProviderId[];
+type Options = {ais?: AiUsage[]; copilot?: UsageSource; lang?: 'ko' | 'en'; theme?: 'dark' | 'light'; signedOut?: ProviderId[];
   places?: ('list' | 'bar')[]; sheet?: boolean; phone?: boolean; height?: number; logos?: unknown};
-async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', signedOut = [], places = ['list'], sheet, phone, height = 640, logos = {}}: Options = {}) {
+async function open(t: TestContext, {ais = DESIGN, copilot, lang = 'ko', theme = 'dark', signedOut = [], places = ['list'], sheet, phone, height = 640, logos = {}}: Options = {}) {
   const context = await browser.newContext({viewport: phone ? {width: 390, height: 780} : {width: 900, height}, locale: 'ko-KR'});
   t.after(() => context.close());
   context.setDefaultTimeout(30_000);
@@ -77,6 +77,7 @@ async function open(t: TestContext, {ais = DESIGN, lang = 'ko', theme = 'dark', 
     if (path === '/api/workplace/usage-limits') {
       server.reads++;
       const view: UsageLimitsView = {codex: {fivehour: null, weekly: null, status: 'unavailable'},
+        ...(copilot ? {copilot} : {}),
         tokens: {since: iso(START), items: [], unavailable: []}, ais: server.ais};
       return server.fail ? route.fulfill({status: 500, json: {error: '요청을 처리할 수 없어요.'}}) : route.fulfill({json: view});
     }
@@ -661,4 +662,109 @@ test('two-letter Copilot Co and OpenCode O marks fit cleanly inside the usage ri
     assert.ok(fit.maxDist < 16.0, `${id} letter overflows ring: ${JSON.stringify(fit)}`);
   }
   await shot(page, 'two-letter-marks');
+});
+
+test('Copilot monthly allowance shows percent left and reset date in list and card without 5-hour or weekly windows', {skip}, async t => {
+  const reset = '2027-02-01T00:00:00.000Z';
+  const readAt = iso(START - 60_000);
+
+  // Not installed: not listed.
+  {
+    const {page} = await open(t, {ais: DESIGN});
+    assert.equal(await page.locator('.usage-list [data-usage="copilot"]').count(), 0);
+  }
+
+  // Normal reading in Korean and English.
+  for (const [lang, expected] of [
+    ['ko', {val: '99%', note: '2월 1일에 다시 채워짐', label: '이번 달 99% 남음', card: /이번 달 99% 남음\s+이번 달 한도 2월 1일에 다시 채워짐/, forbid: /5시간|주간/}],
+    ['en', {val: '99%', note: 'Refills Feb 1', label: 'This month 99% left', card: /This month 99% left\s+This month limit resets Feb 1/, forbid: /5-hour|Weekly/}],
+  ] as const) {
+    const {page} = await open(t, {
+      ais: DESIGN,
+      lang,
+      copilot: {fivehour: null, weekly: null, monthly: {usedPercent: 0.9, resetsAt: reset, readAt}, status: 'ok'},
+    });
+    const btn = page.locator('.usage-list [data-usage="copilot"]');
+    assert.equal(await btn.count(), 1);
+    assert.equal(await btn.locator('.usage-text').textContent(), expected.val);
+    assert.equal(await btn.locator('.usage-note').textContent(), expected.note);
+    const aria = (await btn.getAttribute('aria-label'))!;
+    assert.ok(aria.includes(expected.label), aria);
+    assert.doesNotMatch(aria, expected.forbid);
+
+    await btn.click();
+    const card = page.getByRole('dialog');
+    await card.waitFor();
+    const rowText = await card.locator('[data-usage="copilot"]').innerText();
+    assert.match(rowText, expected.card);
+    assert.doesNotMatch(rowText, expected.forbid);
+    await page.keyboard.press('Escape');
+    await card.waitFor({state: 'detached'});
+  }
+
+  // Unlimited allowance.
+  for (const [lang, val, cardPattern] of [
+    ['ko', '무제한', /이번 달 무제한/],
+    ['en', 'Unlimited', /This month unlimited/],
+  ] as const) {
+    const {page} = await open(t, {
+      ais: DESIGN,
+      lang,
+      copilot: {fivehour: null, weekly: null, monthly: {unlimited: true, resetsAt: null, readAt}, status: 'ok'},
+    });
+    const btn = page.locator('.usage-list [data-usage="copilot"]');
+    assert.equal(await btn.locator('.usage-text').textContent(), val);
+    assert.equal(await btn.locator('.usage-value').getAttribute('data-level'), 'normal');
+    await btn.click();
+    const card = page.getByRole('dialog');
+    await card.waitFor();
+    assert.match(await card.locator('[data-usage="copilot"]').innerText(), cardPattern);
+    await page.keyboard.press('Escape');
+    await card.waitFor({state: 'detached'});
+  }
+
+  // Over allowance: shown as used up with reset date.
+  for (const [lang, val, note, cardPattern] of [
+    ['ko', '다 씀', '2월 1일에 다시 채워짐', /이번 달 다 씀\s+이번 달 한도 2월 1일에 다시 채워짐/],
+    ['en', 'Used up', 'Refills Feb 1', /This month used up\s+This month limit resets Feb 1/],
+  ] as const) {
+    const {page} = await open(t, {
+      ais: DESIGN,
+      lang,
+      copilot: {fivehour: null, weekly: null, monthly: {usedPercent: 100, over: true, resetsAt: reset, readAt}, status: 'ok'},
+    });
+    const btn = page.locator('.usage-list [data-usage="copilot"]');
+    assert.equal(await btn.locator('.usage-text').textContent(), val);
+    assert.equal(await btn.locator('.usage-note').textContent(), note);
+    assert.equal(await btn.locator('.usage-track').getAttribute('data-level'), 'bad');
+    await btn.click();
+    const card = page.getByRole('dialog');
+    await card.waitFor();
+    assert.match(await card.locator('[data-usage="copilot"]').innerText(), cardPattern);
+    await page.keyboard.press('Escape');
+    await card.waitFor({state: 'detached'});
+  }
+
+  // Unknown (never read or failed): shown as unknown, never 0% or 100%.
+  for (const [monthly, cardPattern] of [
+    [null, /사용량 모름 \(아직 읽은 적 없음\)/],
+    [{readAt}, /이번 달 모름/],
+  ] as const) {
+    const {page} = await open(t, {
+      ais: DESIGN,
+      copilot: {fivehour: null, weekly: null, monthly, status: 'unavailable'},
+    });
+    const btn = page.locator('.usage-list [data-usage="copilot"]');
+    assert.equal(await btn.locator('.usage-text').textContent(), '사용량 모름');
+    assert.equal(await btn.locator('.usage-unknown').count(), 1);
+    assert.doesNotMatch((await btn.getAttribute('aria-label'))!, /0%|100%|5시간|주간/);
+    await btn.click();
+    const card = page.getByRole('dialog');
+    await card.waitFor();
+    const rowText = await card.locator('[data-usage="copilot"]').innerText();
+    assert.match(rowText, cardPattern);
+    assert.doesNotMatch(rowText, /0%|100%|5시간|주간/);
+    await page.keyboard.press('Escape');
+    await card.waitFor({state: 'detached'});
+  }
 });
