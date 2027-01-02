@@ -1,0 +1,24 @@
+# Can an app without a developer signature replace itself? A throwaway app tries it on real macs. No secrets, read only.
+name: mac-update
+on:
+  push:
+    branches: [mac-test]
+permissions:
+  contents: read
+jobs:
+  swap:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.16.0
+      - run: npm --prefix desktop ci --no-audit --no-fund && node desktop/node_modules/electron/install.js
+      - run: bash desktop/spike/mac-swap/run.sh
