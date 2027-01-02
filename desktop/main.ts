@@ -68,7 +68,7 @@ function showWaiting(ids:string[],update:boolean){
  const name=names(ids),line=`${name} 업데이트가 끝나면 ${update?'앱을 업데이트해요':'종료해요'}`;if(line===waiting)return;
  waiting=line;menu();
  if(!win||win.isDestroyed())return;
- void win.loadURL(statusPage(`${name} 업데이트 중`,`업데이트가 끝나면 앱이 자동으로 ${update?'업데이트를 이어서 해요':'종료해요'}. 길어도 15분 남짓이에요. 그때까지 PC를 끄지 마세요.\nThe app ${update?'updates itself':'quits by itself'} when the ${name} update has finished. Keep the PC on until then.`)).catch(()=>{});
+ void win.loadURL(statusPage(`${name} 업데이트 중`,`업데이트가 끝나면 앱이 자동으로 ${update?'업데이트를 이어서 해요':'종료해요'}. 길어도 15분 남짓이에요. 그때까지 컴퓨터를 끄지 마세요.\nThe app ${update?'updates itself':'quits by itself'} when the ${name} update has finished. Keep the computer on until then.`)).catch(()=>{});
  show();
 }
 function endWaiting(){

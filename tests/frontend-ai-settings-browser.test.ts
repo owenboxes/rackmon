@@ -46,7 +46,7 @@ test('AI settings stages, commits once, cancels, retains failures and shares res
  await dialog.getByRole('button',{name:'완료',exact:true}).click();await dialog.waitFor({state:'detached'});
  await open();await choose('에이전트','Codex');assert.ok((await dialog.textContent())!.includes('gpt-6.1-sol'));
  await dialog.press('Escape');assert.ok((await trigger.textContent())!.includes('Claude'));
- await open();await choose('에이전트','이 PC');await dialog.getByRole('button',{name:'모델',exact:true}).click();
+ await open();await choose('에이전트','이 컴퓨터');await dialog.getByRole('button',{name:'모델',exact:true}).click();
  const localName=(await dialog.locator('.ai-setting-options button').first().innerText()).replace(/\s*✓$/,'').trim();await dialog.locator('.ai-setting-options button').first().click();
  assert.equal(await dialog.getByRole('button',{name:'추론 수준',exact:true}).count(),0);
  await dialog.getByRole('button',{name:'완료',exact:true}).click();await dialog.waitFor({state:'detached'});

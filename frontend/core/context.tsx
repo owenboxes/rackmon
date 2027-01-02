@@ -13,6 +13,8 @@ export type Projects = {items: ProjectInfo[] | undefined; error: unknown; reload
 export type App = {
   api: Client; lang: Lang; setLang(lang: Lang): void; theme: Theme; setTheme(theme: Theme): void;
   route: Route; navigate(route: Route, replace?: boolean): void;
+  /** The Work screen visited last. */
+  lastWork: Route;
   snapshot: RuntimeSnapshot | null; auth: Auth; chats: Conversations; projects: Projects;
   /** Opens the search over projects, works and chats. */
   openSearch(): void;

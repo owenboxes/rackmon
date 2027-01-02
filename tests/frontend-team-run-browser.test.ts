@@ -75,7 +75,7 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await page.getByRole('button', {name: '구성 고르기'}).click();
   assert.equal(await page.locator('.tb-list').getByRole('button', {name: '기본 팀', exact: true}).getAttribute('aria-pressed'), 'true');
   await page.keyboard.press('Escape');
-  await sees(page, 'Antigravity: 이 PC에 설치되어 있지 않아 고를 수 없습니다.');
+  await sees(page, 'Antigravity: 이 컴퓨터에 설치되어 있지 않아 고를 수 없습니다.');
   await sees(page, '컨테이너 1개를 함께 돌리려면 빈 메모리가 약 10GB 필요합니다');
   const lead = await offered(page, '팀장 AI', 'agent');
   assert.ok(lead.find(o => o.text === 'Antigravity (설치되지 않음)')!.disabled);
@@ -135,7 +135,7 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await dialog.getByRole('button', {name: '바꾸기'}).click();
   await card(page, '조사 팀').waitFor();
   assert.ok(!await container.isChecked());
-  await sees(page, 'PC에서 바로 실행됩니다. 파일이 분리되지 않습니다.');
+  await sees(page, '컴퓨터에서 바로 실행됩니다. 파일이 분리되지 않습니다.');
   await shot(page, '04-build-research-ko-dark');
 });
 
@@ -199,7 +199,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await go(run('run'));
   await box(page, 'web').waitFor();
   await node(page, 'docs').click();
-  await page.locator('.rn-detail').getByText('이 PC에서 실행').waitFor();
+  await page.locator('.rn-detail').getByText('이 컴퓨터에서 실행').waitFor();
   await node(page, 'web').click();
   await shot(page, '08-run-working-ko-dark');
   const panel = page.locator('.rn-panel');
@@ -208,7 +208,7 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await panel.getByRole('heading', {name: 'web-1'}).waitFor();
   await panel.getByText('이름을 짧게 지어 주세요.').waitFor();
   await panel.getByText('이 에이전트와 팀 코디네이터에게만 전달').waitFor();
-  const input = panel.getByRole('textbox', {name: '지시'});
+  const input = panel.getByRole('combobox', {name: '지시'});
   await input.fill('버튼 문구를 바꿔 주세요');
   await input.focus();
   await page.locator('.main').evaluate(e => {e.scrollTop = 120;});
@@ -380,7 +380,7 @@ test('many teams and tasks, long names and markup in text stay readable', {skip}
   }
   await page.locator('.rn-task .rn-node').first().click();
   assert.ok(await fits(page));
-  await page.locator('.rn-panel').getByRole('textbox', {name: '지시'}).waitFor();
+  await page.locator('.rn-panel').getByRole('combobox', {name: '지시'}).waitFor();
   await shot(page, '19-run-long-ko-dark-780');
 
   // Keyboard alone reaches a session and its order box.

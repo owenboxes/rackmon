@@ -38,7 +38,7 @@ const prefixOf = (name: string) => `aw32k-${keyOf(name).replace(/[^a-z0-9._-]+/g
 
 function checked(value: unknown): string {
   if (typeof value !== 'string' || value.length > 200 || value.includes('..') || !NAME.test(value)) throw new ModelError(400, 'INVALID', '모델 이름을 확인하세요.');
-  if (cloud(value)) throw new ModelError(400, 'INVALID', '클라우드 모델은 내용이 PC 밖으로 나가므로 쓸 수 없습니다.');
+  if (cloud(value)) throw new ModelError(400, 'INVALID', '클라우드 모델은 내용이 컴퓨터 밖으로 나가므로 쓸 수 없습니다.');
   if (derived(value)) throw new ModelError(400, 'INVALID', '앱이 내부에서 쓰는 이름입니다.');
   // Ollama lists its own library without the prefix.
   return canonical(value.replace(/^library\//i, ''));
@@ -174,7 +174,7 @@ export function recommend(rows: ModelRow[], hasGpu: boolean): ModelsView['recomm
     const best = rows.filter(row => row.server === 'ollama' && row.info?.use === use && row.fit !== 'hard' && row.fit !== 'unknown'
       && !(use === 'coding' && (row.info.coding && row.info.coding.passed * 2 < row.info.coding.runs || row.installed && !row.installed.tools)))
       .sort((a, b) => RANK[a.fit] - RANK[b.fit] || passRate(b) - passRate(a))[0];
-    if (!best) return {use, model: null, why: {ko: '이 PC에 맞는 모델이 없습니다.', en: 'No listed model fits this PC.'}};
+    if (!best) return {use, model: null, why: {ko: '이 컴퓨터에 맞는 모델이 없습니다.', en: 'No listed model fits this computer.'}};
     const fit = best.fit === 'good' ? {ko: '그래픽 메모리에 모두 들어갑니다', en: 'fits entirely in graphics memory'}
       : best.fit === 'fair' ? {ko: '일부만 일반 메모리를 씁니다', en: 'uses only a little normal memory'}
       : hasGpu ? {ko: '많은 부분이 일반 메모리에 올라가 느립니다', en: 'is slow because much of it uses normal memory'}

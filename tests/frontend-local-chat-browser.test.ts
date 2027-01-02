@@ -53,27 +53,27 @@ test('a model of this PC is picked from its own group, answers, and is listed, c
   const {page, sent} = await open(t, 'working');
   const ai = page.getByRole('button', {name:'AI 설정',exact:true});
   await ai.click();const dialog=page.getByRole('dialog');
-  await dialog.getByRole('button',{name:'에이전트',exact:true}).click();await dialog.getByRole('button',{name:'이 PC',exact:true}).click();
+  await dialog.getByRole('button',{name:'에이전트',exact:true}).click();await dialog.getByRole('button',{name:'이 컴퓨터',exact:true}).click();
   await dialog.getByRole('button',{name:'모델',exact:true}).click();
   const names = await dialog.locator('.ai-setting-options button>span:first-child').allTextContents();
   assert.ok(names.length && !names.some(name => name.startsWith('lmstudio')), names.join());
   await dialog.locator('.ai-setting-options button').first().click();await dialog.getByRole('button',{name:'완료',exact:true}).click();await dialog.waitFor({state:'detached'});
-  await sees(page, '이 대화는 이 PC에만 저장됩니다.');
-  assert.ok((await ai.textContent())!.includes('이 PC'));
+  await sees(page, '이 대화는 이 컴퓨터에만 저장됩니다.');
+  assert.ok((await ai.textContent())!.includes('이 컴퓨터'));
   await shot(page, 'local-01-new');
-  await page.locator('textarea').fill('이 PC에서 답해 줘');
+  await page.locator('textarea').fill('이 컴퓨터에서 답해 줘');
   await page.locator('.composer button.pri:enabled').click();
   await page.getByRole('button', {name: '중지'}).waitFor();
   await page.waitForURL(/#chat\/[0-9a-f-]+$/);
-  await sees(page, '이 PC의 가짜 답입니다.');
+  await sees(page, '이 컴퓨터의 가짜 답입니다.');
   await sees(page, '토큰: 입력 12 · 출력 7 · 0원');
   await ai.click();assert.ok(await dialog.getByRole('button',{name:'에이전트',exact:true}).isDisabled());await dialog.press('Escape');
-  assert.equal(await page.getByText('이 대화는 이 PC에만').count(), 0);
+  assert.equal(await page.getByText('이 대화는 이 컴퓨터에만').count(), 0);
   assert.ok(!sent.some(path => path.includes('desk-chat')), sent.join());
   await shot(page, 'local-02-answer');
 
   await page.reload();
-  await sees(page, '이 PC의 가짜 답입니다.');
+  await sees(page, '이 컴퓨터의 가짜 답입니다.');
   await page.locator('textarea').fill('두 번째');
   await page.locator('textarea').press('Enter');
   await page.getByRole('button', {name: '중지'}).click();
@@ -81,24 +81,26 @@ test('a model of this PC is picked from its own group, answers, and is listed, c
   await shot(page, 'local-03-stopped');
 
   // The same list, menu and confirmation as other chats.
-  await page.getByRole('button', {name: '이 PC에서 답해 줘 메뉴'}).click();
+  await page.getByRole('button', {name: '이 컴퓨터에서 답해 줘 메뉴'}).click();
   await page.getByRole('button', {name: '이름 바꾸기'}).click();
-  await page.getByLabel('대화 이름').fill('내 PC 대화');
+  await page.getByLabel('대화 이름').fill('내 컴퓨터 대화');
   await page.getByLabel('대화 이름').press('Enter');
-  await page.getByRole('button', {name: '내 PC 대화 메뉴'}).click();
+  await page.getByRole('button', {name: '내 컴퓨터 대화 메뉴'}).click();
   await page.getByRole('button', {name: '삭제'}).click();
-  await sees(page, '"내 PC 대화" 대화를 목록에서 지웁니다.');
+  await sees(page, '"내 컴퓨터 대화" 대화를 목록에서 지웁니다.');
   await page.getByRole('dialog').getByRole('button', {name: '삭제'}).click();
-  await page.getByRole('button', {name: '내 PC 대화 메뉴'}).waitFor({state: 'detached'});
+  await page.getByRole('button', {name: '내 컴퓨터 대화 메뉴'}).waitFor({state: 'detached'});
   await sees(page, '무엇을 도와드릴까요?');
 });
 
-test('with no model on this PC there is only a quiet link to the model screen', {skip}, async t => {
+test('with no model on this PC there is no link under the box; the AI box leads to the model screen', {skip}, async t => {
   const {page} = await open(t, 'empty');
-  await page.getByRole('link', {name: '이 PC의 모델 받기'}).waitFor();
+  await page.getByRole('button', {name: 'AI 설정', exact: true}).waitFor();
+  assert.equal(await page.locator('.composer a').count(), 0);
   assert.equal(await page.locator('.composer optgroup').count(), 0);
   await shot(page, 'local-04-none');
-  await page.getByRole('link', {name: '이 PC의 모델 받기'}).click();
+  await page.getByRole('button', {name: 'AI 설정', exact: true}).click();
+  await page.getByRole('dialog').getByRole('button', {name: '이 컴퓨터의 모델 받기'}).click();
   await page.waitForURL(/#models$/);
 });
 
@@ -106,7 +108,7 @@ test('a choice of this PC never turns into a cloud message when Ollama is gone',
   const {page} = await open(t, 'empty', {local: 'qwen3.5:9b'});
   await sees(page, 'Ollama에 연결할 수 없습니다.');
   await page.locator('textarea').fill('밖으로 나가면 안 되는 말');
-  assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('이 PC'));
+  assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('이 컴퓨터'));
   assert.ok(await page.locator('.composer button.pri').isDisabled());
   await shot(page, 'local-05-off');
   // Only the user's own choice goes back to a cloud AI.
@@ -120,10 +122,10 @@ test('a choice of this PC never turns into a cloud message when Ollama is gone',
 
 test('a saved chat whose model was deleted says so and does not move to another model by itself', {skip}, async t => {
   const {fake, page} = await open(t, 'working', {local: 'granite4.2:3b'});
-  await sees(page, '이 대화는 이 PC에만 저장됩니다.');
+  await sees(page, '이 대화는 이 컴퓨터에만 저장됩니다.');
   await page.locator('textarea').fill('질문');
   await page.locator('.composer button.pri:enabled').click();
-  await sees(page, '이 PC의 가짜 답입니다.');
+  await sees(page, '이 컴퓨터의 가짜 답입니다.');
   // The model screen deletes it; coming back reads the list again.
   await page.getByRole('link', {name: '모델'}).or(page.getByRole('button', {name: '모델', exact: true})).first().click();
   await page.waitForURL(/#models$/);
@@ -131,7 +133,7 @@ test('a saved chat whose model was deleted says so and does not move to another 
     headers: {'x-agent-world-token': fake.token, origin: fake.url, 'content-type': 'application/json'}});
   assert.equal(removed.status, 200);
   await page.goBack();
-  await sees(page, '이 모델이 이 PC에 없습니다.');
+  await sees(page, '이 모델이 이 컴퓨터에 없습니다.');
   await page.locator('textarea').fill('다시');
   assert.ok(await page.locator('.composer button.pri').isDisabled());
   assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('granite4.2:3b'));

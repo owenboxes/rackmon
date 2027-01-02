@@ -121,7 +121,7 @@ test('a session opened on the default team keeps that team when the work moves o
   }});
   await go('run');
   await task(page, 'api 작업').getByRole('button', {name: /web-1/}).click();
-  const input = page.locator('.rn-panel').getByRole('textbox', {name: '지시'});
+  const input = page.locator('.rn-panel').getByRole('combobox', {name: '지시'});
   await input.fill('적는 중');
   moved = true;
   await page.waitForTimeout(3600);

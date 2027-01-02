@@ -8,6 +8,8 @@ import {useApp, useLoad, useWords} from '../core/context.js';
 import {readPref, writePref} from '../core/prefs.js';
 import {SignIn} from '../settings/sign-in.js';
 import {Button, Failed} from '../ui/index.js';
+import {CommandTextarea, useCommandBox, useToWork} from '../ui/command-box.js';
+import type {CommandId} from '../ui/commands.js';
 import type {LocalModelChoices} from '../../shared/conversations.js';
 import {common} from '../i18n/common.js';
 import {ApprovalCard} from './approval.js';
@@ -47,7 +49,8 @@ export function Chat({conversation: id}: {conversation: string | undefined}) {
 
 function CliChat({conversation: id, choices, onLocal}:
   {conversation: string | undefined; choices: LocalModelChoices | undefined; onLocal(model: string): void}) {
-  const {api, lang, snapshot, chats, auth, adoptChat, navigate} = useApp(), t = useWords(words), shared = useWords(common);
+  const {api, lang, snapshot, chats, auth, adoptChat, newChat, route} = useApp(), t = useWords(words), shared = useWords(common);
+  const toWork = useToWork();
   const [opened] = useState(id);
   const [session, setSession] = useState<Session | null>(null), [skipRun, setSkipRun] = useState<string>();
   const [past, setPast] = useState<Past>({items: [], cursor: null, state: opened ? 'loading' : 'ok'});
@@ -132,8 +135,18 @@ function CliChat({conversation: id, choices, onLocal}:
   const gone = waiting && chats.items !== undefined && !session;
   const canSend = !!snapshot && !!draft.trim() && !sending && !answering && chosenUsable && (!id || !!conversation) && past.state !== 'loading';
 
+  const box = useCommandBox({place: 'chat', shown: route.view === 'chat', room: 640, draft, setDraft: type, run: runCommand,
+    can: ['new', ...(sending ? [] : ['model'] as const), ...(answering ? ['stop'] as const : []), 'work']});
+  function runCommand(command: CommandId, text: string) {
+    if (command === 'new') newChat();
+    else if (command === 'stop') void stop();
+    else if (command === 'work') toWork(text);
+    else if (command === 'model') root.current!.querySelector<HTMLButtonElement>('.ai-settings-trigger')!.click();
+  }
+
   async function send() {
-    if (!canSend) return;
+    // A "/" command is never sent to an AI.
+    if (box.take(draft) || !canSend) return;
     const text = draft;
     setSending(true);
     setProblem(null);
@@ -181,14 +194,14 @@ function CliChat({conversation: id, choices, onLocal}:
     <div className="composer">
       {problem && <div role="alert" className="err sm">{problem}</div>}
       <div className="comp">
-        <textarea rows={2} aria-label={t.message} placeholder={t.placeholder} value={draft} onChange={event => type(event.target.value)}
+        <CommandTextarea box={box} rows={2} aria-label={t.message} placeholder={t.placeholder} value={draft} onChange={event => type(event.target.value)}
           onKeyDown={event => {
             // Enter that ends a Korean syllable being composed must not send.
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {event.preventDefault(); void send();}
           }} />
         <div className="bar">
           <div className="two">
-            <ChatAiSettings provider={provider} localModels={choices?.models??[]} disabled={sending} agentLocked={fixed?t.fixedAi:undefined}
+            <ChatAiSettings provider={provider} localModels={choices?.models??[]} noModels={choices?.models.length === 0} disabled={sending} agentLocked={fixed?t.fixedAi:undefined}
               onProvider={value=>{setPicked(value);writePref('provider',value);}} onLocal={onLocal} />
           </div>
           <span className="sp" />
@@ -196,8 +209,6 @@ function CliChat({conversation: id, choices, onLocal}:
             : <Button kind="pri" disabled={!canSend} onClick={() => void send()}>{sending ? t.sending : t.send}</Button>}
         </div>
       </div>
-      {!id && !session && choices?.models.length === 0 && <div className="mute sm">
-        <a href="#models" onClick={event => {event.preventDefault(); navigate({view: 'models'});}}>{t.getModels}</a></div>}
       {providers.map(p => {
         const why = blocked(p);
         return why && <div key={p.id} className="blocked sm">

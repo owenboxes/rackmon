@@ -23,6 +23,7 @@ import {AgentUpdateAsk} from './settings/agent-update-card.js';
 import {Settings} from './settings/settings.js';
 import {UpdateNotice} from './settings/updates.js';
 import {TeamPage} from './team/team-page.js';
+import {CommandPanel, CommandToggle, useCommandPanel} from './ui/command-panel.js';
 import {Icon} from './ui/icons.js';
 import {Waiting} from './ui/index.js';
 import {Search} from './ui/search.js';
@@ -209,7 +210,8 @@ export function Root() {
   if (route.view === 'project' || route.view === 'build' || route.view === 'run' || route.view === 'work') lastProject.current = route;
 
   const auth = useAuth(api, snapshot?.providers), chats = useConversations(api, snapshot), projects = useProjects(subscribe);
-  const app: App = {api, lang, theme, route, navigate, snapshot, auth, chats, projects, subscribe,
+  const panel = useCommandPanel(phone ? null : listOpen ? 248 : 0, routeHash(route));
+  const app: App = {api, lang, theme, route, navigate, lastWork: lastProject.current, snapshot, auth, chats, projects, subscribe,
     openSearch: () => {setDrawerOpen(false); setSearching(true);},
     setLang: value => {writePref('lang', value); setLang(value);},
     setTheme: value => {writePref('theme', value); setTheme(value);},
@@ -224,14 +226,16 @@ export function Root() {
   const needsYou = goalWords[lang]['needs-user'];
   const waiting = waitingChats(snapshot).some(d => route.view !== 'chat' || d.conversationId !== route.conversation);
   return <AppContext.Provider value={app}>
-    <div className="aw" data-list={!phone && !listOpen ? 'closed' : undefined} data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
-      {!phone && <TitleBar listOpen={listOpen} waiting={waiting && !listOpen ? needsYou : undefined} toggle={toggleList} />}
+    <div className="aw" data-list={!phone && !listOpen ? 'closed' : undefined} data-commands={panel.open && !panel.narrow ? '' : undefined}
+      data-sheet={sheetActive ? 'open' : phone && route.view === 'run' ? 'closed' : undefined}>
+      {!phone && <TitleBar listOpen={listOpen} waiting={waiting && !listOpen ? needsYou : undefined} toggle={toggleList}><CommandToggle panel={panel} /></TitleBar>}
       {phone && <header className="aw-bar">
         <button type="button" ref={menuBtnRef} className="aw-menu" aria-expanded={drawerOpen} aria-controls={drawerId}
           aria-label={waiting ? `${pw.openMenu} · ${needsYou}` : pw.openMenu} onClick={() => setDrawerOpen(true)}>
           <span aria-hidden="true">☰</span><span>{pw.menu}</span>{waiting && <span className="dot wait" aria-hidden="true" />}
         </button>
         <span className="aw-bar-title">{barTitle}</span>
+        <CommandToggle panel={panel} />
       </header>}
       {phone && drawerOpen && <div className="aw-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
       <nav id={drawerId} ref={drawerRef} className={'side' + (phone ? ' aw-drawer' : '') + (drawerOpen ? ' open' : '')}
@@ -260,6 +264,7 @@ export function Root() {
         <button type="button" ref={sheetBackRef} className="aw-sheet-back" onClick={() => setSheetOpen(false)}>
           <span aria-hidden="true">←</span><span>{pw.backToGraph}</span>
         </button>
+        <CommandToggle panel={panel} />
       </div>}
       <main ref={mainRef} className="main" onClick={handleMainClick}>
         {!connected && <div role="status" className="note sm">{words.reconnecting}</div>}
@@ -275,6 +280,7 @@ export function Root() {
         {route.view === 'build' && <TeamPage key={route.project} projectId={route.project} />}
         {route.view === 'run' && <RunPage key={route.goal} projectId={route.project} goalId={route.goal} />}
       </main>
+      <CommandPanel panel={panel} />
       {searching && <Search onClose={() => setSearching(false)} />}
     </div>
   </AppContext.Provider>;

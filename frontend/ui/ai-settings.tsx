@@ -15,9 +15,11 @@ export type AiSettingsProps<A extends string>={
  models?:readonly AiModel[]|((agent:A)=>readonly AiModel[]);onApply(next:AiChoice<A>):void|Promise<void>;
  label?:string;name?:string;disabled?:boolean;agentLocked?:string;modelLocked?:string|((choice:AiChoice<A>)=>string|undefined);
  defaultModel?:string|((agent:A)=>string|undefined);
+ /** A row below the others that leads somewhere else; the box closes without saving. */
+ more?:{label:string;action:string;run():void};
 };
 /** One transactional editor. Native dialog supplies focus containment and Escape handling. */
-export function AiSettings<A extends string>({choice,agents,catalog=[],models,onApply,label,name,disabled,agentLocked,modelLocked,defaultModel}:AiSettingsProps<A>) {
+export function AiSettings<A extends string>({choice,agents,catalog=[],models,onApply,label,name,disabled,agentLocked,modelLocked,defaultModel,more}:AiSettingsProps<A>) {
  const {lang,api}=useApp(),ko=lang==='ko',logos=useLogos(api),trigger=useRef<HTMLButtonElement>(null),box=useRef<HTMLDialogElement>(null),heading=useId();
  const [open,setOpen]=useState(false),[draft,setDraft]=useState(choice),[initial,setInitial]=useState(choice);
  const [step,setStep]=useState<'agent'|'model'|'effort'|null>(null),[error,setError]=useState<unknown>(),[saving,setSaving]=useState(false);
@@ -102,6 +104,9 @@ export function AiSettings<A extends string>({choice,agents,catalog=[],models,on
    </div>:<div className="ai-setting-rows">
     {row('agent',agentText(draft),agentLocked)}{row('model',modelText(draft),reason)}
     {efforts.length>0&&row('effort',reasoningName(selectedEffort(draft),lang),reason)}
+    {more&&<div className="ai-setting-row"><button type="button" disabled={saving} aria-label={`${more.label} ${more.action}`} onClick={()=>{close();more.run();}}>
+     <span>{more.label}</span><span className="ai-setting-value">{more.action}</span><span aria-hidden="true">›</span>
+    </button></div>}
    </div>}
    {saving&&<div className="mute sm" role="status">{ko?'저장 중…':'Saving…'}</div>}
    {error!==undefined&&<div className="err sm" role="alert">{error instanceof ApiFailure?errorText(error,lang):error instanceof Error?error.message:ko?'변경을 저장하지 못했습니다.':'Could not save changes.'}</div>}

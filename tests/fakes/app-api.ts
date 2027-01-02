@@ -250,7 +250,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       return scenario === 'empty' ? null : {usedPercent, resetsAt: until, validUntil: until, readAt: new Date(now).toISOString()};
     };
     const account = (number: number, limits: AccountView['limits'], more: Partial<AccountView> = {}): AccountView =>
-      ({number, label: number === 1 ? '이 PC' : '계정 ' + number, limits, inUse: false, ...more});
+      ({number, label: number === 1 ? '이 컴퓨터' : '계정 ' + number, limits, inUse: false, ...more});
     const limit = (used: number, hours = 2) => ({fivehour: window(used, hours), weekly: window(30, 72)});
     return [{id: 'claude-code', name: 'Claude', accounts: [account(1, [limit(held ? 100 : 18, held ? 1 : 2)],
       held ? {blockedUntil: new Date(started + 3600_000).toISOString()} : {})]},
@@ -405,8 +405,8 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         en: 'General chat model with image understanding. Part of it may use normal memory.'}},
       {use: 'summary', model: 'qwen3.5:4b', why: {ko: '그래픽 메모리에 모두 들어갑니다.',
         en: 'It fits entirely in graphics memory.'}},
-      {use: 'coding', model: 'ornith-1.5:9b', why: {ko: '이 PC에서 작은 코딩 과제 6번을 모두 해냈습니다. 일부는 일반 메모리를 씁니다.',
-        en: 'Passed all 6 small coding tasks on this PC. Uses some normal memory.'}},
+      {use: 'coding', model: 'ornith-1.5:9b', why: {ko: '이 컴퓨터에서 작은 코딩 과제 6번을 모두 해냈습니다. 일부는 일반 메모리를 씁니다.',
+        en: 'Passed all 6 small coding tasks on this computer. Uses some normal memory.'}},
     ],
     models: structuredClone(modelRows),
   });
@@ -860,7 +860,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       chat.messages.push({role: 'user', text: input.text}, reply);
       Object.assign(chat, {model: input.model, lastUsedAt: new Date().toISOString(), busy: true, phase: 'answering'});
       modelTimers.set('chat:' + id, setTimeout(() => {
-        Object.assign(reply, {text: '이 PC의 가짜 답입니다.', state: 'done', tokens: {input: 12, output: 7}});
+        Object.assign(reply, {text: '이 컴퓨터의 가짜 답입니다.', state: 'done', tokens: {input: 12, output: 7}});
         Object.assign(chat, {busy: false, phase: null});
       }, replyMs));
       return structuredClone(chat);

@@ -61,7 +61,7 @@ test('chat without a project: unusable AIs say why, a chat is kept, resumed, ren
   await sees(page, '무엇을 도와드릴까요?');
   const ai = page.getByRole('button', {name: 'AI 설정', exact: true});
   await sees(page, 'Codex: 로그인해야 쓸 수 있습니다.');
-  await sees(page, 'Antigravity: 이 PC에 설치되어 있지 않아 고를 수 없습니다.');
+  await sees(page, 'Antigravity: 이 컴퓨터에 설치되어 있지 않아 고를 수 없습니다.');
   await ai.click();await page.getByRole('dialog').getByRole('button',{name:'에이전트',exact:true}).click();
   assert.deepEqual(await page.getByRole('dialog').locator('.ai-setting-options button:disabled').allTextContents(), ['Codex로그인 필요', 'Antigravity설치되지 않음']);
   await page.getByRole('dialog').press('Escape');

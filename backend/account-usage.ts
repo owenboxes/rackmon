@@ -137,7 +137,7 @@ export async function aiUsage(runtime: Pick<RuntimeManager, 'snapshot'>, store: 
   type Source = {source: string; name?: string; rest?: true};
   const account = (ai: string, number: number, id: string, sources: Source[]): AccountView => {
     const until = blocked.get(id);
-    return {number, label: number === 1 ? '이 PC' : '계정 ' + number,
+    return {number, label: number === 1 ? '이 컴퓨터' : '계정 ' + number,
       limits: sources.map(({source, ...part}) => {
         const kept = store.read(source);
         return {...part, fivehour: view(source, 'fivehour', kept.fivehour, now), weekly: view(source, 'weekly', kept.weekly, now)};
