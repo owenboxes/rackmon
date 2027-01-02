@@ -9,10 +9,11 @@
 .comp{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 14px 11px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 .comp textarea:not(#none){background:none;border:0;resize:none;outline:none;padding:0 0 4px}
 .comp:has(textarea:focus){outline:2px solid var(--on);outline-offset:1px}
-.comp .two{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:570px;max-width:100%;min-width:0}
-.comp .two>select{width:auto;flex:0 1 130px}
+.comp .bar{flex-wrap:nowrap}
+.comp .bar>.sp{display:none}
+.comp .bar>button{flex:none;margin-left:auto;white-space:nowrap}
+.comp .two{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 0;min-width:0}
 .comp .two>.ai-settings-trigger{flex:0 1 auto;width:max-content;max-width:min(100%,380px)}
-@media(max-width:700px){.comp .bar{flex-wrap:wrap}.comp .two{width:100%}.comp .two>.model-effort{flex-basis:100%}.comp .model-effort>select:first-child{flex:1 1 150px}.comp .model-effort>.select-prefix{flex:0 1 140px}}
 .msg{margin:0;line-height:1.6;min-width:0;overflow-wrap:anywhere}
 .turn{display:flex;flex-direction:column;gap:6px;min-width:0}
 .local-only{text-align:center}
@@ -47,9 +48,6 @@
   .composer,.talking .composer{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));margin-top:auto;padding:8px 0 calc(16px + env(safe-area-inset-bottom));margin-bottom:calc(-16px - env(safe-area-inset-bottom));background:var(--bg);z-index:1}
   .comp{padding:10px}
   .comp textarea:not(#none){min-height:48px;padding:6px 4px}
-  .comp .two{width:100%;flex:1 1 240px;max-width:380px;min-width:0;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
-  .comp .bar .sp{display:none}
-  .comp .bar button{margin-left:auto}
   .msg{min-width:0;max-width:100%;overflow-wrap:anywhere}
   .msg.u{max-width:90%;padding:10px 12px}
   .msg pre{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:13px}
