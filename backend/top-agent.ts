@@ -68,9 +68,9 @@ export const CHAT_RULE =
   '이 대화는 글로만 답하며 파일을 바꾸거나 명령을 실행하는 도구를 시도하지 마세요. 사용자가 다른 언어를 쓰면 그 언어로 답하세요.\n' +
   '파일 생성·수정, 명령·테스트 실행, 기능 구현이나 여러 단계 작업을 요청받으면: ' +
   '(1) 설명·예시 코드·계획처럼 글로 도울 수 있는 내용을 먼저 답하고, 직접 수정·실행했다고 말하지 마세요. ' +
-  '(2) 답의 맨 끝 새 줄에 코드 블록 밖으로 다음 한 줄만 붙이세요(JSON 문자열, 사용자의 언어로): ' +
+  '(2) 답의 맨 끝 새 줄에 코드 블록·백틱·굵게·목록 없이 다음 한 줄만 붙이세요(JSON 문자열, 사용자의 언어로): ' +
   '[[WORK_HINT:{"reason":"Work가 필요한 짧은 이유","goal":"Work에 넘길 한두 문장 목표"}]]\n' +
-  '개념 질문, 번역, 짧은 코드 예시, 오류 메시지 설명처럼 글로 끝나는 요청에는 [[WORK_HINT:...]]를 절대 붙이지 마세요.';
+  '개념 질문, 번역, 짧은 코드 예시, 오류 메시지 설명처럼 글로 끝나는 요청에는 위 표시를 붙이지 말고, 표시를 생략한다는 말도 적지 마세요.';
 /** Chat is a plain conversation: these are all the access arguments it gets, on a first and on a resumed turn.
  *  If a CLI refuses one, the turn fails and says so; there is no second try with more access.
  *  Antigravity has no argument for a rule of the app, so its turn carries CHAT_RULE with the text. */

@@ -146,7 +146,7 @@ test('stopped reply never shows the work hint card', {skip}, async t => {
     replyMs: 1200,
   });
   await sendMsg(page, box, '중지할 요청');
-  await page.getByRole('button', {name: '중지'}).click();
+  await page.getByRole('button', {name: '중지', exact: true}).click();
   await page.getByText('사용자가 중지했어요').waitFor();
   assert.equal(await page.locator('.work-hint, .work-hint-min').count(), 0);
 });
@@ -285,5 +285,25 @@ test('light theme, 390px phone width, and English rendering', {skip}, async t =>
     await card.getByRole('button', {name: 'Continue in Work'}).waitFor();
     await card.getByRole('button', {name: 'Just explain here'}).waitFor();
     await shot(page, 'card-en-light');
+  }
+});
+
+test('inline, wrapped, marker-only code block, and trailing-remark markers hide text and show card cleanly', {skip}, async t => {
+  const json = '{"reason":"파일 수정이 필요합니다.","goal":"src/app.ts를 고쳐 주세요."}';
+  const replies = [
+    `문장 끝. [[WORK_HINT:${json}]]`,
+    `설명입니다.\n\n[[WORK_HINT:${json}]]\n\n더 궁금한 점이 있으면 물어보세요.`,
+    `설명입니다.\n\n\`\`\`\n[[WORK_HINT:${json}]]\n\`\`\``,
+    `설명입니다.\n\n- **\`[[WORK_HINT:${json}]]\`**`,
+  ];
+  let index = 0;
+  const {page, box} = await open(t, {reply: () => replies[index++]!});
+  for (const label of ['첫째', '둘째', '셋째', '넷째']) {
+    await sendMsg(page, box, label);
+    const card = page.locator('.work-hint');
+    await card.waitFor();
+    const logText = await page.locator('.chat-log').innerText();
+    assert.ok(!logText.includes('WORK_HINT'), `${label} leaked WORK_HINT: ${logText}`);
+    assert.ok((await card.innerText()).includes('src/app.ts를 고쳐 주세요.'));
   }
 });
