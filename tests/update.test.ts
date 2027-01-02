@@ -6,7 +6,7 @@ import {cleanStop} from '../desktop/update-stop.js';
 import {EventEmitter} from 'node:events';
 import {plainNotes} from '../desktop/update-notes.js';
 import {verifyDownload} from '../desktop/update-file.js';
-import {mkdir,lstat,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdir,lstat,rename,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
@@ -142,5 +142,37 @@ test('rollback reports once while the helper is live, then removes its stage on 
   await writeFile(file,JSON.stringify({...pending,pid:0}));
   assert.equal(await start(),undefined);
   await assert.rejects(lstat(stage));await assert.rejects(lstat(file));
+ }finally{await rm(data,{recursive:true,force:true});}
+});
+
+test('cleanup rechecks the receipt inode after waiting and removes only the original staged bundle',async t=>{
+ const data=await mkdtemp(join(tmpdir(),"swap 한글 ' "));
+ try{
+  const name='.desktop-update-ABC123',stage=join(data,name),target=join(data,'Example.app');
+  const resources=join(stage,'candidate.app','Contents','Resources');
+  await mkdir(resources,{recursive:true,mode:0o700});
+  await writeFile(join(resources,'app.asar'),'archive');
+  const file=join(data,'pending-mac-update.json'),ino=String((await lstat(stage,{bigint:true})).ino);
+  await writeFile(file,JSON.stringify({name,target,version:'2.0.0',ino,pid:process.pid}));
+  const saved=join(data,'saved');
+  let live=true;
+  const probe=t.mock.method(process,'kill',()=>{
+   if(!live)throw Object.assign(Error(),{code:'ESRCH'});
+   return true;
+  });
+  const recovery=recoverMac(data,'2.0.0',target);
+  for(let i=0;i<100&&!probe.mock.callCount();i++)await new Promise(done=>setTimeout(done,5));
+  assert.ok(probe.mock.callCount());
+  await rename(stage,saved);
+  await mkdir(stage,{mode:0o700});
+  await writeFile(join(stage,'keep'),'unrelated');
+  live=false;
+  await recovery;
+  assert.equal(await readFile(join(stage,'keep'),'utf8'),'unrelated');
+  await rename(stage,join(data,'other'));
+  await rename(saved,stage);
+  await recoverMac(data,'2.0.0',target);
+  await assert.rejects(lstat(stage));await assert.rejects(lstat(file));
+  assert.equal(await readFile(join(data,'other','keep'),'utf8'),'unrelated');
  }finally{await rm(data,{recursive:true,force:true});}
 });
