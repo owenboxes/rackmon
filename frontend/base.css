@@ -191,11 +191,17 @@ dialog.aw-find{padding:8px;width:min(560px,calc(100vw - 32px));margin-top:12vh;m
 /* "/" commands: the menu over a text box, the list of all of them, and the panel at the right. */
 .cmd-menu{position:fixed;z-index:50;display:flex;flex-direction:column;padding:4px;overflow:auto;background:var(--field);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 20px #0002;-webkit-app-region:no-drag}
 .cmd-menu ul{list-style:none;margin:0;padding:0}
-.cmd-menu li{display:flex;align-items:baseline;gap:10px;padding:7px 9px;border-radius:7px;cursor:pointer;min-width:0}
+.cmd-menu li{display:flex;align-items:baseline;gap:8px;padding:7px 9px;border-radius:7px;cursor:pointer;min-width:0}
+.cmd-menu li.cmd-menu-group{padding:6px 9px 3px;margin-top:4px;border-top:1px solid var(--line);border-radius:0;cursor:default;font-size:11.5px;font-weight:600;color:var(--mute)}
+.cmd-menu li.cmd-menu-group:first-child{margin-top:0;border-top:0;padding-top:4px}
 .cmd-menu li[aria-selected=true]{background:var(--line)}
-.cmd-menu li>.sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd-menu li>.cmd-about{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.cmd-menu li>.cmd-hint{max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;font-family:Consolas,monospace;font-size:11.5px}
 .cmd-name{white-space:nowrap}
 .cmd-none{padding:7px 9px}
+.cmd-menu-err{border-top:1px solid var(--line);margin-top:4px;padding:6px 9px 4px;display:grid;gap:4px}
+.cmd-menu-err .cmd-menu-group{font-size:11.5px;font-weight:600;color:var(--mute)}
+.cmd-menu-err button{padding:3px 8px;flex:none}
 .cmd-help{display:grid;gap:12px;margin-bottom:10px}
 .cmd-help h3{margin:0 0 4px;font-size:12px;font-weight:400;color:var(--mute)}
 .cmd-help ul{list-style:none;margin:0;padding:0;display:grid;gap:3px}
@@ -212,9 +218,13 @@ dialog.aw-find{padding:8px;width:min(560px,calc(100vw - 32px));margin-top:12vh;m
 .cmd-panel h2{margin:0 9px;font-size:12px;font-weight:600;color:var(--mute)}
 .cmd-panel h3{font-size:12px;font-weight:400;color:var(--mute);margin:12px 9px 4px}
 .cmd-group{display:flex;flex-direction:column;gap:2px}
-.cmd-panel button{display:flex;flex-direction:column;align-items:flex-start;padding:5px 9px;line-height:1.35;color:var(--mute);min-width:0}
+.cmd-panel button{display:flex;flex-direction:column;align-items:flex-start;padding:5px 9px;line-height:1.35;color:var(--mute);min-width:0;width:100%}
+.cmd-panel button .cmd-head{display:flex;align-items:baseline;gap:6px;max-width:100%;min-width:0}
 .cmd-panel button .cmd-name{color:var(--ink)}
-.cmd-panel button .sm{font-size:12px}
+.cmd-panel button .cmd-hint{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:Consolas,monospace;font-size:11.5px}
+.cmd-panel button .cmd-about{font-size:12px;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.cmd-panel-err{display:grid;gap:6px;padding:5px 9px}
+.cmd-panel button.cmd-retry{display:inline-flex;flex-direction:row;align-items:center;width:auto;justify-self:start;padding:4px 9px;color:var(--ink)}
 .cmd-panel.over{position:fixed;z-index:45;right:0;top:40px;bottom:0;width:min(260px,calc(100vw - 44px));box-shadow:-4px 0 24px #0004;-webkit-app-region:no-drag}
 
 /* Where there is a title bar it says where you are and leads back; a screen's own breadcrumb is for phones. */

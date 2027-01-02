@@ -62,15 +62,27 @@ export function CommandPanel({panel}: {panel: CommandPanelState}) {
     return () => {removeEventListener('keydown', key, true); removeEventListener('pointerdown', press, true);};
   }, [over]);
   if (!open || !source) return null;
-  const groups = (['common', 'screen', 'cli'] as const)
-    .map(group => ({group, list: source.list.filter(command => command.group === group)})).filter(g => g.list.length);
+  const groups = (['common', 'screen', 'cli'] as const).map(group => {
+    const list = source.list.filter(command => command.group === group);
+    const failed = group === 'cli' && source.cli?.status === 'error';
+    const label = group === 'cli' ? (source.cli?.label ?? t.cli) : t[group];
+    return {group, label, list, failed};
+  }).filter(g => g.list.length > 0 || g.failed);
   return <aside ref={aside} className={over ? 'cmd-panel over' : 'cmd-panel'} aria-label={t.title}>
     <h2>{t.title}</h2>
-    {groups.map(({group, list}) => <div key={group} className="cmd-group">
-      <h3>{t[group]}</h3>
-      {list.map(command => <button type="button" key={command.name.en} onClick={() => {panel.close(); source.choose(command);}}>
-        <span className="cmd-name">/{command.name[lang]}</span><span className="mute sm">{command.about[lang]}</span>
+    {groups.map(({group, label, list, failed}) => <div key={group} className="cmd-group">
+      <h3>{label}</h3>
+      {list.map(command => <button type="button" key={command.id} onClick={() => {panel.close(); source.choose(command);}}>
+        <span className="cmd-head">
+          <span className="cmd-name">/{command.name[lang]}</span>
+          {command.hint && <span className="cmd-hint mute sm" title={command.hint}>{command.hint}</span>}
+        </span>
+        {command.about[lang] && <span className="cmd-about mute sm" title={command.about[lang]}>{command.about[lang]}</span>}
       </button>)}
+      {failed && <div className="cmd-panel-err">
+        <span role="status" className="mute sm">{t.cliFailed}</span>
+        {source.cli?.retry && <button type="button" className="sec sm cmd-retry" onClick={() => source.cli?.retry?.()}>{t.cliRetry}</button>}
+      </div>}
     </div>)}
   </aside>;
 }
