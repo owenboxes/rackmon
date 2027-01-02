@@ -40,7 +40,7 @@ A Mac needs macOS 14 or later. Container teams need about 10 GB of free memory.
 ## Before you use it
 
 - **In a team without a container, the AI uses files and commands on your computer without asking for permission.** If you have important files there, use a container team.
-- A team without a container can go over its token and cost limits. Cost limits do not apply to OpenCode, Copilot and local models.
+- A team without a container can go over the token and cost limits you set in RackMon. RackMon cannot see what Copilot spends, so its cost limit does not apply there; the limits of your GitHub plan do. OpenCode runs only with models on your own computer, so it has no usage fee.
 - Chat does not change files, but Codex can read files on your computer.
 - Small open models often get answers and code wrong.
 - The installers are not signed.
