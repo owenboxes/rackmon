@@ -87,3 +87,4 @@ MVP를 먼저 완성하고 여기 적은 것을 나중에 고친다. 비밀 값 
 | B-090 | `backend/sandbox-tools.ts`, `backend/agent-runner.ts` | 컨테이너를 처음 쓸 때 이미지와 도구를 받느라 10분이 넘을 수 있는데, 과제가 "진행 중"으로만 보이고 무엇을 받는지 나오지 않음 | 멈춘 것으로 보임. 받는 중이라는 안내가 필요함 **고침(0.5.2)**: 받는 단계를 과제에 보여 줌 |
 | B-091 | `backend/agent-runner.ts`, `backend/sandbox-tools.ts` | 컨테이너에 넣을 프로그램을 처음 받는 동안 정지를 눌러도 받기가 끝나야 멈춤 | 10분 넘게 기다릴 수 있음. 에이전트는 아직 시작 전이라 사용량은 없음 |
 | B-092 | `backend/sandbox-tools.ts`, `frontend` | 컨테이너 첫 준비 안내가 영어 화면에서도 한국어로 나옴 | 영어 사용자가 뜻을 알 수 없음. 서버가 문장 대신 코드와 단계를 보내야 함 |
+| B-093 | `frontend/base.css`, `tests/frontend-project-browser.test.ts` | Mac 자동 시험에서 폭 390px의 프로젝트 화면이 6px 넘칠 때가 있음(3번 중 2번). Windows에서는 재현되지 않음 | 원인 모름. 시험이 넘친 요소의 이름을 알려 주게 바꿨으므로 다음에 실패하면 원인을 알 수 있음 |
