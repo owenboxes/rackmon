@@ -133,7 +133,7 @@ test('card appears after finished reply, hides marker in chat/copy/title/search,
   assert.equal(await page.locator('.work-hint').count(), 0);
 
   // Starting a new chat shows the full card again.
-  await page.getByRole('button', {name: '새 대화'}).click();
+  await page.getByRole('button', {name: '+ 새 대화', exact: true}).click();
   await box.waitFor();
   await sendMsg(page, box, '새 대화에서 파일 수정해 줘');
   await page.locator('.work-hint').waitFor();

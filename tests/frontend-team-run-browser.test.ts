@@ -212,6 +212,8 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   const input = panel.getByRole('combobox', {name: '지시'});
   await input.fill('버튼 문구를 바꿔 주세요');
   await input.focus();
+  // Opening a session scrolls it into view in the next frame; on a slow computer that came after the line below.
+  await page.waitForFunction(() => document.querySelector('.main')!.scrollTop > 0);
   await page.locator('.main').evaluate(e => {e.scrollTop = 120;});
   const scrolled = await page.locator('.main').evaluate(e => e.scrollTop);
   assert.ok(scrolled > 0);
