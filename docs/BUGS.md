@@ -77,3 +77,6 @@ MVP를 먼저 완성하고 여기 적은 것을 나중에 고친다. 비밀 값 
 | B-080 | `backend/limit-ledger.ts` | PC가 매우 바쁘면 부팅 번호를 읽는 동안 앱이 최대 10초 멈출 수 있음 | 실행, 반영, Codex 로그인 확인 때만 읽음 |
 | B-081 | `backend/runtime.ts` | 대화를 멈출 때 CLI와 도구 사이의 중간 프로그램이 이미 끝나 있으면 그 도구는 찾지 못해 남음 | 데스크톱 앱을 끄면 함께 꺼짐 |
 | B-082 | `tests/stop-tree.test.ts` | PC가 바쁠 때 "a stopped sign-in…" 시험이 가끔 실패함. 프로세스는 모두 끝났지만 `runtime.stop-tree` 오류 기록이 하나 남음. 단독 실행은 3번 모두 통과 | 남는 프로그램은 없음. 원인 미조사 |
+| B-083 | `backend/top-agent.ts` | Claude Chat에서 `/context`나 `/usage`를 글로 보내면 빈 답이 성공으로 옴 (E-39) | 답이 없는 이유를 알 수 없음. 2차 명령어에서 고침 |
+| B-084 | `backend/acp-agent.ts` | Copilot 답 앞에 도구 이름 안내 문구(`Unknown tool name … "shell"`)가 섞임 (E-39) | 답을 읽는 데 방해됨 |
+| B-085 | `backend/top-agent.ts` | Codex Chat에서 여러 에이전트 기능을 껐는데도 하위 에이전트 도구가 요청에 실림. 가짜 모델로만 확인 (E-39) | 하위 에이전트도 읽기 전용인지 확인 필요 |

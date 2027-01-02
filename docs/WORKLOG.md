@@ -4,6 +4,11 @@
 읽을 때는 `top`이나 `find`로 필요한 항목만 본다.
 
 <!-- newest -->
+## 2027-01-02 12:17 · 검증 · CLI 전용 기능과 Copilot 한도 시험 (K2)
+- 한 일: 다섯 CLI의 목록을 모델 호출 없이 읽을 수 있음. Work에서 Claude 사용자 명령어, context, compact, code-review 가능. Copilot은 월 한도 읽기 가능, 최대 크레딧으로 막는 것은 미검증. E-39, B-083~B-085 기록.
+- 다음: 넣을 기능 확인받기
+- 태그: 명령어,Copilot
+
 ## 2027-01-02 11:54 · 작업 · README를 짧게 정리하고 영어판 추가
 - 한 일: README.md와 README.en.md에는 소개, 설치 방법, 주의사항만 두고 서로 링크함. 소스 실행, 구조, 시험, 개발 하네스는 docs/DEVELOPMENT.md로 옮김. 업데이트 소식은 GitHub Releases로 연결.
 - 다음: 영어 화면 사진은 아직 없음
