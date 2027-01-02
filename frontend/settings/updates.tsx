@@ -73,9 +73,12 @@ export function UpdateNotice({open}:{open:()=>void}){
 export function UpdateToast({screen}:{screen:string}){
  const state=useUpdates(),t=useWords(updateWords),[dismissed,setDismissed]=useState<string[]>([]),[error,setError]=useState(false);
  const ref=useRef<HTMLElement>(null);
- const version=state?.version,shown=inDesktop()&&state?.phase==='downloaded'&&!!version&&!dismissed.includes(version);
+ const version=state?.version,failed=state?.phase==='failed'&&state.code==='install-failed';
+ const kind=state?.phase==='downloaded'&&version?'downloaded':failed?'failed':undefined;
+ const key=kind?`${kind}:${version??''}`:'';
+ const shown=inDesktop()&&!!kind&&!dismissed.includes(key);
  const manual=state?manualText(state.manual,t):undefined;
- useEffect(()=>{setError(false);},[shown,version]);
+ useEffect(()=>{setError(false);},[shown,key]);
  useLayoutEffect(()=>{
   if(!shown)return;
   let raf=0;
@@ -101,18 +104,20 @@ export function UpdateToast({screen}:{screen:string}){
    document.removeEventListener('input',place);document.removeEventListener('scroll',place,true);
    resize?.disconnect();mutate?.disconnect();
   };
- },[shown,version,manual,screen]);
- if(!shown||!version)return null;
+ },[shown,key,manual,screen]);
+ if(!shown||!kind)return null;
  const run=(action:()=>Promise<AppUpdateState>,phase?:AppUpdateState['phase'])=>{setError(false);void reader.run(action,phase).catch(()=>setError(true));};
  return <aside ref={ref} className="upd-toast" role="region" aria-label={t.title} data-update-toast="">
-  <div className="upd-toast-title">{t.ready(version)}</div>
+  <div className="upd-toast-title">{failed?t.installFailed(version):t.ready(version!)}</div>
   {manual&&<p className="sm mute upd-toast-note" role="status">{manual}</p>}
   {error&&<p className="sm err upd-toast-note" role="alert">{t.requestFailed}</p>}
   <div className="upd-toast-actions">
    {manual
     ?<button type="button" className="pri" onClick={()=>run(()=>updateBridge()!.downloadUpdate())}>{t.openDownload}</button>
-    :<button type="button" className="pri" onClick={()=>run(()=>updateBridge()!.installUpdate(),'installing')}>{t.updateNow}</button>}
-   <button type="button" className="sec" onClick={()=>setDismissed(old=>old.includes(version)?old:[...old,version])}>{t.later}</button>
+    :failed
+     ?<button type="button" className="pri" onClick={()=>run(()=>updateBridge()!.downloadUpdate(),'downloading')}>{t.downloadAgain}</button>
+     :<button type="button" className="pri" onClick={()=>run(()=>updateBridge()!.installUpdate(),'installing')}>{t.updateNow}</button>}
+   <button type="button" className="sec" onClick={()=>setDismissed(old=>old.includes(key)?old:[...old,key])}>{t.later}</button>
   </div>
  </aside>;
 }
