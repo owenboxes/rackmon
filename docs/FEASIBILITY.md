@@ -594,3 +594,17 @@ Copilot CLI 1.0.126과 Gemini CLI 0.73.0을 임시 git 폴더에서 `scripts/acp
 
 - Work는 지침을 붙여 보내므로 `/이름`이 글로 전달된다. 명령어만 따로 보내는 길이 먼저 필요하다.
 - Claude Chat에서 프로젝트 설정을 읽게 하면 저장소의 훅이 명령을 실행했다. Chat에서는 계속 막아 둔다.
+
+## E-40. 이어가는 작업에서 Claude 명령어와 사용량 (2027-01-02)
+
+임시 저장소에서 앱의 컨테이너 없는 팀과 같은 인자로, 차례마다 새로 실행하고 대화를 이어 갔다. Claude Code 2.1.358 Haiku, Codex 0.180.0 `gpt-6-luna`. 각 1회다.
+
+| 확인한 것 | 결과 |
+|---|---|
+| `/context`, `/compact`, 사용자 명령어, 저장소 스킬, `/code-review low` | 가능. 세션 번호가 유지되고 압축한 뒤에도 앞 내용을 기억함 |
+| 목록 읽기 | 가능. 약 1초. 훅을 끄면 저장소 훅이 실행되지 않음. `source`가 `project`, `user`면 사용자가 만든 것, `builtin`이면 내장 |
+| `/compact` 답 | 글이 비어 있음. `compact_boundary`에 전후 토큰이 있음(36,055 → 10,498). 도구 설명은 줄지 않아 `/context`의 전체 값은 조금만 줄어듦 |
+| `/compact`, `/code-review`의 `usage` | 0으로 나옴. 실제 사용량은 `modelUsage`의 늘어난 만큼으로 봐야 함 |
+| Claude의 `total_cost_usd`, `modelUsage` | 대화를 이어 가면 누적값 |
+| Codex의 `usage` | 대화를 이어 가면 누적값 (입력 16,678 → 33,412 → 50,202) |
+| `--max-budget-usd` | 누적이 아니라 이번 실행에서 쓴 만큼과 비교 |
