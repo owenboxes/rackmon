@@ -227,7 +227,10 @@ test('install-failed shows bottom-right box once with "Download again" and "Late
     const laterLabel = lang === 'ko' ? '나중에' : 'Later';
     const failedPattern = lang === 'ko' ? /설치하지 못/ : /Could not install/i;
 
+    // A saved chat draws its composer after the box may already be there; the box moves away in the next frame.
+    await page.locator('.chat.talking .comp').waitFor();
     await toast(page).waitFor();
+    await page.waitForTimeout(150);
     const toastBox = await assertBottomRight(page);
     assert.match(await toast(page).innerText(), failedPattern);
     assert.match(await toast(page).innerText(), /1\.2\.0/);
