@@ -60,6 +60,8 @@ node scripts/rackmon.mjs approve <목표> <과제> <값>
 git fetch ../rackmon-dev rackmon/work && git merge --no-ff FETCH_HEAD   # 끝난 결과를 개발 저장소로
 ```
 
+- `start`에 관련 시험 파일을 반드시 적는다. 적지 않으면 형식 검사만 하고 통과한다. 0.5.3에서 시험만 만들고 본 코드를 빠뜨린 결과가 그렇게 통과했고 리뷰에서 찾았다. 변경 보기에서 본 코드가 있는지도 확인한다.
+- 랙몬이 쓰는 Codex 계정은 랙몬을 켤 때 정해진다. 로그인을 바꿨으면 랙몬을 다시 켠다. Orca 터미널에서 켜면 Orca의 계정을 물려받으므로 앱 아이콘으로 켠다.
 - 팀 구성은 `scripts/rackmon-team.json`에 있다. 팀이 맡지 않은 파일을 고쳐야 하면 랙몬의 팀 화면에서 담당 폴더를 더한다.
 
 ## 3. 지금 상태
