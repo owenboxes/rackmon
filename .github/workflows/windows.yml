@@ -1,0 +1,42 @@
+# Builds the Windows installer, so that a release can be made from a mac too. It uses no secrets and can only read.
+# Installing and updating over an older version is tried on a PC (desktop/tests/f28-install.ts), not here.
+name: windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-test]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - name: Type check
+        run: |
+          npm run typecheck
+          npm --prefix desktop run typecheck
+      - name: Build the installer
+        run: npm --prefix desktop run package
+      - name: Inspect it
+        run: npm --prefix desktop run inspect
+      - name: Tests of the desktop app
+        run: npm --prefix desktop test
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-x64
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/latest.yml
+          if-no-files-found: warn

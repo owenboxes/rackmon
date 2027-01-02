@@ -4,6 +4,11 @@
 읽을 때는 `top`이나 `find`로 필요한 항목만 본다.
 
 <!-- newest -->
+## 2027-01-02 21:01 · 작업 · 맥북에서 이어서 개발할 준비
+- 한 일: docs/HANDOFF.md, 랙몬 조작 도구(scripts/rackmon.mjs)와 팀 구성, 실제 확인 스크립트(scripts/live-commands.mts, 컨테이너 없는 팀으로 통과), Windows 설치 파일을 만드는 워크플로
+- 다음: 0.5.3이 끝나면 HANDOFF 3장 갱신, Windows 워크플로 첫 실행
+- 태그: handoff,mac
+
 ## 2027-01-02 20:34 · 작업 · 0.5.2 공개
 - 한 일: 사용자 요청으로 main과 v0.5.2 공개. 0.5.1 포함. Windows와 Mac(Apple 칩, Intel) 설치 파일
 - 다음: 실제 Mac 확인, 랙몬으로 진행 중인 B-092
