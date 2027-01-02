@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {AGENT_STATUSES, TASK_STATUSES, type GoalView, type TaskView} from '../shared/app-api.js';
 import {createClient} from '../frontend/core/client.js';
-import {agentKind, attention, canChangeModel, canDecide, defaultNode, flowWiring, graph, isActive, isQueued, mapTeams, orderState, ordersFor, roleNames,
+import {agentKind, attention, canChangeModel, canDecide, canUseCliCommands, commandOrderState, defaultNode, flowWiring, graph, isActive, isQueued, isShortResult, mapTeams, orderState, ordersFor, roleNames,
   working} from '../frontend/run/logic.js';
+import {parseMarkdown} from '../frontend/run/markdown.js';
 import {words} from '../frontend/run/words.js';
 import {FAKE_PROJECT, startFakeApi, type Scenario} from './fakes/app-api.js';
 
@@ -140,4 +141,58 @@ test('the map takes the wiring the goal saved; an old goal gets the default one 
   // The saved wiring's teams are all shown, also one without a task.
   const saved = mapTeams({...goal, tasks: [], wiring: {version: 1, modules: [], cables: [], teams: ['team:docs', 'team:web']}}, org, id => id);
   assert.deepEqual(saved.map(x => x.key), ['team:docs', 'team:web']);
+});
+
+test('CLI commands are eligible only for non-coordinator Claude workers on running containerless tasks', () => {
+  const hostRun = {container: false, status: 'running' as const};
+  assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'claude'}, null), true);
+  assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'claude'}, 'role:docs-lead'), true);
+  assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-lead', cli: 'claude'}, 'role:docs-lead'), false, 'coordinator excluded');
+  assert.equal(canUseCliCommands({container: true, status: 'running'}, {role: 'role:web-1', cli: 'claude'}, null), false, 'container excluded');
+  assert.equal(canUseCliCommands(hostRun, {role: 'role:docs-1', cli: 'codex'}, null), false, 'non-claude excluded');
+  for (const status of TASK_STATUSES.filter(s => s !== 'running'))
+    assert.equal(canUseCliCommands({container: false, status}, {role: 'role:docs-1', cli: 'claude'}, null), false, status);
+});
+
+test('command order states distinguish queued, running, done, failed, and ended-without-result', () => {
+  assert.equal(commandOrderState({delivered: false, reason: '다음 차례에 전달합니다.'}, 'running'), 'queued');
+  assert.equal(commandOrderState({delivered: true, reason: null}, 'running'), 'running');
+  assert.equal(commandOrderState({delivered: true, reason: null, result: {ok: true, text: 'ok'}}, 'running'), 'done');
+  assert.equal(commandOrderState({delivered: true, reason: null, result: {ok: true, text: 'ok'}}, 'done'), 'done');
+  assert.equal(commandOrderState({delivered: true, reason: null, result: {ok: false, text: '실패 이유'}}, 'running'), 'failed');
+  assert.equal(commandOrderState({delivered: false, reason: null, result: {ok: false, text: '작업이 멈춰 실행하지 않았습니다.'}}, 'stopped'), 'failed');
+  assert.equal(commandOrderState({delivered: false, reason: '지금 실행할 수 없습니다.'}, 'running'), 'failed');
+  for (const ended of ['done', 'stopped', 'failed', 'unchecked'] as const) {
+    assert.equal(commandOrderState({delivered: true, reason: null}, ended), 'not-run', `delivered without result on ${ended}`);
+    assert.equal(commandOrderState({delivered: false, reason: '다음 차례에 전달합니다.'}, ended), 'not-run', `queued without result on ${ended}`);
+  }
+  assert.equal(isShortResult('one\ntwo\nthree'), true);
+  assert.equal(isShortResult('one\r\ntwo\r\nthree\r\n'), true);
+  assert.equal(isShortResult('one\ntwo\nthree\nfour'), false);
+});
+
+test('markdown parser handles /context tables, headings, code fences, lists, and leaves raw HTML inert', () => {
+  const sample = [
+    '## Context Usage',
+    '',
+    '**Model:** claude-sonnet-4-6',
+    '',
+    '| Category | Tokens | Percentage |',
+    '| --- | ---: | ---: |',
+    '| System prompt | 3.2k | 1.6% |',
+    '| Messages | 18.4k | 9.2% |',
+    '',
+    '- item one',
+    '- <script>alert(1)</script>',
+    '',
+    '```',
+    '<b>raw</b>',
+    '```',
+  ].join('\n');
+  const blocks = parseMarkdown(sample);
+  assert.deepEqual(blocks.map(b => b.kind), ['heading', 'text', 'table', 'list', 'code']);
+  assert.deepEqual(blocks[2], {kind: 'table', headers: ['Category', 'Tokens', 'Percentage'],
+    rows: [['System prompt', '3.2k', '1.6%'], ['Messages', '18.4k', '9.2%']]});
+  assert.deepEqual(blocks[3], {kind: 'list', items: ['item one', '<script>alert(1)</script>']});
+  assert.deepEqual(blocks[4], {kind: 'code', text: '<b>raw</b>'});
 });

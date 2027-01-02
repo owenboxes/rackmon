@@ -1,15 +1,17 @@
 // The picked session: what it does, its task, the orders already sent, a new order, the model and the details.
-import {useEffect, useState, type ReactNode} from 'react';
-import type {AgentView, GoalView, OrderView, QueueInfo, TaskView} from '../../shared/app-api.js';
+import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import type {AgentView, CliCommand, GoalView, OrderView, QueueInfo, TaskView} from '../../shared/app-api.js';
 import type {ModelSettingsView} from '../../shared/workplace.js';
 import {modelLabel} from '../chat/logic.js';
 import {errorText} from '../core/client.js';
 import {useApp, useResource, useWords} from '../core/context.js';
-import {statusKind} from '../core/format.js';
+import {statusKind, type StatusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
-import {CommandTextarea, useCommandBox} from '../ui/command-box.js';
+import {CommandTextarea, commandWords, useCommandBox, type CliRunMeta} from '../ui/command-box.js';
+import {cliCommandsToList, commandIn, hasSlashCommandName, isEntry, type Command} from '../ui/commands.js';
 import {Button, Confirm, Failed, Status, Time} from '../ui/index.js';
-import {agentKind, canChangeModel, canDecide, isActive, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
+import {agentKind, canChangeModel, canDecide, canUseCliCommands, commandOrderState, isActive, isQueued, isShortResult, orderState, ordersFor, type GraphTeam} from './logic.js';
+import {Markdown} from './markdown.js';
 import {queueWords, words} from './words.js';
 import {AiSettings,type AiChoice} from '../ui/ai-settings.js';
 
@@ -95,6 +97,7 @@ export function AgentPanel({projectId, goal, reload, label, task, agent, team, c
 
     <Orders orders={ordersFor(goal, agent.role)} status={goal.status} />
     <OrderBox key={agent.role} projectId={projectId} goal={goal} reload={reload} role={agent.role}
+      task={task} agent={agent} coordinator={coordinator}
       note={!coordinator && (team.coordinator || team.container) ? t.toPair : t.toAgent} />
     <ModelBox projectId={projectId} goal={goal} reload={reload} task={task} agent={agent} name={label(agent.role)} catalog={catalog} />
     <div><Button kind="sec" aria-expanded={details} onClick={() => setDetails(!details)}>{t.details}</Button></div>
@@ -106,31 +109,128 @@ function Orders({orders, status}: {orders: OrderView[]; status: GoalView['status
   const t = useWords(words);
   if (!orders.length) return null;
   return <><h3>{t.orders}</h3><ul className="rn-orders">
-    {orders.map((o, i) => <li key={i}>
-      <div className="prewrap">{o.text}</div>
-      <div className={'sm ' + (orderState(o, status) === 'undelivered' ? 'note' : 'mute')}>{{delivered: t.delivered, queued: t.later, held: t.onResume,
-        // A sentence about a next turn is not shown once there is none.
-        undelivered: t.undelivered + (o.reason && !isQueued(o.reason) ? ': ' + o.reason : '')}[orderState(o, status)]}
-        {' · '}<Time at={o.at} /></div>
-    </li>)}
+    {orders.map((o, i) => o.command
+      ? <CommandOrderItem key={`${o.at}:${i}`} order={o} status={status} />
+      : <li key={`${o.at}:${i}`}>
+        <div className="prewrap">{o.text}</div>
+        <div className={'sm ' + (orderState(o, status) === 'undelivered' ? 'note' : 'mute')}>{{delivered: t.delivered, queued: t.later, held: t.onResume,
+          // A sentence about a next turn is not shown once there is none.
+          undelivered: t.undelivered + (o.reason && !isQueued(o.reason) ? ': ' + o.reason : '')}[orderState(o, status)]}
+          {' · '}<Time at={o.at} /></div>
+      </li>)}
   </ul></>;
 }
 
-function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string; note: string}) {
-  const {api, navigate} = useApp(), t = useWords(words), {busy, error, run} = useAction();
-  const [text, setText] = useTyped(`order:${goal.id}:${role}`);
+function CommandOrderItem({order, status}: {order: OrderView; status: GoalView['status']}) {
+  const t = useWords(words), state = commandOrderState(order, status), bodyId = useId();
+  const cmd = order.command!;
+  const resultText = (order.result?.text ?? (state === 'failed' && order.reason && !isQueued(order.reason) ? order.reason : '')).trim();
+  const short = !resultText || isShortResult(resultText);
+  const [open, setOpen] = useState(false);
+  const kind: StatusKind = state === 'running' ? 'work' : state === 'queued' ? 'wait' : state === 'failed' ? 'fail' : state === 'done' ? 'done' : 'idle';
+  const label = {queued: t.cmdQueued, running: t.cmdRunning, done: t.cmdDone, failed: t.cmdFailed, 'not-run': t.cmdNotRun}[state];
+  return <li className={'rn-cmd-order' + (state === 'failed' ? ' rn-cmd-fail-item' : '')}>
+    <div className="rn-cmd-line">
+      <span className="rn-cmd-name">/{cmd.name}</span>
+      {cmd.args && <span className="rn-cmd-args">{cmd.args}</span>}
+    </div>
+    <div className="rn-cmd-meta sm">
+      <Status kind={kind}>{label}</Status>
+      <span className="mute">{' · '}<Time at={order.at} /></span>
+    </div>
+    {resultText && (short
+      ? <div className={'rn-cmd-result sm' + (state === 'failed' ? ' rn-cmd-fail' : '')}><Markdown text={resultText} /></div>
+      : <div className="rn-cmd-fold">
+        <button type="button" className="rn-cmd-toggle sm" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+          {open ? t.hideResult : t.showResult}
+        </button>
+        {open && <div id={bodyId} className={'rn-cmd-result sm' + (state === 'failed' ? ' rn-cmd-fail' : '')}><Markdown text={resultText} /></div>}
+      </div>)}
+  </li>;
+}
+
+function useCliCommands(projectId: string, goalId: string, taskId: string | undefined, enabled: boolean) {
+  const {api} = useApp();
+  const key = enabled && taskId ? `${projectId}:${goalId}:${taskId}` : '';
+  const [retryTick, setRetryTick] = useState(0);
+  const [state, setState] = useState<{key: string; status: 'loading' | 'ready' | 'error'; commands: Command[]}>({key: '', status: 'loading', commands: []});
+  const turn = useRef(0);
+  useEffect(() => {
+    if (!key || !taskId) return;
+    const myTurn = ++turn.current;
+    setState(old => old.key === key && old.status === 'ready' ? old : {key, status: 'loading', commands: []});
+    let gone = false;
+    void api.call('GET /api/projects/:id/goals/:goal/tasks/:task/commands', {params: {id: projectId, goal: goalId, task: taskId}})
+      .then(answer => {
+        if (!gone && turn.current === myTurn) setState({key, status: 'ready', commands: cliCommandsToList(answer.commands)});
+      })
+      .catch(() => {
+        if (!gone && turn.current === myTurn) setState({key, status: 'error', commands: []});
+      });
+    return () => {gone = true;};
+  }, [api, key, projectId, goalId, taskId, retryTick]);
+  if (!key) return {status: 'idle' as const, commands: [] as Command[], retry: () => {}};
+  const current = state.key === key ? state : {key, status: 'loading' as const, commands: [] as Command[]};
+  return {status: current.status, commands: current.commands, retry: () => setRetryTick(n => n + 1)};
+}
+
+function OrderBox({projectId, goal, reload, role, note, task, agent, coordinator}:
+  Shared & {role: string; note: string; task?: TaskView; agent?: AgentView; coordinator?: boolean}) {
+  const {api, lang, navigate} = useApp(), t = useWords(words), cmdWords = useWords(commandWords), {busy, error, run} = useAction();
+  const typedKey = `order:${goal.id}:${role}`;
+  const [text, setText] = useTyped(typedKey);
   const [said, setSaid] = useState<{ok: boolean; text: string} | null>(null);
   const [stopping, setStopping] = useState(false);
+
+  const isClaude = agent?.cli === 'claude';
+  const canCli = !!(task && agent && canUseCliCommands(task, agent, coordinator ? agent.role : null));
+  const cli = useCliCommands(projectId, goal.id, task?.id, canCli);
+
+  const unknownNote = (draft: string): string | null => {
+    if (!isClaude || !hasSlashCommandName(draft)) return null;
+    if (canCli && cli.status === 'loading') return t.cliLoading;
+    if (canCli && cli.status === 'error') return t.cliNotLoaded;
+    return t.cliUnavailable;
+  };
+
+  async function sendCli(command: CliCommand, meta: CliRunMeta) {
+    if (busy) return;
+    if (meta.multiline) return setSaid({ok: false, text: t.cliOneLine});
+    const value = command.args ? `/${command.name} ${command.args}` : `/${command.name}`;
+    const keepOther = meta.fromPanel && !!meta.raw && !isEntry(meta.raw, box.list, lang);
+    if (!keepOther && typed.get(typedKey) !== value) setText(value);
+    setSaid(null);
+    await run(async () => {
+      const answer = await api.call('POST /api/projects/:id/goals/:goal/orders',
+        {params: {id: projectId, goal: goal.id}, request: {role, text: value, command}});
+      if (!answer.delivered && !isQueued(answer.reason)) setSaid({ok: false, text: t.notSent(answer.reason)});
+      else {
+        if (!keepOther && typed.get(typedKey) === value) setText('');
+        setSaid({ok: true, text: answer.delivered ? t.sent : t.cmdKept});
+      }
+      await reload();
+    });
+  }
+
   const box = useCommandBox({place: 'work', can: ['team', ...(isActive(goal.status) ? ['stop'] as const : [])], shown: true, room: 1100,
     draft: text, setDraft: value => {setSaid(null); setText(value);},
+    extra: canCli ? cli.commands : undefined,
+    cli: canCli ? {label: t.claudeOnly, status: cli.status, retry: cli.retry} : undefined,
+    runCli: (command, meta) => {void sendCli(command, meta);},
+    unknownNote,
     run: command => command === 'stop' ? setStopping(true) : navigate({view: 'build', project: projectId})});
   async function stop() {
     await api.call('POST /api/projects/:id/goals/:goal/stop', {params: {id: projectId, goal: goal.id}, request: {}});
     await reload();
   }
   async function send() {
-    // A "/" command is never sent to an agent.
-    if (box.take(text) || busy) return;
+    if (busy) return;
+    // A "/" command is handled here: RackMon commands never reach the agent; CLI commands send with command payload.
+    const found = commandIn(text, box.list);
+    if (found === 'unavailable') return setSaid({ok: false, text: cmdWords.unavailable});
+    if (box.take(text)) return;
+    const unknown = unknownNote(text);
+    if (unknown) return setSaid({ok: false, text: unknown});
     const value = text;
     if (!value.trim()) return setSaid({ok: false, text: t.emptyOrder});
     setSaid(null);
@@ -140,7 +240,7 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
       if (!answer.delivered && !isQueued(answer.reason)) setSaid({ok: false, text: t.notSent(answer.reason)});
       else {
         // The server has it, so sending it again would double it. Text typed while sending stays.
-        if (typed.get(`order:${goal.id}:${role}`) === value) setText('');
+        if (typed.get(typedKey) === value) setText('');
         setSaid({ok: true, text: answer.delivered ? t.sent : goal.status === 'stopped' ? t.keptStopped : t.kept});
       }
       await reload();
@@ -148,7 +248,13 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
   }
   return <div className="stack">
     <CommandTextarea box={box} rows={3} maxLength={4000} aria-label={t.order} placeholder={t.orderHint} value={text}
-      onChange={event => {setSaid(null); setText(event.target.value);}} />
+      onChange={event => {setSaid(null); setText(event.target.value);}}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          void send();
+        }
+      }} />
     <div className="bar"><span className="mute sm grow">{note}</span>
       <Button kind="pri" disabled={busy} onClick={() => void send()}>{busy ? t.sending : t.send}</Button></div>
     <div role="status" className={'sm ' + (said?.ok ? 'mute' : 'note')}>{said?.text}</div>

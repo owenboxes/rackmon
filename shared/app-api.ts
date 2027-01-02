@@ -66,7 +66,9 @@ export type AgentStatus = (typeof AGENT_STATUSES)[number];
 export type AgentView = {role: string; cli: Agent; model: string; effort?: string; status: AgentStatus; doing: string | null};
 /** A direct order as it was kept. at is an ISO time; reason says why it was not delivered.
  * It is kept with the task it went to, or with the goal when no task is its place. */
-export type OrderView = Order & {at: string; delivered: boolean; reason: string | null};
+export type OrderView = Order & {at: string; delivered: boolean; reason: string | null;
+  /** Of a command that has ended. ok is true only when the CLI confirmed it. */
+  result?: {ok: boolean; text: string}};
 /** One reviewer's answer about one result of a task. round counts that reviewer's answers; 'back' sent the task back. */
 export type ReviewView = {module: string; name: string; agent: Agent; model: string; round: number; decision: 'pass' | 'back'; reason: string};
 export type TaskView = {
@@ -94,7 +96,11 @@ export type GoalAccepted = {id: string; status: GoalStatus};
 export type GoalStart = {tenant: string; text: string; check?: string[];
   limits?: Partial<Record<'tokens' | 'usd' | 'taskMs' | 'callMs', number | null>>};
 export type TaskChanges = {hash: string | null; files: string[]; diff: string; truncated: boolean};
-export type Order = {role: string; text: string};
+/** A command of the agent's own CLI, by the name the CLI reported. It is sent alone, never inside other text. */
+export type CliCommand = {name: string; args: string};
+export type Order = {role: string; text: string; command?: CliCommand};
+/** about and hint are the CLI's own words. */
+export type CliCommandInfo = {name: string; about: string; hint: string; kind: 'builtin' | 'custom'};
 export type OrderResult = {delivered: true} | {delivered: false; reason: string};
 
 // ---- Usage, as GET /api/roi answers today.
@@ -228,6 +234,7 @@ export interface ApiMap {
   // Section 2 asks for a model change; the body is that of today's /api/teams/:id/model.
   'POST /api/projects/:id/goals/:goal/tasks/:task/model': Route<{role: string; model: string; effort?: string; context?: number; handoff?: 'claude' | 'codex'}, GoalAccepted>;
   'GET /api/projects/:id/goals/:goal/tasks/:task/changes': Route<null, TaskChanges>;
+  'GET /api/projects/:id/goals/:goal/tasks/:task/commands': Route<null, {commands: CliCommandInfo[]}>;
   'GET /api/projects/:id/roi': Route<{hourlyValue?: number}, Roi>;
   // Chat without a project: the existing personal desk chat.
   'GET /api/workplace': Route<null, RuntimeSnapshot>;
@@ -281,7 +288,9 @@ const routes: Record<ApiRoute, true> = {
   'POST /api/projects/:id/goals/:goal/answer': true, 'POST /api/projects/:id/goals/:goal/stop': true,
   'POST /api/projects/:id/goals/:goal/resume': true, 'POST /api/projects/:id/goals/:goal/orders': true,
   'POST /api/projects/:id/goals/:goal/tasks/:task/decision': true, 'POST /api/projects/:id/goals/:goal/tasks/:task/model': true,
-  'GET /api/projects/:id/goals/:goal/tasks/:task/changes': true, 'GET /api/projects/:id/roi': true,
+  'GET /api/projects/:id/goals/:goal/tasks/:task/changes': true,
+  'GET /api/projects/:id/goals/:goal/tasks/:task/commands': true,
+  'GET /api/projects/:id/roi': true,
   'GET /api/workplace': true, 'POST /api/workplace/desk-chat/prepare': true, 'POST /api/workplace/desk-chat/start': true,
   'POST /api/workplace/desk-chat/send': true, 'POST /api/workplace/desk-chat/stop': true,
   'GET /api/workplace/conversations': true, 'GET /api/workplace/conversations/:conversation/topic': true,

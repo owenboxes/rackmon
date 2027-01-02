@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import type {LocalChatView, LocalMessage} from '../../shared/conversations.js';
 import {APP_EVENT, matchRoute, taskSucceeded, teamSummary, usesContainer,
-  type AccountView, type AgentInfo, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
+  type AccountView, type AgentInfo, type AgentStatus, type AgentView, type AiUsage, type AuthTerminalMessage, type CliCommand, type CliCommandInfo, type OrderView, type UsageSource, type ApiResponse, type ApiRoute, type AppEvent, type AppOrg, type AppTeam, type ErrorCode,
   type GoalStatus, type GoalView, type ProjectInfo, type QueueInfo, type RoiStats, type TaskChanges, type TaskStatus, type TaskView,
   type AgentUpdatesView} from '../../shared/app-api.js';
 import {APP_DEFAULTS, CATALOG, DEFAULT_BY_WORK_TYPE, DEFAULT_MODELS, EFFORTS, WORK_TYPES, resolve as resolveModel,
@@ -158,11 +158,26 @@ const mime: Record<string, string> = {'.html': 'text/html; charset=utf-8', '.js'
 type Input = {params: Record<string, string>; body: unknown; query: URLSearchParams};
 type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => ApiResponse<K>};
 
+export type CliOrderBehavior =
+  | {kind: 'queued'}
+  | {kind: 'running'}
+  | {kind: 'done'; text: string}
+  | {kind: 'failed'; text: string; delivered?: boolean}
+  | {kind: 'refused'; reason: string};
+
+const DEFAULT_CLI_COMMANDS: CliCommandInfo[] = [
+  {name: 'context', about: 'Show current context usage', hint: '', kind: 'builtin'},
+  {name: 'compact', about: 'Compact conversation history', hint: '[instructions]', kind: 'builtin'},
+  {name: 'code-review', about: 'Review changed code', hint: '[focus]', kind: 'builtin'},
+];
+
 /** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
 /** askAgents: the question about automatic agent updates is still open. */
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = [], reply: replyText, localReply}:
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = [], reply: replyText, localReply, cliCommands, cliOrder}:
   {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean; agents?: AgentInfo[];
-    reply?: (text: string) => string; localReply?: (text: string) => string}) {
+    reply?: (text: string) => string; localReply?: (text: string) => string;
+    cliCommands?: CliCommandInfo[] | ((task: TaskView) => CliCommandInfo[] | {error: string});
+    cliOrder?: (order: {role: string; text: string; command: CliCommand; task: TaskView | undefined; goal: GoalView}) => CliOrderBehavior}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
   const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
@@ -579,11 +594,34 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       return moved(p, g);
     },
     'POST /api/projects/:id/goals/:goal/orders': ({params, body}) => {
-      const {p, g} = target(params), input = fields(body, ['role', 'text']);
+      const {p, g} = target(params), input = fields(body, ['role', 'text', 'command']);
       const top = p.org?.tenants.find(t => t.topCoordinator.id === input.role);
       const known = !!top || p.org?.tenants.some(t => t.teams.some(x => [x.coordinator, ...x.members].some(r => r?.id === input.role)));
       if (!known || !text(input.text, 4000)) fail(400, 'INVALID', '보낼 대상과 내용을 확인하세요.');
       const theirs = g.tasks.filter(t => t.agents.some(a => a.role === input.role)), current = theirs.find(t => t.status === 'running');
+      if (input.command !== undefined) {
+        const raw = fields(input.command, ['name', 'args']);
+        if (!text(raw.name, 200) || typeof raw.args !== 'string' || raw.args.length > 4000) return fail(400, 'INVALID', '명령어를 확인하세요.');
+        const cmd: CliCommand = {name: raw.name.trim(), args: raw.args};
+        const behavior: CliOrderBehavior = cliOrder
+          ? cliOrder({role: input.role as string, text: input.text as string, command: cmd, task: current ?? theirs.at(-1), goal: g})
+          : current && !current.container && current.agents.some(a => a.role === input.role && a.cli === 'claude')
+            ? {kind: 'done', text: cmd.name === 'context'
+              ? '## Context Usage\n\n| Category | Tokens | Percentage |\n| --- | --- | --- |\n| System prompt | 3.2k | 1.6% |\n| Messages | 18.4k | 9.2% |'
+              : `/${cmd.name} 완료`}
+            : {kind: 'refused', reason: '지금은 명령어를 실행할 수 없습니다.'};
+        if (behavior.kind === 'refused') return {delivered: false, reason: behavior.reason};
+        const entry: OrderView = behavior.kind === 'queued'
+          ? {role: input.role as string, text: input.text as string, command: cmd, at: new Date().toISOString(), delivered: false, reason: '다음 차례에 전달합니다.'}
+          : behavior.kind === 'running'
+          ? {role: input.role as string, text: input.text as string, command: cmd, at: new Date().toISOString(), delivered: true, reason: null}
+          : behavior.kind === 'done'
+          ? {role: input.role as string, text: input.text as string, command: cmd, at: new Date().toISOString(), delivered: true, reason: null, result: {ok: true, text: behavior.text}}
+          : {role: input.role as string, text: input.text as string, command: cmd, at: new Date().toISOString(), delivered: behavior.delivered ?? true, reason: null, result: {ok: false, text: behavior.text}};
+        ((current ?? theirs.at(-1))?.orders ?? g.orders).push(entry);
+        moved(p, g);
+        return behavior.kind === 'queued' ? {delivered: false, reason: '다음 차례에 전달합니다.'} : {delivered: true};
+      }
       const delivered = top ? active.includes(g.status) : !!current, reason = delivered ? null : '지금 일하고 있지 않아 전달하지 못했습니다.';
       // Kept with the running task, else with the role's latest one; with the goal when there is no such task (the top has none).
       ((current ?? theirs.at(-1))?.orders ?? g.orders).push({role: input.role as string, text: input.text as string, at: new Date().toISOString(), delivered, reason});
@@ -619,6 +657,17 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     'GET /api/projects/:id/goals/:goal/tasks/:task/changes': ({params}) => {
       const {p, g} = target(params);
       return p.changes.get(taskOf(g, params.task!).id) ?? {hash: null, files: [], diff: '', truncated: false};
+    },
+    'GET /api/projects/:id/goals/:goal/tasks/:task/commands': ({params}) => {
+      const {g} = target(params), t = taskOf(g, params.task!);
+      const eligible = !t.container && t.agents.some(a => a.cli === 'claude');
+      if (!eligible) return {commands: []};
+      if (typeof cliCommands === 'function') {
+        const answer = cliCommands(t);
+        if (!Array.isArray(answer)) return fail(500, 'INTERNAL', answer.error);
+        return {commands: structuredClone(answer)};
+      }
+      return {commands: structuredClone(cliCommands ?? DEFAULT_CLI_COMMANDS)};
     },
     'GET /api/projects/:id/roi': ({params, query}) => {
       const tasks = find(params.id!).goals.flatMap(g => g.tasks), all = stats(tasks);

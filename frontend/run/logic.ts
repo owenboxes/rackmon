@@ -1,5 +1,5 @@
 // What the work screen shows, built from the goal's tasks. The organisation only adds names and the coordinator tag.
-import {usesContainer, type AgentStatus, type AppOrg, type GoalStatus, type GoalView, type OrderView, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
+import {usesContainer, type AgentStatus, type AgentView, type AppOrg, type GoalStatus, type GoalView, type OrderView, type TaskChanges, type TaskStatus, type TaskView} from '../../shared/app-api.js';
 import type {Agent} from '../../shared/model-settings.mjs';
 import type {StatusKind} from '../core/format.js';
 import type {FlowTeam, Working} from '../patch/flow-map.js';
@@ -102,3 +102,18 @@ export const canChangeModel = (status: TaskStatus) => status === 'running' || st
 /** A decision is for the result on screen only, including host teams that requested approval. */
 export const canDecide = (task: TaskView, changes: Pick<TaskChanges, 'hash'> | undefined) =>
   (task.container || !!task.approval) && task.status === 'needs-user' && !!task.hash && changes?.hash === task.hash;
+
+/** CLI-only commands are read only for a non-coordinator Claude worker on a running containerless task. */
+export const canUseCliCommands = (task: Pick<TaskView, 'container' | 'status'>, agent: Pick<AgentView, 'role' | 'cli'>, coordinator: string | null) =>
+  agent.cli === 'claude' && agent.role !== coordinator && !task.container && task.status === 'running';
+
+export type CommandOrderState = 'queued' | 'running' | 'done' | 'failed' | 'not-run';
+export function commandOrderState(order: Pick<OrderView, 'delivered' | 'reason' | 'result'>, goal: GoalStatus): CommandOrderState {
+  if (order.result) return order.result.ok ? 'done' : 'failed';
+  if (order.delivered) return isActive(goal) ? 'running' : 'not-run';
+  if (isQueued(order.reason)) return isActive(goal) ? 'queued' : 'not-run';
+  return 'failed';
+}
+
+/** Short command results (up to 3 lines) are shown immediately without folding. */
+export const isShortResult = (text: string) => text.trim().replace(/\r\n/g, '\n').split('\n').length <= 3;
