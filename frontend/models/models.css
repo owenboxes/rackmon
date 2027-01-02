@@ -35,24 +35,31 @@
 .md-filters button[aria-pressed=true]{background:var(--hover);font-weight:600;border-color:var(--line)}
 
 .md-list{display:grid;min-width:0}
+.md-all-list{grid-template-columns:minmax(110px,1.5fr) minmax(68px,.85fr) auto auto auto auto auto;column-gap:8px}
+.md-cols{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;padding:8px 4px;position:sticky;top:-20px;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);color:var(--mute);font-size:12px;font-weight:500}
+.md-cols>span{white-space:nowrap;min-width:0}
 .md-dl-row{border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 4px;min-width:0}
 .md-dl-info{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0}
 .md-dl-name{font-weight:550;overflow-wrap:anywhere}
 
-.md-row{border-top:1px solid var(--line);min-width:0}
-.md-row>button{position:relative;width:100%;display:grid;grid-template-columns:minmax(120px,1.5fr) minmax(84px,1fr) 76px minmax(92px,auto) 54px 138px 92px;gap:10px;padding:11px 4px;align-items:center;border-radius:0;min-width:0}
+.md-row{grid-column:1/-1;display:grid;grid-template-columns:subgrid;border-top:1px solid var(--line);min-width:0}
+.md-cols+.md-row{border-top:0}
+.md-row>button{grid-column:1/-1;position:relative;width:100%;display:grid;grid-template-columns:subgrid;padding:11px 4px;align-items:center;border-radius:0;min-width:0;scroll-margin-top:44px;scroll-margin-bottom:12px}
 .md-row>button:hover{background:var(--hover)}
 .md-row>button small{display:block}
 .md-cell-name{min-width:0;overflow-wrap:anywhere}
+.md-cell-fit{min-width:0}
+.md-k{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .md-tag{font-style:normal;font-size:12.5px;color:var(--mute);white-space:nowrap}
 .md-tag.v{color:var(--on)}
 .md-rel{white-space:nowrap}
-.md-nw{display:none}
+.md-nw,.md-nw-k{display:none}
 .md-pop{display:grid;grid-template-columns:72px auto;gap:6px;white-space:nowrap;color:var(--mute);font-size:12.5px}
 .md-pop>span{position:relative}
 .md-pop.one{display:flex;gap:10px}
 
-.md-dt{padding:6px 4px 16px;display:grid;gap:12px;min-width:0}
+.md-dt{grid-column:1/-1;padding:6px 4px 16px;display:grid;gap:12px;min-width:0}
+.md-dt button,.md-dt a{scroll-margin-top:44px}
 .md-summary{margin:0;font-size:14px;max-width:64ch}
 .md-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 18px;margin:0;min-width:0}
 .md-facts dt{color:var(--mute);font-size:12.5px}
@@ -73,13 +80,19 @@
 .md-bar{height:6px;border-radius:3px;background:color-mix(in srgb,var(--mute) 25%,var(--line));overflow:hidden;min-width:0}
 .md-bar i{display:block;height:100%;background:var(--on);border-radius:3px}
 .md-bar.stopped i{background:var(--mute)}
-.md-custom{border-top:1px solid var(--line);padding:12px 4px;display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.md-custom{grid-column:1/-1;border-top:1px solid var(--line);padding:12px 4px;display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 
 @container (max-width: 680px){
-  .md-row>button{grid-template-columns:minmax(0,1fr) auto}
+  .md-all-list{grid-template-columns:minmax(0,1fr);column-gap:0}
+  .md-cols{display:none}
+  .md-cols+.md-row{border-top:1px solid var(--line)}
+  .md-row{display:block}
+  .md-row>button{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;scroll-margin-top:12px}
   .md-row .md-h{display:none}
-  .md-nw{display:inline}
-  .md-row>button .md-pop{grid-column:1/3;grid-row:2;margin-top:-6px}
+  .md-nw,.md-nw-k{display:inline}
+  .md-cell-fit{display:grid;justify-items:end;gap:1px}
+  .md-k{position:static;width:auto;height:auto;overflow:visible;clip-path:none;font-size:11px;line-height:1.2;color:var(--mute);white-space:nowrap}
+  .md-row>button .md-pop{grid-column:1/3;grid-row:2;display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:-2px;white-space:normal}
   .md-row>button .md-pop.empty{display:none}
   .md-score{grid-template-columns:minmax(0,1fr) auto}
   .md-score .md-by{grid-column:1/-1}
@@ -90,4 +103,8 @@
   .md-pc{padding:10px 12px;gap:8px 18px}
   .md-card{padding:12px}
   .md-filters select{flex:1 1 160px}
+  .md-cols{top:-12px}
+}
+@media (max-height: 500px){
+  .md-cols{top:-8px}
 }
