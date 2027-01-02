@@ -19,14 +19,15 @@ export function relationsOf(org) {
 }
 
 const kinds = ['top', 'team-coordinator', 'worker', 'advisor'];
-export function allowed(kind, agent) {
+export function allowed(kind, agent, context = {}) {
   if (!kinds.includes(kind)) return {ok: false, reason: '알 수 없는 역할 종류입니다.'};
   if (!AGENTS.includes(agent)) return {ok: false, reason: '등록되지 않은 AI입니다.'};
   if (['opencode', 'copilot'].includes(agent) && kind !== 'worker') return {ok: false, reason: '이 AI는 컨테이너 없는 팀의 작업자로만 쓸 수 있습니다.'};
+  if (agent === 'antigravity' && kind !== 'top' && kind !== 'advisor' && context.container === true) return {ok: false, reason: 'Antigravity는 컨테이너 없는 팀에서만 쓸 수 있습니다.'};
   if (kind === 'top' || kind === 'advisor') {
     if (agent === 'codex') return {ok: false, reason: 'codex는 실행 도구 검증이 끝나지 않아 아직 이 역할을 맡을 수 없습니다.'};
-  } else if (agent === 'antigravity') {
-    return {ok: false, reason: 'antigravity는 팀 코디네이터나 작업자를 맡을 수 없습니다.'};
+  } else if (agent === 'antigravity' && context.container !== false) {
+    return {ok: false, reason: 'Antigravity는 컨테이너 없는 팀에서만 쓸 수 있습니다.'};
   }
   return {ok: true};
 }
@@ -56,6 +57,12 @@ function pathKey(value) {
 export function validateOrg(value) {
   const errors = [], warnings = [], ids = new Set();
   const error = (path, message) => errors.push({path, message});
+  // Older presets saved a text-only adviser in a container team. It cannot receive tasks, but the organisation stays valid.
+  const inactiveAdvisor = (kind, agent, context, path) => {
+    if (kind === 'advisor' && agent === 'antigravity' && context.container === true) {
+      warnings.push({path, message: 'Antigravity는 컨테이너 팀에서 활동하지 않습니다. 변경하거나 제거할 수 있습니다.'});
+    }
+  };
   function object(obj, path, keys) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
       error(path || '$', '객체가 필요합니다.');
@@ -76,12 +83,13 @@ export function validateOrg(value) {
     } else if (ids.has(value)) error(path + '.id', '이미 사용한 번호입니다.');
     else ids.add(value);
   }
-  function role(r, path, positions) {
+  function role(r, path, positions, context = {}) {
     if (!object(r, path, ['id', 'kind', 'agent', 'fallback', 'name', 'model', 'effort'])) return;
     id(r.id, path, 'role');
-    const result = allowed(r.kind, r.agent);
+    const result = allowed(r.kind, r.agent, context);
     if (!positions.includes(r.kind)) error(path + '.kind', '이 자리에 맞지 않는 역할 종류입니다.');
     else if (!result.ok) error(path + '.agent', result.reason);
+    else inactiveAdvisor(r.kind, r.agent, context, path + '.agent');
     if (r.name !== undefined && (!nonempty(r.name) || r.name.length > 80 || /\p{Cc}/u.test(r.name))) {
       error(path + '.name', '에이전트 이름은 제어 문자 없이 80자 이내로 입력하세요.');
     }
@@ -89,10 +97,11 @@ export function validateOrg(value) {
     if (r.fallback === undefined) return;
     const seen = new Set();
     each(r.fallback, path + '.fallback', (agent, p) => {
-      const choice = ['opencode', 'copilot'].includes(agent) ? {ok: false, reason: '이 AI는 대체 AI로 쓸 수 없습니다.'} : allowed(r.kind, agent);
+      const choice = ['opencode', 'copilot'].includes(agent) ? {ok: false, reason: '이 AI는 대체 AI로 쓸 수 없습니다.'} : allowed(r.kind, agent, context);
       if (!choice.ok) error(p, choice.reason);
       else if (agent === r.agent) error(p, '현재 AI로 넘길 수 없습니다.');
       else if (seen.has(agent)) error(p, '넘길 AI가 중복되었습니다.');
+      else inactiveAdvisor(r.kind, agent, context, p);
       seen.add(agent);
     });
   }
@@ -168,13 +177,13 @@ export function validateOrg(value) {
         error(p + '.container', 'true 또는 false를 입력하세요.');
       }
       const hasContainer = team.container !== false;
-      if (team.coordinator !== undefined) role(team.coordinator, p + '.coordinator', ['team-coordinator']);
+      if (team.coordinator !== undefined) role(team.coordinator, p + '.coordinator', ['team-coordinator'], {container:hasContainer});
       else if (hasContainer) error(p + '.coordinator', '컨테이너를 쓰는 팀에는 코디네이터가 필요합니다.');
-      each(team.members, p + '.members', (r, rp) => {role(r, rp, ['worker', 'advisor']);if (hasContainer && ['opencode', 'copilot'].includes(r?.agent)) error(rp + '.agent', '이 AI는 컨테이너 없는 팀에서만 쓸 수 있습니다.');});
+      each(team.members, p + '.members', (r, rp) => {role(r, rp, ['worker', 'advisor'], {container:hasContainer});if (hasContainer && ['opencode', 'copilot'].includes(r?.agent)) error(rp + '.agent', '이 AI는 컨테이너 없는 팀에서만 쓸 수 있습니다.');});
       if (!hasContainer && team.coordinator === undefined && Array.isArray(team.members)
           && !team.members.some(r => r && typeof r === 'object' && !Array.isArray(r)
-            && r.kind === 'worker' && allowed('worker', r.agent).ok)) {
-        error(p + '.members', '코디네이터가 없는 팀에는 Claude 또는 Codex 작업자가 1명 이상 필요합니다.');
+            && r.kind === 'worker' && allowed('worker', r.agent,{container:false}).ok)) {
+        error(p + '.members', '코디네이터가 없는 팀에는 파일을 고치는 작업자가 1명 이상 필요합니다.');
       }
       limits(team.limits, p + '.limits', teamLimits);
       approvals(team.approvals, p + '.approvals');

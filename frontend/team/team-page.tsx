@@ -129,7 +129,8 @@ function Builder({projectId, root, editor, setEditor, leave, limits, head}: {pro
   }
   const memberAgents = (team: DraftTeam, member: Member) => entries(member.agent,
     canUseExtraAgent(team, member) ? [...AGENTS, ...installedExtra] : AGENTS,
-    team.container ? t.extraNeedHost : member.coord ? t.extraNoCoord : isAdvisor(member) ? t.extraNoAdvisor : undefined);
+    team.container ? t.extraNeedHost : member.coord ? t.extraNoCoord : isAdvisor(member) ? t.extraNoAdvisor : undefined)
+      .map(a=>a.value==='antigravity'&&team.container?{...a,disabled:true,reason:t.agyNeedHost}:a);
 
   const text = (issue: Issue) => issue.code === 'badFolder' || issue.code === 'overlap' ? t[issue.code](issue.value!)
     : issue.code === 'coordinatorAgent' ? t.coordinatorAgent(issue.value ?? 'Antigravity')

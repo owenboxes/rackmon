@@ -278,6 +278,8 @@ export function checkPlan(
             else seenRoles.add(role);
 
             if (team && !duplicate) {
+              const configured=role===team.coordinator?.id?team.coordinator:memberById.get(role);
+              if(team.container!==false&&configured?.agent==='antigravity')error(`${ap}.role`,'Antigravity는 컨테이너 없는 팀에서만 쓸 수 있습니다.');
               if (j === 0 && team.coordinator) {
                 if (role !== team.coordinator.id) {
                   error(`${ap}.role`, '첫 번째 에이전트는 팀 코디네이터여야 합니다.');

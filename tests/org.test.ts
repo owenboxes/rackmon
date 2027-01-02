@@ -137,6 +137,7 @@ test('ownership is tenant-local while identifiers are global', () => {
 test('account switch requires two matching accounts and warns about terms', () => {
   const org = example();
   org.tenants[0].accountSwitch = {codex: true};
+  org.tenants[0].teams[0].container=false;
   org.tenants[0].teams[0].members.push({kind: 'advisor', id: 'role:a', agent: 'antigravity', fallback: ['claude']});
   const result = validateOrg(org);
   assert.equal(result.ok, true);
@@ -360,7 +361,6 @@ test('container flag and optional coordinator rules and refusals', () => {
   // Host team coordinator, when present, follows the same rules (no null, no antigravity, must be team-coordinator).
   for (const [coordinator, expectedPath] of [
     [null, 'tenants.0.teams.1.coordinator'],
-    [{id: 'role:host-lead', kind: 'team-coordinator', agent: 'antigravity'}, 'tenants.0.teams.1.coordinator.agent'],
     [{id: 'role:host-lead', kind: 'worker', agent: 'claude'}, 'tenants.0.teams.1.coordinator.kind'],
   ] as const) {
     const res = validateOrg(hostOrg({coordinator}));
@@ -383,8 +383,7 @@ test('container flag and optional coordinator rules and refusals', () => {
   const agyWorker = validateOrg(hostOrg({
     members: [{id: 'role:host-w', kind: 'worker', agent: 'antigravity'}],
   }));
-  assert.equal(agyWorker.ok, false);
-  assert.ok(agyWorker.errors.some(e => e.path === 'tenants.0.teams.1.members.0.agent'));
+  assert.equal(agyWorker.ok, true);
 });
 
 test('relationsOf omits coordinator triple only when a team has no coordinator', () => {
@@ -458,6 +457,7 @@ test('every kind of role takes an optional name, model and effort', () => {
   Object.assign(team.coordinator!, {name: 'Lead', model: 'claude-sonnet-5-5'});
   Object.assign(roleAt(org), {agent: 'codex', effort: 'high'});
   delete roleAt(org).fallback;
+  team.container=false;
   team.members.push({id: 'role:adv', kind: 'advisor', agent: 'antigravity', model: 'gemini-pro-orchestrator', effort: 'low'});
   assert.deepEqual(validateOrg(org).errors, []);
   // Without the fields nothing is added: an older file is read as it was.
@@ -490,8 +490,11 @@ test('a role model and effort follow the model settings rules of its own AI', ()
     assert.deepEqual(paths(patch), ok ? [] : ['effort'], `${agent} ${model} ${effort}`);
   }
   // Antigravity takes the effort from the model name, so a separate one would be ignored.
-  const advisor = (model: string | undefined, effort: string) => paths({agent: 'antigravity', kind: 'advisor', fallback: undefined,
-    effort, ...(model ? {model} : {})});
+  const advisor = (model: string | undefined, effort: string) => {
+    const source=example();source.tenants[0].teams[0].container=false;
+    Object.assign(roleAt(source),{agent:'antigravity',kind:'advisor',fallback:undefined,effort,...(model?{model}:{})});
+    return validateOrg(source).errors.map(e=>e.path.split('.').at(-1));
+  };
   assert.deepEqual(advisor(undefined, 'medium'), ['effort']);
   assert.deepEqual(advisor('gemini-4-neon-high', 'high'), ['effort']);
   assert.deepEqual(advisor('gemini-pro-orchestrator', 'high'), []);

@@ -17,9 +17,9 @@ import {parsePsProcesses} from './platform.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
 
-export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string};
+export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string;kind?:'worker'|'advisor'|'team-coordinator'};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
-type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string};
+type Member={role:string;cli:HostAgent['cli'];model:string;session?:string;pid?:number;start?:string;active?:boolean;doing?:string;agyUsage?:Record<string,number>};
 export type HostState={status:'running'|'waiting'|'failed'|'stopped'|'pass';host:true;reason?:string;sessionContinued?:boolean;
   owner?:{pid:number;start:string};
   changed?:boolean;
@@ -206,7 +206,7 @@ export function createHostRunner(deps:Deps){
         const result=await client.prompt('명령을 실행할 수 없습니다. 명령 실행을 요청하지 마세요. 파일을 수정하고 무엇을 검사해야 하는지 알려 주세요.\n'+text);answer=result.answer;usage=result.usage;usd=agent.cli==='opencode'?0:undefined;ok=true;
       }catch(error){const issue=row(error),modelError=typeof issue.code==='string'&&typeof issue.status==='number'&&typeof issue.message==='string';reason=modelError?clean(issue.message as string):error instanceof Error&&/^[가-힣 .]+$/.test(error.message)?error.message:'에이전트 작업을 완료하지 못했습니다.';}
       finally{client?.dispose();await j.ownership;await endTrees(list,[member],undefined,[],{live:true});j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);}
-    }else if(agent.cli==='antigravity'){
+    }else if(agent.cli==='antigravity'&&agent.kind!=='worker'&&agent.kind!=='team-coordinator'){
       // top-agent owns strict text-only mode and validates that tools were unavailable.
       j.askAbort=new AbortController();
       const ask=deps.ask??createAsk({signal:j.askAbort.signal,executable:async cli=>(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(cli==='claude'?'claude-code':'antigravity'))?.file??null,spawn:(file,args,options)=>{
@@ -221,11 +221,14 @@ export function createHostRunner(deps:Deps){
       ok=result.ok;if(result.ok){answer=String(row(result.value).answer??'');usage={...usage,...row(result.usage)} as Usage;}else reason=result.reason;
       j.child=undefined;delete member.pid;delete member.start;
     }else{
-      const provider=(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(agent.cli==='claude'?'claude-code':'codex'));
+      const provider=(await unlessStopped(j,(deps.providers??discoverProviders)())).find(p=>p.id===(agent.cli==='claude'?'claude-code':agent.cli==='antigravity'?'antigravity':'codex'));
       if(!provider?.file)throw Error('설치된 AI CLI를 찾을 수 없습니다.');
-      const claude=agent.cli==='claude',initial=member.session??randomUUID();
+      const claude=agent.cli==='claude',agy=agent.cli==='antigravity',initial=member.session??randomUUID();
       // Same exec/resume shape as desk-turn; resume does not accept --cwd.
       const args=claude?[...provider.args,'-p','--verbose','--input-format','stream-json','--output-format','stream-json',...modelArgs,...(task.limits?.usd!=null?['--max-budget-usd',String(Math.max(0,task.limits.usd-(j.state.usage.usd??0)))]:[]),member.session?'--resume':'--session-id',initial]
+        :agy?[...provider.args,'--no-server','--disable-slash-commands','--mode','auto','--dangerously-skip-permissions',
+          '--settings',JSON.stringify({permissions:{allow:[],deny:['mcp(*)']}}),'--log-file',process.platform==='win32'?'NUL':'/dev/null',
+          '--input-format','stream-json','--output-format','stream-json',...modelArgs,...(member.session?['--conversation',member.session]:[]),'-p=']
         :['exec',...(member.session?['resume']:[]),'--json',...provider.args,...modelArgs,...(member.session?[member.session]:[]),'-'];
       if(j.stopped)return {ok:false,answer:''};
       const child=(deps.spawn??spawn)(provider.file,args,{cwd:folder,env:childEnvironment(),windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']});
@@ -238,6 +241,22 @@ export function createHostRunner(deps:Deps){
           if(/authentication|unauthorized|not.?logged.?in|login.?required|invalid.?api.?key/i.test(t))return {limited:false,reason:'AI 로그인 상태를 확인한 뒤 재개하세요.'};
         };
         function receive(value:unknown){const e=row(value);
+          if(agy){
+            if(e.event==='init'){
+              const id=e.conversation_id;
+              if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)||(member.session&&id!==member.session)){failed=true;return;}
+              member.session=id;valid=true;save(task.id,j.state);
+            }
+            if(e.event==='result'){
+              const result=row(e.result);completed=true;finalFailed=result.status!=='SUCCESS'||result.conversation_id!==member.session;
+              if(finalFailed)hint=classify(result)??hint;
+              if(typeof result.response==='string')answer=result.response.slice(-32768);
+              const current=row(result.usage);
+              usage=normalizeUsage('antigravity',[current],member.agyUsage);
+              if(!finalFailed&&valid)member.agyUsage=Object.fromEntries(['input_tokens','output_tokens','cache_read_tokens'].filter(k=>typeof current[k]==='number'&&Number.isSafeInteger(current[k])&&(current[k] as number)>=0).map(k=>[k,current[k] as number]));
+            }
+            return;
+          }
           if(e.type==='error'||e.type==='turn.failed'||e.error||(e.type==='result'&&e.is_error===true))hint=classify(e)??hint;
           if(e.type==='rate_limit_event'&&row(e.rate_limit_info).status==='rejected')hint={limited:true,reason:'AI 사용 한도에 도달했습니다. 나중에 재개하세요.'};
           const id=claude?e.session_id:e.thread_id;
@@ -261,10 +280,11 @@ export function createHostRunner(deps:Deps){
         child.once('close',code=>{read(decoder.end()+'\n');const pass=code===0&&valid&&completed&&!finalFailed&&!failed&&!j.stopped;
           if(!pass){const selected=hint??stderrHint;if(selected){reason=selected.reason;limited=selected.limited;}}stderr='';resolve(pass);});
         child.stdin!.on('error',()=>{failed=true;});
-        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;killChild(child);});
+        void ownership.then(()=>{if(!j.stopped)child.stdin!.end(agy?JSON.stringify({event:'user',message:{content:text}})+'\n':claude?JSON.stringify({type:'user',message:{role:'user',content:text}})+'\n':text);},()=>{failed=true;killChild(child);});
       });
       await ownership;
       await cleanup;
+      if(agy)await endTrees(list,[member],undefined,[],{live:true});
       j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);
     }
     const cost=agent.cli==='copilot'?{usd:null,usdSource:'unknown' as const}:agent.cli==='opencode'&&usd===0?{usd:0,usdSource:'local' as const}:usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
@@ -281,7 +301,7 @@ export function createHostRunner(deps:Deps){
   }
   function run(task:HostTask,resume=false):Promise<HostState>{
     file(task.id);if(jobs.has(task.id))return jobs.get(task.id)!.done;
-    if(!task.agents.length||(task.coordinator&&['antigravity','opencode','copilot'].includes(task.coordinator.cli))||new Set([...task.agents,...task.coordinator?[task.coordinator]:[]].map(a=>a.role)).size!==task.agents.length+(task.coordinator?1:0)||
+    if(!task.agents.length||(task.coordinator&&(['opencode','copilot'].includes(task.coordinator.cli)||task.coordinator.cli==='antigravity'&&task.coordinator.kind!=='team-coordinator'))||new Set([...task.agents,...task.coordinator?[task.coordinator]:[]].map(a=>a.role)).size!==task.agents.length+(task.coordinator?1:0)||
       [...task.agents,...task.coordinator?[task.coordinator]:[]].some(a=>!safeRef(a.role)||!validateModelId(a.cli,a.model).ok))throw Error('에이전트 구성을 확인하세요.');
     const previous=resume&&existsSync(file(task.id))?load(task.id):undefined;
     if(!resume&&existsSync(file(task.id)))throw Error('저장된 과제는 재개로 실행하세요.');

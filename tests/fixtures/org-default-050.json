@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tenants": [
+    {
+      "id": "tenant:main",
+      "name": "메인",
+      "topCoordinator": {"id": "role:top", "kind": "top", "agent": "claude"},
+      "teams": [
+        {
+          "id": "team:dev",
+          "name": "개발 팀",
+          "owns": ["src", "tests"],
+          "coordinator": {"id": "role:lead", "kind": "team-coordinator", "agent": "claude"},
+          "members": [
+            {"id": "role:builder", "kind": "worker", "agent": "codex"},
+            {"id": "role:reviewer", "kind": "advisor", "agent": "antigravity"}
+          ]
+        }
+      ]
+    }
+  ]
+}

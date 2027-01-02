@@ -545,7 +545,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       '모든 과제는 파일을 실제로 바꾸는 일이며 owns를 1개 이상 적습니다. 파일을 바꾸지 않는 확인·점검만 하는 과제는 만들지 말고, 점검은 파일을 바꾸는 과제의 다른 agent에게 맡깁니다.\n' + (part ? '' : outside) +
       'coverage에는 ' + (part ? '받은 과제' : '사용자의 목표') + '에 있는 요구를 하나씩 빠짐없이 적고 요구마다 그 일을 하는 과제 id를 연결합니다. 이룰 수 없어 보이는 요구도 빼지 말고 과제로 만듭니다.\n' +
       '담당 경로가 겹치는 과제는 after로 순서를 정합니다. agents의 첫 번째는 팀 코디네이터이고 나머지는 그 팀의 작업자입니다. coordinator가 없는 팀은 작업자만 넣습니다. limits.workers는 코디네이터를 뺀 작업자 수의 한도입니다. 팀에 workers가 있고 그 한도가 0이 아니면 모든 과제의 agents에 코디네이터와 작업자를 함께 넣습니다.\n' +
-      '한 과제의 agents는 동시에 서로 다른 작업 폴더에서 일해 서로의 변경을 볼 수 없습니다. 두 agent가 같은 파일을 고치면 결과가 모두 버려집니다. 작업자가 있는 과제에서 파일은 작업자만 고치고 팀 코디네이터에게는 파일을 고치지 않는 일(기존 코드와 시험 읽기)만 시키며, 작업자가 둘 이상이면 파일마다 고치는 agent를 한 명만 정합니다. 다른 agent의 변경은 보이지 않으므로 그것을 검토하라고 시키지 마세요.\n' +
+      '컨테이너 팀의 agents는 동시에 서로 다른 작업 폴더에서 일해 서로의 변경을 볼 수 없습니다. 두 agent가 같은 파일을 고치면 결과가 모두 버려집니다. 작업자가 있는 과제에서 파일은 작업자만 고치고 팀 코디네이터에게는 파일을 고치지 않는 일(기존 코드와 시험 읽기)만 시키며, 작업자가 둘 이상이면 파일마다 고치는 agent를 한 명만 정합니다. 컨테이너 팀에서는 다른 agent의 변경이 보이지 않으므로 그것을 검토하라고 시키지 마세요. 컨테이너 없는 팀은 같은 작업 폴더에서 차례로 실행하므로 코디네이터가 작업자의 변경을 읽고 검사할 수 있습니다. Antigravity 작업자와 팀 코디네이터는 컨테이너 없는 팀에서만 배정합니다.\n' +
       (state.check.length
         ? `목표의 검사 명령은 ${JSON.stringify(state.check)}입니다. 그 과제만 끝낸 상태에서 이 명령이 다른 과제의 미완성 부분 때문에 통과할 수 없으면, 과제의 check에 이 명령을 그대로 쓰고 뒤에 그 과제의 시험 파일 경로만 덧붙인 배열을 넣으세요. 그 밖에는 check를 쓰지 마세요.\n`
         : '이 프로젝트에는 검사 명령이 없습니다. check를 쓰지 마세요.\n') +
@@ -1194,9 +1194,9 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     task={...task,limits:{...task.limits,tokens:cap(task.limits?.tokens,rules.tokensPerTask.value),usd:cap(task.limits?.usd,rules.usdPerTask.value)}};r.hostLimits=task.limits;
     const leadId = team.coordinator?.id;
     const lead = task.agents.find(a => a.role === leadId), others = task.agents.filter(a => a !== lead);
-    // Antigravity cannot lead a host session.
-    const coordinator = others.length && lead && (lead.cli as string) !== 'antigravity' ? lead : undefined;
-    return {...task, id: idOf(r), agents: others.length ? others : task.agents, instructions: coordinator ? guidance() : '',
+    const coordinator = others.length && lead ? {...lead,kind:'team-coordinator' as const} : undefined;
+    const agents=(others.length ? others : task.agents).map(a=>({...a,kind:'worker' as const}));
+    return {...task, id: idOf(r), agents, instructions: coordinator ? guidance() : '',
       ...(coordinator ? {coordinator} : {}), ...(r.restarts ? {requiresChanges: false} : {})};
   }
 

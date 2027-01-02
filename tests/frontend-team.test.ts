@@ -89,7 +89,7 @@ test('changing the AI fixes the kind, the coordinator switch and fallbacks that 
   assert.equal(draft.teams[0]!.members[0]!.coord, false);
   assert.ok(codes(draft).includes('noCoordinator'));
   lead = applyDraft(org, draft).tenants[0]!.teams[0]!.members[0]! as never;
-  assert.deepEqual([lead.id, lead.kind], ['role:web-lead', 'advisor']);
+  assert.deepEqual([lead.id, lead.kind], ['role:web-lead', 'worker']);
   // Antigravity cannot be switched on as coordinator.
   assert.equal(setCoordinator(draft.teams[0]!, draft.teams[0]!.members[0]!.key, true).members[0]!.coord, false);
 });
@@ -122,20 +122,20 @@ test('the rules are reported where they break', () => {
   }
 });
 
-test('a host team without a coordinator needs a Claude or Codex worker, not only advisors', () => {
+test('a host team without a coordinator needs an editing worker, not only advisors', () => {
   const org = saved(), docs = org.tenants[0]!.teams[1]!;
   docs.members = [{id: 'role:docs-1', kind: 'advisor', agent: 'claude'}];
   assert.ok(checkOrg(org).length, 'the server refuses it');
   const draft = readDraft(org);
   assert.deepEqual(codes(draft), ['noWorker']);
   draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'antigravity');
-  assert.deepEqual(codes(draft), ['noWorker']);
-  // Another AI makes a worker again, and going back keeps the saved advisor.
+  assert.deepEqual(codes(draft), []);
+  // Changing an AI is a new editing role; untouched saved advisers keep their kind.
   draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'codex');
   assert.deepEqual(codes(draft), []);
   assert.deepEqual(checkOrg(applyDraft(org, draft)), []);
   draft.teams[1] = setAgent(draft.teams[1]!, 'role:docs-1', 'claude');
-  assert.deepEqual(codes(draft), ['noWorker']);
+  assert.deepEqual(codes(draft), []);
 });
 
 test('new teams and agents get unique ids and a free folder', () => {
@@ -259,6 +259,7 @@ test('changing the AI drops the model and effort but keeps the name', () => {
 
 test('a newer save and my edit of the same agent keep both, with AI, model and effort as one', () => {
   const original = readDraft(dressed()), mine = structuredClone(original), latest = dressed(), theirs = webOf(latest);
+  mine.teams[0]!.container=false;
   mine.teams[0]!.members[1] = {...mine.teams[0]!.members[1]!, model: 'gpt-6-sol'};
   mine.teams[0] = setAgent(mine.teams[0]!, 'role:web-2', 'antigravity');
   mine.top = {...mine.top, name: '내 총괄'};
