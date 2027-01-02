@@ -50,6 +50,8 @@ export type GoalRunner = {
   recordAudit?: (id: string, decision: string) => void;
   /** Sends text to a working agent. false: not working or its CLI takes no message now. */
   order?: (id: string, role: string, text: string) => Promise<boolean>;
+  commands?:(id:string,role?:string)=>CliCommandInfo[];
+  command?:HostRunner['command'];
   model?: (id: string, role: string, model: string, options?: Change) => unknown;
 };
 /** A team without a container (F6, host-runner.ts). `folder` is the worktree the agents work in. */
@@ -1540,7 +1542,8 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     const state=current(id),r=state.rows.find(r=>r.id===task);
     if(!r)throw Error('과제를 찾을 수 없습니다.');
     const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===r.team);
-    if(r.container!==false||!team||team.container!==false||!r.agents.some(a=>a.cli==='claude'&&a.role!==team.coordinator?.id))return [];
+    if(r.container!==false)return runner.commands?.(idOf(r))??[];
+    if(!team||team.container!==false||!r.agents.some(a=>a.cli==='claude'&&a.role!==team.coordinator?.id))return [];
     if(!host?.commands)throw Error('Claude 명령어 목록을 읽을 수 없습니다.');
     return host.commands(idOf(r),(await landing().folder(work(state),short(r))).cwd);
   }
@@ -1665,16 +1668,17 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
         if(!command||typeof command.name!=='string'||!commandName.test(command.name)||typeof command.args!=='string'||command.args.length>1000||/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command.args))return reject('명령어 이름과 한 줄 인자를 확인하세요.');
         const job=jobs.get(id);if(!job||job.state.status!=='running'||halted(job))return reject('실행 중인 목표가 아닙니다.');
         const state=job.state,target=state.rows.find(r=>job.running.has(r.id)&&r.status==='running'&&r.task?.agents.some(a=>a.role===role));
-        if(!target||target.container!==false)return reject('컨테이너 없는 팀의 실행 중인 팀원을 고르세요.');
+        if(!target)return reject('실행 중인 에이전트를 고르세요.');
         const org=await organisation(),team=tenantOf(org,state.tenant).teams.find(t=>t.id===target.team);
-        if(!team||team.container!==false||role===team.coordinator?.id||!target.task?.agents.some(a=>a.role===role&&a.cli==='claude'))return reject('Claude를 쓰는 팀원에게만 명령어를 실행할 수 있습니다.');
-        const available=await commands(id,target.id);
+        if(!team||!target.task?.agents.some(a=>a.role===role&&a.cli==='claude')||target.container===false&&(team.container!==false||role===team.coordinator?.id))return reject('Claude를 쓰는 실행 중인 에이전트를 고르세요.');
+        const available=target.container!==false?runner.commands?.(idOf(target),role)??[]:await commands(id,target.id);
         if(!available.some(c=>c.name===command.name))return reject('이 작업 폴더에서 쓸 수 없는 명령어입니다.');
         // Discovery yields; recheck the goal and task before the runner atomically checks its phase.
         if(jobs.get(id)!==job||state.status!=='running'||halted(job)||!job.running.has(target.id)||target.status!=='running')return reject('지금 실행 중인 과제가 아닙니다.');
-        if(!host?.command)return reject('명령어 실행 기능이 연결되지 않았습니다.');
+        const send=target.container!==false?runner.command:host?.command;
+        if(!send)return reject('명령어 실행 기능이 연결되지 않았습니다.');
         const kept:OrderView={role,text:scrub('/'+command.name+(command.args?' '+command.args:''),1100),command:{name:command.name,args:scrub(command.args,1000)},at:new Date().toISOString(),delivered:false,reason:QUEUED};
-        const result=host.command(idOf(target),role,command,update=>{Object.assign(kept,update);save(state);});
+        const result=send.call(target.container!==false?runner:host,idOf(target),role,command,update=>{Object.assign(kept,update);save(state);});
         if(result.reason!==QUEUED)return result;
         (target.orders??=[]).push(kept);save(state);return result;
       }

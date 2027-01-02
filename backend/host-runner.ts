@@ -17,7 +17,7 @@ import {parsePsProcesses} from './platform.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {appendRun,emptyUsage,normalizeUsage,priceUsage,row,totalTokens,type RunRecord,type Usage} from '../shared/run-usage.mjs';
 import type {CliCommand,CliCommandInfo,OrderView} from '../shared/app-api.js';
-import {commandName,createClaudeCommandsReader} from './claude-commands.js';
+import {commandName,createClaudeCommandsReader,finishCommand,compactResult,commandNotRun as notRun} from './claude-commands.js';
 
 export type HostAgent={role:string;cli:'claude'|'codex'|'antigravity'|'opencode'|'copilot';model:string;effort?:Effort;prompt:string;kind?:'worker'|'advisor'|'team-coordinator'};
 export type HostTask=Omit<Task,'agents'> & {agents:HostAgent[];coordinator?:HostAgent;instructions?:string;folder?:string;requiresChanges?:boolean};
@@ -35,7 +35,6 @@ export type Deps={data:string;folder:string|((task:HostTask)=>string|Promise<str
 /** sent is called once a turn that carried the order has ended well. */
 type Queued={text:string;sent?:()=>void};
 type CommandQueued={role:string;command:CliCommand;update:(value:Pick<OrderView,'delivered'|'reason'|'result'>)=>void};
-const notRun={delivered:false,reason:null,result:{ok:false,text:'작업이 멈춰 실행하지 않았습니다.'}};
 /** No process was started, so a command can fail without changing the task's outcome. */
 class CommandStartError extends Error {}
 type Job={state:HostState;coordinator?:string;stopped:boolean;abort:AbortController;child?:ChildProcess;done:Promise<HostState>;context:string[];
@@ -279,7 +278,7 @@ export function createHostRunner(deps:Deps){
             member.session=id;valid=true;save(task.id,j.state);
           }
           if(claude&&e.type==='assistant')for(const part of Array.isArray(row(e.message).content)?row(e.message).content as unknown[]:[]){const p=row(part);if(p.type==='text'&&typeof p.text==='string')answer=(answer+p.text).slice(-32768);}
-          if(command?.name==='compact'&&e.type==='system'&&e.subtype==='compact_boundary'&&e.session_id===member.session){const metadata=row(e.compact_metadata);if([metadata.pre_tokens,metadata.post_tokens].every(n=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0))compact=`토큰 ${(metadata.pre_tokens as number).toLocaleString('en-US')} → ${(metadata.post_tokens as number).toLocaleString('en-US')}`;}
+          if(command?.name==='compact'&&e.type==='system'&&e.subtype==='compact_boundary'&&e.session_id===member.session)compact=compactResult(e.compact_metadata);
           if(!claude&&e.type==='item.completed'&&row(e.item).type==='agent_message')answer=(answer+String(row(e.item).text??'')).slice(-32768);
           if((claude&&e.type==='result')||(!claude&&e.type==='turn.completed')){
             completed=true;finalFailed=claude&&(e.is_error!==false||e.subtype!=='success'||e.session_id!==member.session);
@@ -321,7 +320,7 @@ export function createHostRunner(deps:Deps){
       if(agy)await endTrees(list,[member],undefined,[],{live:true});
       j.child=undefined;delete member.pid;delete member.start;save(task.id,j.state);
     }
-    if(command&&ok){if(command.name==='compact'){ok=!!compact;answer=compact??'압축 완료를 확인하지 못했습니다.';}else if(!clean(answer).trim()){ok=false;answer='답이 비어 있습니다.';}}
+    if(command&&ok){const result=finishCommand(command.name,ok,answer,compact);ok=result.ok;answer=result.text;}
     const cost=agent.cli==='copilot'?{usd:null,usdSource:'unknown' as const}:agent.cli==='opencode'&&usd===0?{usd:0,usdSource:'local' as const}:usd===undefined?priceUsage(agent.model,usage,startedAt):{usd,usdSource:'cli' as const};
     const record:RunRecord={...usage,...cost,id:'run:'+randomUUID(),task:ref('task',task.id),tenant:ref('tenant',task.tenant),team:ref('team',task.team),performedBy:ref('role',agent.role),agent:agent.cli,model:agent.model,effort:agent.effort??null,
       step:task.coordinator?.role===agent.role?'review':'implementation',startedAt,seconds:(Date.now()-Date.parse(startedAt))/1000,toolCalls:null,result:j.stopped?'stopped':ok?'pass':'fail',

@@ -3,6 +3,39 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {runCli, type Activity} from '../backend/agent-runner-cli.js';
+import type {CliCommandInfo} from '../shared/app-api.js';
+
+test('C52 initialize publishes the installed role command list without launching another process',async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});
+  let commands:CliCommandInfo[]|undefined,launches=0;
+  const options:Parameters<typeof runCli>[0]&{commands:(value:CliCommandInfo[])=>void}={
+    cli:'claude',model:'model',initial:'session',prompt:'work',signal:new AbortController().signal,
+    ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,warning(){},
+    commands:value=>commands=value,launch:()=>{launches++;return child as never;}};
+  child.stdin.on('data',data=>{const request=JSON.parse(String(data));if(request.type==='control_request')queueMicrotask(()=>child.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:request.request_id,response:{commands:[{name:'context',builtin:true},{name:'compact',builtin:true},{name:'model',builtin:true},{name:'project:skill',source:'project'}]}}})+'\n'));});
+  const done=runCli(options);await new Promise<void>(resolve=>setImmediate(resolve));
+  child.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:'session',model:'model'})+'\n');
+  child.stdout.write(JSON.stringify({type:'result',subtype:'success',session_id:'session',is_error:false})+'\n');
+  assert.equal(await done,true);assert.equal(launches,1);assert.deepEqual(commands?.map(c=>c.name),['context','compact','project:skill']);
+});
+for(const code of [0,2])test(`C52 command waits for exit ${code}, sends exact content, and registers no steer or warning`,async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});const sent:any[]=[];let settled=false;
+  child.stdin.on('data',b=>sent.push(JSON.parse(String(b))));
+  const done=runCli({cli:'claude',model:'model',initial:'session',session:'session',prompt:'must not be used',command:{name:'context',args:'one'},signal:new AbortController().signal,ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,launch:()=>child as never,warning:()=>assert.fail('warning registered'),message:()=>assert.fail('steer registered')}).then(ok=>{settled=true;return ok;});
+  const emit=(e:object)=>child.stdout.write(JSON.stringify(e)+'\n');emit({type:'system',subtype:'init',session_id:'session',model:'model'});emit({type:'assistant',message:{content:[{type:'text',text:'answer'}]}});emit({type:'result',session_id:'session',subtype:'success',is_error:false,result:'answer'});
+  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(settled,false);child.emit('close',code);assert.equal(await done,code===0);assert.deepEqual(sent.filter(e=>e.type==='user').map(e=>e.message.content),['/context one']);
+});
+for(const boundary of [false,true])test(`C52 compact success requires a matching boundary (${boundary})`,async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});let result:any;
+  const done=runCli({cli:'claude',model:'model',initial:'session',session:'session',prompt:'',command:{name:'compact',args:''},signal:new AbortController().signal,ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,launch:()=>child as never,warning(){},commandResult:value=>result=value});
+  const emit=(value:object)=>child.stdout.write(JSON.stringify(value)+'\n');emit({type:'system',subtype:'init',session_id:'session',model:'model'});if(boundary)emit({type:'system',subtype:'compact_boundary',session_id:'session',compact_metadata:{pre_tokens:36055,post_tokens:10498}});emit({type:'result',session_id:'session',is_error:false,subtype:'success',result:''});child.emit('close',0);
+  assert.equal(await done,boundary);assert.equal(result.text,boundary?'토큰 36,055 → 10,498':'압축 완료를 확인하지 못했습니다.');
+});
+test('C52 a command result without its session cannot confirm success',async()=>{
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});
+  const done=runCli({cli:'claude',model:'model',initial:'session',session:'session',prompt:'',command:{name:'context',args:''},signal:new AbortController().signal,ready(){},rate(){},window(){},measure(){},begin(){},finalUsage(){},allow:()=>true,launch:()=>child as never,warning(){}});
+  for(const event of [{type:'system',subtype:'init',session_id:'session',model:'model'},{type:'result',subtype:'success',is_error:false,result:'answer'}])child.stdout.write(JSON.stringify(event)+'\n');child.emit('close',0);assert.equal(await done,false);
+});
 
 test('Codex nudge requires an open turn and records the real steer acknowledgement', async () => {
   for (const accepted of [true, false]) {

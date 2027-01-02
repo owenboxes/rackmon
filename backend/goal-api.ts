@@ -17,7 +17,7 @@ import {loadPolicy} from '../shared/model-settings.mjs';
 import {validateOrg, type Org} from '../shared/org.mjs';
 import {validateRun, type RunRecord} from '../shared/run-usage.mjs';
 
-type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'patch' | 'apply' | 'checkApplied' | 'changes' | 'recordAudit' | 'order' | 'model'>;
+type Runner = Pick<TeamRunner, 'run' | 'status' | 'stop' | 'patch' | 'apply' | 'checkApplied' | 'changes' | 'recordAudit' | 'order' | 'model'> & Partial<Pick<TeamRunner,'commands'|'command'>>;
 export type ProjectSettings = {instructions?: string; setup?: string[] | null; check?: string[] | null};
 // host: the runner of teams without a container. landingDir holds the works' folders, outside the repository.
 type Deps = {classifier?: (signal: AbortSignal) => Classifier; prepareModel?: (model: string) => Promise<{name: string; context: number}>; repo: string; data?:string; runner: () => Runner; ask?: Ask; project?: Project; host?: HostRunner;
@@ -160,6 +160,8 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
       changes: id => runner().changes(id),
       recordAudit: (id, decision) => runner().recordAudit(id, decision),
       order: async (id, role, text) => runner().order(id, role, text),
+      commands:(id,role)=>runner().commands?.(id,role)??[],
+      command:(id,role,value,update)=>runner().command?.(id,role,value,update)??{delivered:false,reason:'명령어 실행 기능이 연결되지 않았습니다.'},
       model: (id, role, model, options) => runner().model(id, role, model, options),
     }});
 
