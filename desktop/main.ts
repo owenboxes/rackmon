@@ -14,7 +14,8 @@ import {prepareDaemon,DaemonPreparation} from './sandboxes.js';
 import {overlay,statusPage,themeReceiver} from './theme.js';
 import {MINIMUM,placement,readState,writeState,type WindowState} from './window-state.js';
 import {APP_ID,PRODUCT} from './product.js';
-import {MacNotifier,PrivateUpdater} from './updater.js';
+import {MacDownload,PrivateUpdater} from './updater.js';
+import {manualReason,prepareMac,recoverMac} from './mac-install.js';
 import {Updates,updateReceiver} from './updates.js';
 import {cleanStop,HoldAnswers,programIds,PROGRAMS,quitWhenUpdated,unknownUpdateQuestion} from './update-stop.js';
 import {allowQuit} from './update-question.js';
@@ -38,14 +39,18 @@ let pendingMaximize=false;
 let waiting='',served=false;
 const answers=new HoldAnswers();
 const names=(ids:string[])=>ids.map(id=>PROGRAMS[id]).join(', ');
-let updater:PrivateUpdater|undefined,notifier:MacNotifier|undefined,updates:Updates|undefined,updating=false;
+let updater:PrivateUpdater|undefined,macDownload:MacDownload|undefined,updates:Updates|undefined,updating=false;
+let prepared:Awaited<ReturnType<typeof prepareMac>>|undefined;
 async function stopForUpdate(){
  if(!ready||failed||!child||child.exitCode!==null)throw Error('service unavailable');
  updating=true;
  try{
   const service=child;
   await cleanStop(service);
-  await updater!.verifyDownloaded();saveNow();stopping=true;background.fail();clearInterval(retryTimer);
+  if(prepared)await prepared.arm();
+  else await updater!.verifyDownloaded();
+  saveNow();stopping=true;background.fail();clearInterval(retryTimer);
+  if(prepared){app.exit();return;}
   updater!.quitAndInstall(true,true);
  }catch(error){updating=false;await showFailure();throw error;}
 }
@@ -127,22 +132,28 @@ else{
   if(mac)Menu.setApplicationMenu(Menu.buildFromTemplate([{role:'appMenu'},{role:'fileMenu'},{role:'editMenu'},{role:'windowMenu'}]));
   const s=session.defaultSession;
   if(app.isPackaged){
-   if(mac)notifier=new MacNotifier();
+   if(mac)macDownload=new MacDownload();
    else{updater=new PrivateUpdater();
     updater.on('error',()=>{if(updating){stopping=false;updating=false;void showFailure();}});
-    updater.on('download-progress',info=>updates?.progress(info.percent));
    }
    const pref=join(app.getPath('userData'),'updates.json');
    const automatic=await readFile(pref,'utf8').then(text=>JSON.parse(text).automatic!==false,()=>true).catch(()=>true);
-   // A mac app without a developer signature is only told of a new version and sent to the releases page.
-   updates=new Updates(app.getVersion(),{check:()=>(notifier??updater!).release(),download:async()=>{
-    if(notifier){await shell.openExternal(RELEASE_PAGE);return 'elsewhere';}
-    await updater!.verifiedDownload();
-   },verify:()=>updater!.verifyDownloaded(),install:()=>quit(true)},async automatic=>{
+   const transport=macDownload??updater!;
+   transport.on('download-progress',info=>updates?.progress(info.percent));
+   updates=new Updates(app.getVersion(),{
+    check:()=>transport.release(),download:()=>transport.verifiedDownload(),
+    manual:mac?()=>manualReason():undefined,open:()=>shell.openExternal(RELEASE_PAGE),
+    verify:async()=>{await transport.verifyDownloaded();},
+    install:async()=>{
+     if(!macDownload)return quit(true);
+     if(!child?.pid||!ready||failed)throw Error('service unavailable');
+     prepared=await prepareMac(await macDownload.verifyDownloaded(),updates!.value.version!,assets,folders.userData,child.pid,process.arch==='arm64'||app.runningUnderARM64Translation);
+     try{return await quit(true);}
+     finally{if(!stopping)await prepared.cancel();prepared=undefined;}
+    }
+   },async automatic=>{
     await mkdir(app.getPath('userData'),{recursive:true});await writeFile(pref,JSON.stringify({automatic}));
    },automatic);
-   const first=setTimeout(()=>void updates?.automatic(),10000);first.unref();
-   const daily=setInterval(()=>void updates?.automatic(),86400000);daily.unref();
   }
   for(const action of ['state','check','download','install'] as const)ipcMain.handle('agent-world:update-'+action,updateReceiver(
    ()=>win&&!win.isDestroyed()?win.webContents:undefined,()=>origin,async automatic=>{
@@ -186,6 +197,14 @@ else{
    void mkdir(app.getPath('userData'),{recursive:true}).then(()=>writeFile(notice,'1')).catch(()=>{});
   }});
   await win.loadURL(statusPage('앱을 시작하고 있어요.',''));
+  // A new bundle is acknowledged only after Electron has loaded its first window.
+  if(updates){
+   const recovered=mac?await recoverMac(folders.userData,app.getVersion()).catch(()=>undefined):undefined;
+   if(recovered==='late'){app.exit();return;}
+   if(recovered)updates.value={...updates.value,...recovered};
+   const first=setTimeout(()=>void updates?.automatic(),recovered?3600000:10000);first.unref();
+   const daily=setInterval(()=>void updates?.automatic(),86400000);daily.unref();
+  }
   if(wantShow||!startsHidden(process.platform,process.argv,()=>app.getLoginItemSettings()))show();
   // A click on the Dock icon. Listened for only now: the start itself activates the app too, and must not end a hidden start.
   if(mac)app.on('activate',show);

@@ -102,11 +102,11 @@ test('a node that needs libraries outside macOS (Homebrew) is not put into the a
  assert.deepEqual(foreignLibraries(official+'\t/opt/homebrew/opt/libuv/lib/libuv.1.dylib (compatibility version 2.0.0)\n\t@rpath/libnode.141.dylib (compatibility version 0.0.0)\n'),
   ['/opt/homebrew/opt/libuv/lib/libuv.1.dylib','@rpath/libnode.141.dylib']);
 });
-test('a mac is told about a new version and sent to the releases page; nothing is downloaded or installed',async()=>{
+test('a translocated mac is told about a new version and sent to the releases page; nothing is downloaded or installed',async()=>{
  let opened=0;
- const updates=new Updates('0.5.0',{check:async()=>({version:'0.5.1',notes:'n'}),download:async()=>{opened++;return 'elsewhere' as const;},
+ const updates=new Updates('0.5.0',{check:async()=>({version:'0.5.1',notes:'n'}),manual:async()=>'location' as const,open:async()=>{opened++;},download:async()=>{assert.fail();},
   verify:async()=>{throw Error('never');},install:async()=>{throw Error('never');}},async()=>{});
- await updates.check();assert.equal(updates.value.phase,'available');
+ await updates.check();assert.equal(updates.value.phase,'available');assert.equal(updates.value.manual,'location');assert.equal(opened,0);
  for(let i=0;i<2;i++){await updates.download();assert.deepEqual([updates.value.phase,updates.value.version,updates.value.progress],['available','0.5.1',undefined]);}
  assert.equal(opened,2);await updates.install();assert.equal(updates.value.phase,'available');
  assert.equal(RELEASE_PAGE,'https://github.com/owenboxes/rackmon/releases/latest');

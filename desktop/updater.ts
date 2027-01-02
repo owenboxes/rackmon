@@ -1,5 +1,6 @@
 // electron-updater 6.8.11: bundled into main, never loaded from the page or runtime backend.
 import {MacUpdater,NsisUpdater,type AppUpdater} from 'electron-updater';
+import type {DownloadExecutorTask} from 'electron-updater/out/AppUpdater.js';
 import {RELEASES} from './update-feed.js';
 import {verifyDownload} from './update-file.js';
 import {plainNotes} from './update-notes.js';
@@ -23,10 +24,21 @@ async function release(updater:AppUpdater){
  const info=result.updateInfo,notes=info.releaseNotes;
  return {version:info.version,notes:plainNotes(typeof notes==='string'?notes:Array.isArray(notes)?notes.map(n=>n.note).join('\n'):'')};
 }
-// A mac without a developer signature cannot install by itself: this one only says that there is a new version.
-export class MacNotifier extends MacUpdater{
+export class MacDownload extends MacUpdater{
  constructor(){super(RELEASES);keepPrivate(this);}
  release(){return release(this);}
+ // Keep MacUpdater's architecture selection, HTTP task and cache. Its done callback
+ // starts the Squirrel proxy even with autoInstallOnAppQuit disabled.
+ protected override executeDownload(task:DownloadExecutorTask){
+  if(!task.fileInfo.url.pathname.endsWith('.zip')||!task.fileInfo.info.sha512)throw Error('expected zip with checksum');
+  return super.executeDownload({...task,done:async()=>{}});
+ }
+ async verifiedDownload(){await this.downloadUpdate();await this.verifyDownloaded();}
+ async verifyDownloaded(){
+  const helper=this.downloadedUpdateHelper,file=helper?.file;
+  await verifyDownload(file,helper?.downloadedFileInfo?.sha512,async()=>{await helper?.clear();});
+  return file!;
+ }
 }
 export class PrivateUpdater extends NsisUpdater{
  constructor(){super(RELEASES);keepPrivate(this);this.disableWebInstaller=true;}

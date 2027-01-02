@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Updates,updateReceiver,newerStable} from '../desktop/updates.js';
+import {Updates,updateReceiver,newerStable,UpdatePermissionError} from '../desktop/updates.js';
+import {manualReason,matchesArchitecture} from '../desktop/mac-install.js';
 import {cleanStop} from '../desktop/update-stop.js';
 import {EventEmitter} from 'node:events';
 import {plainNotes} from '../desktop/update-notes.js';
@@ -40,9 +41,9 @@ test('one shared reader slows idle polling, speeds busy polling and refreshes af
  await reader.run(async()=>({...state,phase:'idle'}));assert.equal(reader.snapshot()?.phase,'idle');assert.equal([...timers.values()][0]?.ms,30000);
  a();assert.equal(timers.size,1);b();assert.equal(timers.size,0);
 });
-test('updates never download on check; failure is never up to date',async()=>{
+test('manual mode waits for download; failure is never up to date',async()=>{
  let downloads=0,fail=false;
- const updates=new Updates('1.0.0',{check:async()=>{if(fail)throw Error();return {version:'1.1.0',notes:'<b>notes</b>'};},download:async()=>{downloads++;},verify:async()=>{},install:async()=>false},async()=>{});
+ const updates=new Updates('1.0.0',{check:async()=>{if(fail)throw Error();return {version:'1.1.0',notes:'<b>notes</b>'};},download:async()=>{downloads++;},verify:async()=>{},install:async()=>false},async()=>{},false);
  assert.equal((await updates.check()).phase,'available');assert.equal(downloads,0);
  fail=true;assert.equal((await updates.check()).phase,'failed');fail=false;await updates.check();
  assert.equal((await updates.download()).phase,'downloaded');assert.equal(downloads,1);
@@ -73,4 +74,52 @@ test('only a clean backend exit permits installer continuation',async()=>{
  }
  const hung=Object.assign(new EventEmitter(),{exitCode:null,stdin:{end:()=>{}}});
  await assert.rejects(cleanStop(hung,5));assert.equal(hung.listenerCount('exit'),0);
+});
+
+test('automatic downloads replace only older versions and never install on exit',async()=>{
+ let version='1.2.0',downloads=0,installs=0;
+ const u=new Updates('1.0.0',{check:async()=>({version,notes:''}),download:async()=>{downloads++;},verify:async()=>{},install:async()=>{installs++;return installs>1;}},async()=>{});
+ await u.automatic();await u.automatic();assert.equal(downloads,1);assert.equal(installs,0);
+ version='1.3.0';await u.automatic();assert.equal(downloads,2);assert.equal(u.value.version,version);
+ assert.equal((await u.install()).phase,'downloaded');assert.equal((await u.install()).phase,'installing');
+ version='1.4.0';await u.automatic();assert.equal(downloads,2);
+});
+test('enabling returns before download finishes and disabled schedules do nothing',async()=>{
+ let finish!:()=>void,checks=0;
+ const u=new Updates('1.0.0',{check:async()=>{checks++;return {version:'2.0.0',notes:''};},download:()=>new Promise<void>(ok=>{finish=ok;}),verify:async()=>{},install:async()=>false},async()=>{},false);
+ await u.automatic();assert.equal(checks,0);await u.state(true);await new Promise(ok=>setImmediate(ok));
+ assert.equal(u.value.phase,'downloading');finish();await new Promise(ok=>setImmediate(ok));assert.equal(u.value.phase,'downloaded');
+});
+test('background failure retries quietly after an hour, button failure is visible',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let calls=0;
+ const u=new Updates('1.0.0',{check:async()=>({version:'2.0.0',notes:''}),download:async()=>{if(++calls===1)throw Error();},verify:async()=>{},install:async()=>false},async()=>{});
+ await u.automatic();assert.equal(calls,1);assert.equal(u.value.phase,'available');assert.equal(u.value.code,undefined);
+ t.mock.timers.tick(3599999);assert.equal(calls,1);t.mock.timers.tick(1);await new Promise(ok=>setImmediate(ok));assert.equal(u.value.phase,'downloaded');
+});
+
+test('Mac location and denied swaps offer a link only on request',async()=>{
+ for(const path of ['/Volumes/Installer/Example.app','/private/tmp/AppTranslocation/a/Example.app'])assert.equal(await manualReason(path),'location');
+ let opens=0;
+ const u=new Updates('1.0.0',{check:async()=>({version:'2.0.0',notes:''}),download:async()=>{},verify:async()=>{},install:async()=>{throw new UpdatePermissionError();},open:async()=>{opens++;}},async()=>{});
+ await u.automatic();await u.install();assert.equal(u.value.code,'install-failed');assert.equal(u.value.manual,'permission');
+ await u.automatic();assert.equal(opens,0);await u.download();assert.equal(opens,1);
+});
+test('disabling cancels a scheduled retry without losing the manual download error',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let calls=0;
+ const u=new Updates('1.0.0',{check:async()=>({version:'2.0.0',notes:''}),download:async()=>{calls++;throw Error();},verify:async()=>{},install:async()=>false},async()=>{});
+ await u.automatic();await u.state(false);t.mock.timers.tick(3600000);await new Promise(ok=>setImmediate(ok));assert.equal(calls,1);
+ assert.equal((await u.download()).code,'download-failed');
+});
+
+test('Mach-O verification rejects a wrong chip and truncated universal headers',()=>{
+ const intel=Buffer.from('cffaedfe07000001','hex'),arm=Buffer.from('cffaedfe0c000001','hex');
+ assert.ok(matchesArchitecture(intel,false));assert.ok(matchesArchitecture(arm,true));
+ assert.equal(matchesArchitecture(intel,true),false);assert.equal(matchesArchitecture(arm,false),false);
+ const fat=Buffer.alloc(48);fat.writeUInt32BE(0xcafebabe);fat.writeUInt32BE(2,4);
+ fat.writeUInt32BE(0x01000007,8);fat.writeUInt32BE(0x0100000c,28);
+ assert.ok(matchesArchitecture(fat,true));assert.ok(matchesArchitecture(fat,false));
+ assert.equal(matchesArchitecture(fat.subarray(0,32),true),false);
+ assert.equal(matchesArchitecture(Buffer.alloc(0),false),false);
 });
