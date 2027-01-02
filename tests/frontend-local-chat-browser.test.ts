@@ -138,3 +138,60 @@ test('a saved chat whose model was deleted says so and does not move to another 
   assert.ok(await page.locator('.composer button.pri').isDisabled());
   assert.ok((await page.getByRole('button',{name:'AI 설정',exact:true}).textContent())!.includes('granite4.2:3b'));
 });
+
+test('local chat input grows upward, scrolls internally only past window height, resets on clear/send, and keeps bottom fixed while talking', {skip}, async t => {
+  const {page} = await open(t, 'working', {local: 'granite4.2:3b'});
+  const area = page.locator('.comp textarea');
+  const measure = () => page.evaluate(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.comp textarea')!;
+    const comp = document.querySelector<HTMLElement>('.comp')!.getBoundingClientRect();
+    const main = document.querySelector<HTMLElement>('main')!.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top, bottom: rect.bottom, height: rect.height,
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      overflowY: getComputedStyle(el).overflowY,
+      compTop: comp.top, compBottom: comp.bottom,
+      mainTop: main.top, mainBottom: main.bottom,
+    };
+  });
+
+  await area.fill('첫 인사');
+  await page.locator('.composer button.pri:enabled').click();
+  await sees(page, '이 컴퓨터의 가짜 답입니다.');
+  await page.waitForFunction(() => (document.querySelector<HTMLTextAreaElement>('.comp textarea')?.value ?? '') === '');
+
+  const initial = await measure();
+  const medium = Array.from({length: 8}, (_, i) => `로컬 줄 ${i + 1}`).join('\n');
+  await area.fill(medium);
+  const expanded = await measure();
+  assert.ok(expanded.height > initial.height + 60, `grows with 8 lines (${expanded.height} vs ${initial.height})`);
+  assert.ok(expanded.scrollHeight <= expanded.clientHeight + 1, `shows all text without internal scroll (${expanded.scrollHeight}/${expanded.clientHeight})`);
+  assert.ok(expanded.top < initial.top - 60, `grows upward (${expanded.top} vs ${initial.top})`);
+  assert.ok(Math.abs(expanded.bottom - initial.bottom) <= 1.5, `textarea bottom stays fixed (${expanded.bottom} vs ${initial.bottom})`);
+  assert.ok(Math.abs(expanded.compBottom - initial.compBottom) <= 1.5, `composer bottom stays fixed (${expanded.compBottom} vs ${initial.compBottom})`);
+
+  const huge = Array.from({length: 60}, (_, i) => `로컬 긴 입력 ${i + 1}`).join('\n');
+  await area.fill(huge);
+  const capped = await measure();
+  assert.ok(capped.height > expanded.height, `grows further up to window cap (${capped.height} vs ${expanded.height})`);
+  assert.ok(capped.compTop >= capped.mainTop - 1, `composer stays inside window top (${capped.compTop} vs ${capped.mainTop})`);
+  assert.ok(capped.compBottom <= capped.mainBottom + 1, `composer stays inside window bottom (${capped.compBottom} vs ${capped.mainBottom})`);
+  assert.ok(capped.scrollHeight > capped.clientHeight + 10, `scrolls internally past window height (${capped.scrollHeight}/${capped.clientHeight})`);
+  assert.equal(capped.overflowY, 'auto');
+  assert.ok(Math.abs(capped.bottom - initial.bottom) <= 1.5, `textarea bottom stays fixed when capped (${capped.bottom} vs ${initial.bottom})`);
+  assert.ok(Math.abs(capped.compBottom - initial.compBottom) <= 1.5, `composer bottom stays fixed when capped (${capped.compBottom} vs ${initial.compBottom})`);
+
+  await area.fill('');
+  const cleared = await measure();
+  assert.ok(Math.abs(cleared.height - initial.height) <= 1.5, `resets height on clear (${cleared.height} vs ${initial.height})`);
+  assert.ok(Math.abs(cleared.compBottom - initial.compBottom) <= 1.5, `bottom stays fixed on clear (${cleared.compBottom} vs ${initial.compBottom})`);
+
+  await area.fill(medium);
+  assert.ok((await measure()).height > initial.height + 60);
+  await area.press('Enter');
+  await page.waitForFunction(() => (document.querySelector<HTMLTextAreaElement>('.comp textarea')?.value ?? '') === '');
+  const sent = await measure();
+  assert.ok(Math.abs(sent.height - initial.height) <= 1.5, `resets height on send (${sent.height} vs ${initial.height})`);
+  assert.ok(Math.abs(sent.compBottom - initial.compBottom) <= 1.5, `bottom stays fixed on send (${sent.compBottom} vs ${initial.compBottom})`);
+});

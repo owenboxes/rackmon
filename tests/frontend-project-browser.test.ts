@@ -572,3 +572,49 @@ test('a long work text never scrolls a screen sideways: list, project and run sc
     }
   }
 });
+
+test('project goal input grows with text, scrolls internally only past window height, and resets on clear and submit', {skip}, async t => {
+  const {page, start} = await open(t, 'working');
+  await start();
+  await page.locator('[data-screen=project]').waitFor();
+  const box = page.getByLabel('새 작업');
+  await box.waitFor();
+  const measure = () => page.evaluate(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.prj-comp textarea')!;
+    const comp = document.querySelector<HTMLElement>('.prj-comp')!.getBoundingClientRect();
+    const main = document.querySelector<HTMLElement>('main')!.getBoundingClientRect();
+    return {
+      height: el.getBoundingClientRect().height,
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      overflowY: getComputedStyle(el).overflowY,
+      compHeight: comp.height, mainHeight: main.height,
+    };
+  });
+
+  const initial = await measure();
+  const medium = Array.from({length: 10}, (_, i) => `프로젝트 목표 줄 ${i + 1}`).join('\n');
+  await box.fill(medium);
+  const expanded = await measure();
+  assert.ok(expanded.height > initial.height + 80, `grows with 10 lines (${expanded.height} vs ${initial.height})`);
+  assert.ok(expanded.scrollHeight <= expanded.clientHeight + 1, `shows all text without internal scroll (${expanded.scrollHeight}/${expanded.clientHeight})`);
+
+  const huge = Array.from({length: 60}, (_, i) => `아주 긴 프로젝트 목표 줄 ${i + 1}`).join('\n');
+  await box.fill(huge);
+  const capped = await measure();
+  assert.ok(capped.height > expanded.height, `grows further up to window cap (${capped.height} vs ${expanded.height})`);
+  assert.ok(capped.compHeight <= capped.mainHeight + 1, `composer stays within window height (${capped.compHeight} vs ${capped.mainHeight})`);
+  assert.ok(capped.scrollHeight > capped.clientHeight + 10, `scrolls internally past window height (${capped.scrollHeight}/${capped.clientHeight})`);
+  assert.equal(capped.overflowY, 'auto');
+
+  await box.fill('');
+  const cleared = await measure();
+  assert.ok(Math.abs(cleared.height - initial.height) <= 1.5, `resets height on clear (${cleared.height} vs ${initial.height})`);
+  assert.ok(cleared.scrollHeight <= cleared.clientHeight + 1, `no scroll after clear (${cleared.scrollHeight}/${cleared.clientHeight})`);
+
+  await box.fill(medium);
+  assert.ok((await measure()).height > initial.height + 80);
+  await box.press('Control+Enter');
+  await page.waitForFunction(() => (document.querySelector<HTMLTextAreaElement>('.prj-comp textarea')?.value ?? '') === '');
+  const submitted = await measure();
+  assert.ok(Math.abs(submitted.height - initial.height) <= 1.5, `resets height on submit (${submitted.height} vs ${initial.height})`);
+});

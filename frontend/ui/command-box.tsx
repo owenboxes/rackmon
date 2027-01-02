@@ -131,9 +131,55 @@ export function useCommandBox({place, can, draft, setDraft, run, shown, room, ex
 }
 export type CommandBox = ReturnType<typeof useCommandBox>;
 
+/** Grows the textarea to fit its text up to the visible container height; scrolls inside only past that cap. */
+function autoSize(el: HTMLTextAreaElement) {
+  if (!el.offsetWidth) return;
+  const scrollers: [Element, number][] = [];
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (p.scrollTop) scrollers.push([p, p.scrollTop]);
+  }
+  const prevScrollTop = el.scrollTop;
+  const frame = el.closest<HTMLElement>('.composer, .prj-comp, .rn-order');
+  const chrome = frame ? Math.max(0, frame.offsetHeight - el.offsetHeight) : 0;
+
+  el.style.height = '';
+  el.style.overflowY = 'hidden';
+  if (!el.value) {
+    for (const [p, top] of scrollers) p.scrollTop = top;
+    return;
+  }
+
+  const style = getComputedStyle(el);
+  const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  const base = el.offsetHeight;
+  const full = Math.ceil(el.scrollHeight + borderY);
+
+  const main = el.closest<HTMLElement>('main');
+  const panel = el.closest<HTMLElement>('.rn-panel');
+  const panelStyle = panel ? getComputedStyle(panel) : null;
+  const panelCap = panel && panelStyle
+    ? (panelStyle.position === 'fixed' ? panel.clientHeight : parseFloat(panelStyle.maxHeight))
+    : NaN;
+  const mainCap = main?.clientHeight || innerHeight;
+  const viewportH = Number.isFinite(panelCap) && panelCap > 0 ? Math.min(mainCap, panelCap) : mainCap;
+  const max = Math.max(base, Math.floor(viewportH - chrome - 24));
+
+  const overflow = full > max + 1;
+  if (overflow) {
+    el.style.height = max + 'px';
+    el.style.overflowY = 'auto';
+  } else if (full > base) {
+    el.style.height = full + 'px';
+    el.style.overflowY = 'hidden';
+  }
+
+  for (const [p, top] of scrollers) p.scrollTop = top;
+  if (overflow) el.scrollTop = prevScrollTop;
+}
+
 type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value'> & {box: CommandBox; value: string};
 /** A textarea that stays a combobox: its menu opens only while it holds a command. */
-export function CommandTextarea({box, value, onChange, onKeyDown, onFocus, onBlur, ...props}: Props) {
+export function CommandTextarea({box, value, className, onChange, onKeyDown, onFocus, onBlur, ...props}: Props) {
   const {lang} = useApp(), t = useWords(commandWords), id = useId();
   const [focused, setFocused] = useState(false), [at, setAt] = useState(0), [closed, setClosed] = useState<string>();
   const matches = matchCommands(value, box.list, lang);
@@ -154,6 +200,26 @@ export function CommandTextarea({box, value, onChange, onKeyDown, onFocus, onBlu
       }
     }
   }, [value]);
+  useLayoutEffect(() => {
+    const el = box.area.current;
+    if (el) autoSize(el);
+  }, [value, box.shown]);
+  useEffect(() => {
+    const el = box.area.current;
+    if (!el) return;
+    let lastWidth = el.offsetWidth;
+    const resize = () => autoSize(el);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      if (el.offsetWidth === lastWidth) return;
+      lastWidth = el.offsetWidth;
+      autoSize(el);
+    }) : null;
+    ro?.observe(el);
+    addEventListener('resize', resize);
+    let active = true;
+    void document.fonts?.ready.then(() => {if (active) autoSize(el);});
+    return () => {active = false; ro?.disconnect(); removeEventListener('resize', resize);};
+  }, []);
   useEffect(() => {
     if (!focusNext || !box.shown) return;
     focusNext = false;
@@ -189,7 +255,7 @@ export function CommandTextarea({box, value, onChange, onKeyDown, onFocus, onBlu
   }
 
   return <>
-    <textarea {...props} ref={box.area} value={value} role="combobox" aria-autocomplete="list" aria-expanded={open}
+    <textarea {...props} className={className ? `cmd-area ${className}` : 'cmd-area'} ref={box.area} value={value} role="combobox" aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? id : undefined} aria-activedescendant={open ? id + active : undefined}
       // A closed dialog gives the focus back while React is drawing, and no focus event arrives; typing tells it too.
       onChange={event => {setFocused(true); setClosed(undefined); onChange?.(event);}} onKeyDown={keys}
@@ -243,9 +309,12 @@ function Popup({area, active, children}: {area: RefObject<HTMLTextAreaElement | 
       element.style.maxHeight = Math.max(0, up ? above : below) + 'px';
     };
     place();
+    const target = area.current?.closest('.comp, .prj-comp') ?? area.current;
+    const ro = target && typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+    if (target) ro?.observe(target);
     addEventListener('resize', place);
     addEventListener('scroll', place, true);
-    return () => {removeEventListener('resize', place); removeEventListener('scroll', place, true);};
+    return () => {ro?.disconnect(); removeEventListener('resize', place); removeEventListener('scroll', place, true);};
   });
   useEffect(() => {popup.current?.querySelector('[aria-selected=true]')?.scrollIntoView({block: 'nearest'});}, [active]);
   // A press here must not take the focus from the textarea.

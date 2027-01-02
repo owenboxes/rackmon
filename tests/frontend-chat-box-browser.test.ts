@@ -125,3 +125,78 @@ test('narrow desktop window keeps model box at bottom-left and send button at bo
   await resize(page, 1280, 800);
   await checkComposerCorners(page, 'desktop-1280x800');
 });
+
+test('chat input grows upward with long text, scrolls only past window height, resets on clear/send, and keeps bottom fixed while talking', {skip}, async t => {
+  const page = await open(t, {width: 1200, height: 800});
+  const area = page.locator('.comp textarea');
+  const measure = () => page.evaluate(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.comp textarea')!;
+    const comp = document.querySelector<HTMLElement>('.comp')!.getBoundingClientRect();
+    const main = document.querySelector<HTMLElement>('main')!.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top, bottom: rect.bottom, height: rect.height,
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      overflowY: getComputedStyle(el).overflowY,
+      compTop: comp.top, compBottom: comp.bottom,
+      mainTop: main.top, mainBottom: main.bottom,
+    };
+  });
+
+  // Start a conversation so the composer is in the talking state.
+  await area.fill('안녕');
+  await page.locator('.composer button.pri:enabled').click();
+  await page.getByText('가짜 서버의 답입니다.').first().waitFor();
+  await page.waitForFunction(() => (document.querySelector<HTMLTextAreaElement>('.comp textarea')?.value ?? '') === '');
+
+  const initial = await measure();
+  const medium = Array.from({length: 8}, (_, i) => `줄 ${i + 1}`).join('\n');
+  await area.fill(medium);
+  const expanded = await measure();
+  assert.ok(expanded.height > initial.height + 60, `grows with 8 lines (${expanded.height} vs ${initial.height})`);
+  assert.ok(expanded.scrollHeight <= expanded.clientHeight + 1, `shows all text without internal scroll (${expanded.scrollHeight}/${expanded.clientHeight})`);
+  assert.ok(expanded.top < initial.top - 60, `grows upward (${expanded.top} vs ${initial.top})`);
+  assert.ok(Math.abs(expanded.bottom - initial.bottom) <= 1.5, `textarea bottom stays fixed (${expanded.bottom} vs ${initial.bottom})`);
+  assert.ok(Math.abs(expanded.compBottom - initial.compBottom) <= 1.5, `composer bottom stays fixed (${expanded.compBottom} vs ${initial.compBottom})`);
+  await checkComposerCorners(page, 'talking-expanded');
+
+  const huge = Array.from({length: 60}, (_, i) => `아주 긴 입력 줄 ${i + 1}`).join('\n');
+  await area.fill(huge);
+  const capped = await measure();
+  assert.ok(capped.height > expanded.height, `grows further up to window cap (${capped.height} vs ${expanded.height})`);
+  assert.ok(capped.compTop >= capped.mainTop - 1, `composer stays inside window top (${capped.compTop} vs ${capped.mainTop})`);
+  assert.ok(capped.compBottom <= capped.mainBottom + 1, `composer stays inside window bottom (${capped.compBottom} vs ${capped.mainBottom})`);
+  assert.ok(capped.scrollHeight > capped.clientHeight + 10, `scrolls internally past window height (${capped.scrollHeight}/${capped.clientHeight})`);
+  assert.equal(capped.overflowY, 'auto');
+  assert.ok(Math.abs(capped.bottom - initial.bottom) <= 1.5, `textarea bottom stays fixed when capped (${capped.bottom} vs ${initial.bottom})`);
+  assert.ok(Math.abs(capped.compBottom - initial.compBottom) <= 1.5, `composer bottom stays fixed when capped (${capped.compBottom} vs ${initial.compBottom})`);
+  await checkComposerCorners(page, 'talking-capped');
+
+  // Clearing returns to default size without moving the bottom.
+  await area.fill('');
+  const cleared = await measure();
+  assert.ok(Math.abs(cleared.height - initial.height) <= 1.5, `resets height on clear (${cleared.height} vs ${initial.height})`);
+  assert.ok(cleared.scrollHeight <= cleared.clientHeight + 1, `no scroll after clear (${cleared.scrollHeight}/${cleared.clientHeight})`);
+  assert.ok(Math.abs(cleared.compBottom - initial.compBottom) <= 1.5, `bottom stays fixed on clear (${cleared.compBottom} vs ${initial.compBottom})`);
+
+  // Sending returns to default size without moving the bottom.
+  await area.fill(medium);
+  assert.ok((await measure()).height > initial.height + 60);
+  await area.press('Enter');
+  await page.waitForFunction(() => (document.querySelector<HTMLTextAreaElement>('.comp textarea')?.value ?? '') === '');
+  const sent = await measure();
+  assert.ok(Math.abs(sent.height - initial.height) <= 1.5, `resets height on send (${sent.height} vs ${initial.height})`);
+  assert.ok(Math.abs(sent.compBottom - initial.compBottom) <= 1.5, `bottom stays fixed on send (${sent.compBottom} vs ${initial.compBottom})`);
+
+  // Narrow viewport keeps the same upward growth and fixed bottom while talking.
+  await resize(page, 390, 740);
+  const narrowInit = await measure();
+  await area.fill(huge);
+  const narrowCapped = await measure();
+  assert.ok(narrowCapped.height > narrowInit.height + 60, `grows on narrow screen (${narrowCapped.height} vs ${narrowInit.height})`);
+  assert.ok(narrowCapped.scrollHeight > narrowCapped.clientHeight + 10, `scrolls internally on narrow screen`);
+  assert.ok(Math.abs(narrowCapped.compBottom - narrowInit.compBottom) <= 1.5, `bottom stays fixed on narrow screen (${narrowCapped.compBottom} vs ${narrowInit.compBottom})`);
+  await area.fill('');
+  const narrowCleared = await measure();
+  assert.ok(Math.abs(narrowCleared.height - narrowInit.height) <= 1.5, `resets on narrow screen (${narrowCleared.height} vs ${narrowInit.height})`);
+});

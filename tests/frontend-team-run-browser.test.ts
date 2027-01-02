@@ -540,3 +540,68 @@ test('B-092: preparing stages localize in Korean and English, and normal reasons
     await banner.waitFor({state: 'detached'});
   }
 });
+
+test('run order input grows with text, scrolls internally only past window height, and resets on clear and send', {skip}, async t => {
+  const {page, go} = await open(t, 'working', {height: 800});
+  await go(run('run'));
+  await box(page, 'web').waitFor();
+  await box(page, 'api 작업').getByRole('button', {name: /web-1/}).click();
+  const panel = page.locator('.rn-panel');
+  const input = panel.getByRole('combobox', {name: '지시'});
+  await input.waitFor();
+
+  const measure = (scope: string) => page.evaluate(sel => {
+    const el = document.querySelector<HTMLTextAreaElement>(`${sel} textarea`)!;
+    const main = document.querySelector<HTMLElement>('main')!.getBoundingClientRect();
+    const container = el.closest<HTMLElement>('.rn-panel');
+    const maxCap = container ? parseFloat(getComputedStyle(container).maxHeight) : NaN;
+    const cap = Number.isFinite(maxCap) ? Math.min(main.height, maxCap) : main.height;
+    return {
+      height: el.getBoundingClientRect().height,
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      overflowY: getComputedStyle(el).overflowY,
+      cap,
+    };
+  }, scope);
+
+  const initial = await measure('.rn-panel');
+  const medium = Array.from({length: 10}, (_, i) => `지시 줄 ${i + 1}`).join('\n');
+  await input.fill(medium);
+  const expanded = await measure('.rn-panel');
+  assert.ok(expanded.height > initial.height + 80, `grows with 10 lines (${expanded.height} vs ${initial.height})`);
+  assert.ok(expanded.scrollHeight <= expanded.clientHeight + 1, `shows all text without internal scroll (${expanded.scrollHeight}/${expanded.clientHeight})`);
+
+  const huge = Array.from({length: 60}, (_, i) => `아주 긴 지시 줄 ${i + 1}`).join('\n');
+  await input.fill(huge);
+  const capped = await measure('.rn-panel');
+  assert.ok(capped.height > expanded.height, `grows further up to window cap (${capped.height} vs ${expanded.height})`);
+  assert.ok(capped.height < capped.cap, `stays inside panel/window cap (${capped.height} vs ${capped.cap})`);
+  assert.ok(capped.scrollHeight > capped.clientHeight + 10, `scrolls internally past window height (${capped.scrollHeight}/${capped.clientHeight})`);
+  assert.equal(capped.overflowY, 'auto');
+
+  await input.fill('');
+  const cleared = await measure('.rn-panel');
+  assert.ok(Math.abs(cleared.height - initial.height) <= 1.5, `resets height on clear (${cleared.height} vs ${initial.height})`);
+  assert.ok(cleared.scrollHeight <= cleared.clientHeight + 1, `no scroll after clear (${cleared.scrollHeight}/${cleared.clientHeight})`);
+
+  await input.fill(medium);
+  assert.ok((await measure('.rn-panel')).height > initial.height + 80);
+  await panel.getByRole('button', {name: '보내기'}).click();
+  await panel.getByText('지시를 보냈습니다.').waitFor();
+  assert.equal(await input.inputValue(), '');
+  const sent = await measure('.rn-panel');
+  assert.ok(Math.abs(sent.height - initial.height) <= 1.5, `resets height on send (${sent.height} vs ${initial.height})`);
+
+  // Top coordinator order box in .rn-detail behaves the same way.
+  await node(page, '코디네이터').click();
+  const topInput = page.locator('.rn-detail').getByRole('combobox', {name: '지시'});
+  await topInput.waitFor();
+  const topInitial = await measure('.rn-detail');
+  await topInput.fill(medium);
+  const topExpanded = await measure('.rn-detail');
+  assert.ok(topExpanded.height > topInitial.height + 80, `top order box grows (${topExpanded.height} vs ${topInitial.height})`);
+  assert.ok(topExpanded.scrollHeight <= topExpanded.clientHeight + 1, `top order box shows all text (${topExpanded.scrollHeight}/${topExpanded.clientHeight})`);
+  await topInput.fill('');
+  const topCleared = await measure('.rn-detail');
+  assert.ok(Math.abs(topCleared.height - topInitial.height) <= 1.5, `top order box resets (${topCleared.height} vs ${topInitial.height})`);
+});

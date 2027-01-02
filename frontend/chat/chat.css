@@ -5,7 +5,8 @@
 .aw[data-list="closed"] .chat.talking{max-width:none;width:100%;padding-inline:4px}
 .chat-log{display:flex;flex-direction:column;gap:14px;min-width:0}
 .composer{display:grid;gap:10px;min-width:0}
-.talking .composer{position:sticky;bottom:0;margin-top:auto;padding:12px 0;margin-bottom:-12px;background:var(--bg);z-index:1}
+.main:has(.aw-chat-wrap:not([hidden]) .chat.talking){padding-bottom:0}
+.talking .composer{position:sticky;bottom:0;margin-top:auto;padding:12px 0 24px;background:var(--bg);z-index:1}
 .comp{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 14px 11px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 .comp textarea:not(#none){background:none;border:0;resize:none;outline:none;padding:0 0 4px}
 .comp:has(textarea:focus){outline:2px solid var(--on);outline-offset:1px}
@@ -45,7 +46,8 @@
   .chat>*{min-width:0;max-width:100%}
   .chat h1{text-align:left;font-size:22px;margin:min(6dvh,32px) 0 12px}
   .chat:not(.talking) .blocked{justify-content:flex-start}
-  .composer,.talking .composer{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));margin-top:auto;padding:8px 0 calc(16px + env(safe-area-inset-bottom));margin-bottom:calc(-16px - env(safe-area-inset-bottom));background:var(--bg);z-index:1}
+  .main:has(.aw-chat-wrap:not([hidden])){padding-bottom:0}
+  .composer,.talking .composer{position:sticky;bottom:0;margin-top:auto;padding:8px 0 calc(16px + env(safe-area-inset-bottom));margin-bottom:0;background:var(--bg);z-index:1}
   .comp{padding:10px}
   .comp textarea:not(#none){min-height:48px;padding:6px 4px}
   .msg{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -59,7 +61,7 @@
 }
 @media(max-height:500px){
   .chat h1{margin:4px 0 8px}
-  .composer,.talking .composer{gap:4px;bottom:calc(-10px - env(safe-area-inset-bottom));padding:6px 0 calc(10px + env(safe-area-inset-bottom));margin-bottom:calc(-10px - env(safe-area-inset-bottom))}
+  .composer,.talking .composer{gap:4px;bottom:0;padding:6px 0 calc(10px + env(safe-area-inset-bottom));margin-bottom:0}
   .comp{padding:8px}
   .screen{height:140px}
 }
