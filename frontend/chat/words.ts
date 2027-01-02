@@ -25,6 +25,10 @@ export const words = dict({
   emptyAnswer: '모델이 빈 답을 보냈습니다. 다시 보내세요.', saveFailed: '대화를 저장하지 못했습니다. 디스크를 확인하세요.',
   noLocal: '이 컴퓨터에 받은 모델이 없습니다.', unreadableChat: '읽지 못한 대화', unreadableWhy: '이 대화 파일을 읽지 못했습니다. 파일은 그대로 두었고 다른 대화는 영향이 없습니다.',
   questions: 'AI가 묻고 있어요', plan: '계획을 확인해 주세요', ownAnswer: '직접 입력', answer: '답 보내기', approve: '승인', reject: '거절',
+  workHintTitle: 'Chat에서는 이 작업을 직접 할 수 없어요', workHintGoal: '목표',
+  workHintGo: 'Work에서 이어가기', workHintExplainOnly: '여기서는 설명만 받기',
+  workHintMinimized: 'Chat에서는 파일을 바꾸거나 실행할 수 없어요. 설명과 예시만 받을 수 있어요.',
+  workHintPickProject: '어느 프로젝트에서 이어갈까요?',
 }, {
   greeting: 'What can I help with?', message: 'Message', placeholder: 'Type a message · / for commands', send: 'Send', sending: 'Sending…', stop: 'Stop',
   answering: 'Answering…', ai: 'AI', model: 'Model', cliDefault: 'CLI default model',
@@ -50,4 +54,8 @@ export const words = dict({
   emptyAnswer: 'The model sent an empty answer. Send again.', saveFailed: 'The chat could not be saved. Check the disk.',
   noLocal: 'No model is downloaded on this computer.', unreadableChat: 'Unreadable chat', unreadableWhy: 'This chat file could not be read. It is left as it is, and other chats are not affected.',
   questions: 'The AI has a question', plan: 'Check the plan', ownAnswer: 'Your own answer', answer: 'Send answer', approve: 'Approve', reject: 'Reject',
+  workHintTitle: 'Chat cannot do this work directly', workHintGoal: 'Goal',
+  workHintGo: 'Continue in Work', workHintExplainOnly: 'Just explain here',
+  workHintMinimized: 'Chat cannot edit files or run commands. You can only get explanations and examples here.',
+  workHintPickProject: 'Which project should this go to?',
 });

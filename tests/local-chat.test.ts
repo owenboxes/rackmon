@@ -11,6 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {acquireLocalTurn} from '../backend/host-runner.js';
 import {createLocalChat, type LocalChatOptions} from '../backend/local-chat.js';
 import {createLocalModels, ModelError} from '../backend/local-models.js';
+import {CHAT_RULE} from '../backend/top-agent.js';
 import type {LocalChatView} from '../shared/conversations.js';
 import {fakeOllama} from './fakes/ollama.js';
 
@@ -80,6 +81,7 @@ test('a chat streams straight from Ollama, without tools, and keeps the server c
   assert.equal(stream.body.shift, false);
   assert.match(stream.body.model, /^aw32k-/);
   assert.equal(fake.state.calls.find(c => c.path === '/api/create')!.body.parameters.num_ctx, 32768);
+  assert.deepEqual(stream.body.messages[0], {role: 'system', content: CHAT_RULE});
   stream.send({message: {role: 'assistant', content: '', thinking: '속으로 생각'}, done: false});
   stream.say('<think>숨길 생각</think>반갑');
   await until(async () => last(await chat.get(id)).text === '반갑');
@@ -89,7 +91,8 @@ test('a chat streams straight from Ollama, without tools, and keeps the server c
   const view = await done(id);
   assert.deepEqual(last(view), {role: 'assistant', text: '반갑습니다.', state: 'done', tokens: {input: 31, output: 9}});
   assert.equal(view.title, '안녕');
-  assert.doesNotMatch(JSON.stringify(await file(id)), /생각/);
+  const saved = JSON.stringify(await file(id));
+  assert.doesNotMatch(saved, /생각|WORK_HINT|"role":"system"/);
 });
 
 test('a repeated request sends once, and a second message waits for the answer', async t => {
@@ -195,7 +198,7 @@ test('stop keeps the partial answer, marked, and the chat goes on after a restar
   assert.equal((await again.list())[0]!.title, '긴 이야기');
   await send(id, '계속해', {create: false}, again);
   const next = await asked(1);
-  assert.deepEqual(contents(next.body), ['긴 이야기', '옛날에 호랑이가', '계속해']);
+  assert.deepEqual(contents(next.body), [CHAT_RULE, '긴 이야기', '옛날에 호랑이가', '계속해']);
   next.say('살았다.');
   next.end();
   assert.equal(last(await done(id, again)).state, 'done');
@@ -248,7 +251,8 @@ test('stopping while the model loads keeps the turn until the load ends', async 
 });
 
 test('old turns are left out when the chat no longer fits, and the chat says so once', async t => {
-  let context = 600;
+  const systemTokens = Math.ceil(Buffer.byteLength(CHAT_RULE) / 3) + 8;
+  let context = Math.ceil((450 + systemTokens) / 0.75);
   const {chat, send, asked, done, file} = await setup(t, {models: {view: async () => {throw Error('unused');},
     prepareModel: async () => ({name: MODEL, context})}});
   const id = randomUUID(), long = (n: number) => n + ' ' + '가'.repeat(150);
@@ -265,14 +269,36 @@ test('old turns are left out when the chat no longer fits, and the chat says so 
   await turn(1);
   assert.equal((await chat.get(id)).noticeAt, null);
   const third = await turn(2);
-  assert.deepEqual(third.sent, [long(1), '답 1', long(2)]);
+  assert.deepEqual(third.sent, [CHAT_RULE, long(1), '답 1', long(2)]);
   assert.equal(third.view.noticeAt, 4);
   // Nothing is lost from the record, and the notice stays where it first was.
   const fourth = await turn(3);
-  assert.deepEqual(fourth.sent, [long(2), '답 2', long(3)]);
+  assert.deepEqual(fourth.sent, [CHAT_RULE, long(2), '답 2', long(3)]);
   assert.equal(fourth.view.noticeAt, 4);
   assert.equal(fourth.view.messages.length, 8);
   assert.equal((await file(id)).from, 4);
+});
+
+test('system rule tokens are counted in the context budget when trimming older turns', async t => {
+  const systemTokens = Math.ceil(Buffer.byteLength(CHAT_RULE) / 3) + 8;
+  // Fits two short turns without the system prompt, but exceeds the budget once the system prompt is counted.
+  const msg = '가'.repeat(30); // ~38 estimated tokens each
+  const budgetWithoutSystem = 200;
+  const context = Math.ceil((budgetWithoutSystem + systemTokens - 60) / 0.75);
+  const {send, asked, done} = await setup(t, {models: {view: async () => {throw Error('unused');},
+    prepareModel: async () => ({name: MODEL, context})}});
+  const id = randomUUID();
+  for (const n of [0, 1, 2]) {
+    await send(id, `${n} ${msg}`);
+    const stream = await asked(n);
+    stream.say(`답 ${n} ${msg}`);
+    stream.end('stop', [0, 0]);
+    await done(id);
+  }
+  const lastBody = (await asked(2)).body;
+  assert.equal(lastBody.messages[0].role, 'system');
+  assert.equal(lastBody.messages[0].content, CHAT_RULE);
+  assert.ok(lastBody.messages.length < 6, 'system prompt budget triggered trimming of older turns');
 });
 
 test('when the server still finds it too long, more is left out; a message too long alone is said', async t => {
@@ -285,10 +311,10 @@ test('when the server still finds it too long, more is left out; a message too l
     await done(id);
   }
   const over = 'the prompt is longer than the context length currently available to the model';
-  fake.state.refuseChat = body => body.messages.length > 1 ? over : null;
+  fake.state.refuseChat = body => body.messages.length > 2 ? over : null;
   await send(id, '셋째');
   const stream = await asked(2);
-  assert.deepEqual(contents(stream.body), ['셋째']);
+  assert.deepEqual(contents(stream.body), [CHAT_RULE, '셋째']);
   stream.say('네');
   stream.end();
   assert.equal((await done(id)).noticeAt, 4);

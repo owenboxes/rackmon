@@ -16,8 +16,10 @@ import {ApprovalCard} from './approval.js';
 import {LocalChat} from './local.js';
 import {blockedBy, ChatProblem, createSender, drafts, droppedFront, historyItems, sessionDesk, trimOverlap, type Session} from './logic.js';
 import {Messages} from './messages.js';
+import {WorkHintCard} from './work-hint.js';
 import {words} from './words.js';
 import {ChatAiSettings} from './ai-choice.js';
+import {parseWorkHint} from '../../shared/work-hint.js';
 
 type Past = {items: ChatItem[]; cursor: string | null; state: 'ok' | 'loading' | 'unsupported' | 'unreadable'; error?: unknown};
 
@@ -178,6 +180,18 @@ function CliChat({conversation: id, choices, onLocal}:
   }
 
   const empty = !items.length && !opened && !session;
+  const lastHint = (() => {
+    if (answering || sending || chat?.state === 'stopped' || chat?.failure || chat?.reason) return null;
+    let idx = items.length - 1;
+    while (idx >= 0) {
+      const item = items[idx]!;
+      if (item.role === 'result' && !item.isError) idx--;
+      else break;
+    }
+    const last = items[idx];
+    if (!last || last.role !== 'assistant') return null;
+    return parseWorkHint(last.text).hint;
+  })();
   return <div ref={root} className={empty ? 'chat' : 'chat talking'}>
     {empty && <h1>{t.greeting}</h1>}
     {past.cursor && <Button kind="sec" disabled={past.state === 'loading'} onClick={() => void loadHistory(past.cursor!)}>{t.older}</Button>}
@@ -186,7 +200,10 @@ function CliChat({conversation: id, choices, onLocal}:
     {past.state === 'unsupported' && <div className="mute sm">{t.noHistory}</div>}
     {past.state === 'unreadable' && <div className="note sm">{t.unreadable}</div>}
     {gone && <div role="alert" className="err">{t.gone}</div>}
-    <div className="chat-log" aria-live="polite"><Messages items={items} /></div>
+    <div className="chat-log" aria-live="polite">
+      <Messages items={items} streaming={answering} />
+      {lastHint && <WorkHintCard hint={lastHint} conversationId={id ?? desk?.conversationId ?? undefined} />}
+    </div>
     {approvals.map(request => <ApprovalCard key={request.id} request={request} />)}
     {desk?.terminalId && snapshot?.approvalNotices?.[desk.terminalId] && <div className="mute sm">{snapshot.approvalNotices[desk.terminalId]}</div>}
     {answering && <div className="mute sm" role="status">{t.answering}</div>}
