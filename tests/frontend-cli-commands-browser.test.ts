@@ -67,9 +67,13 @@ type Setup = {
 
 async function openRun(t: TestContext, {lang = 'ko', theme = 'dark', width = 1700, height = 960, cliCommands, cliOrder, editGoal}: Setup = {}) {
   const fake = await startFakeApi({scenario: 'working', staticRoot: dist, cliCommands, cliOrder});
-  t.after(() => fake.close());
   const context = await browser.newContext({viewport: {width, height}, colorScheme: theme, locale: lang === 'ko' ? 'ko-KR' : 'en-US'});
-  t.after(() => context.close());
+  // The page asks again on its own, so its requests end before the server they go to.
+  t.after(async () => {
+    await Promise.all(context.pages().map(page => page.unrouteAll({behavior: 'ignoreErrors'})));
+    await context.close();
+    await fake.close();
+  });
   context.setDefaultTimeout(15_000);
   await context.addInitScript(value => {
     if (sessionStorage.getItem('started')) return;
