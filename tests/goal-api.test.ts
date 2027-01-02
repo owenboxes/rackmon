@@ -140,6 +140,18 @@ test('a per-task check can only narrow the goal check to files', () => {
     assert.throws(() => narrow(bad), /check/);
 });
 
+test('commands route returns an empty container list and rejects command orders without history',async t=>{
+  let release!:()=>void;const gate=new Promise<void>(r=>release=r);
+  const f=await fixture(t,{tasks:[work('price')],script:async()=>{await gate;return {};}});
+  try{const id=await f.start();for(let i=0;i<1000&&!f.fake.runs.length;i++)await delay(10);assert.equal(f.fake.runs.length,1);
+    const task=f.fake.runs[0].task.id;
+    assert.deepEqual(await f.call('GET',`/api/goals/${id}/tasks/${task}/commands`),{status:200,body:{commands:[]}});
+    const result=await f.call('POST',`/api/goals/${id}/orders`,{role:'role:price-dev',text:'/context',command:{name:'context',args:''}});
+    assert.equal(result.status,200);assert.equal(result.body.delivered,false);assert.notEqual(result.body.reason,'다음 차례에 전달합니다.');
+    assert.deepEqual((await f.call('GET',`/api/goals/${id}`)).body.tasks[0].orders,[]);
+  }finally{release();}
+});
+
 test('0.5.0 saved default container team starts a goal and never assigns its Antigravity adviser', async t => {
   const task = {id:'task:dev',team:'team:dev',title:'Edit',risk:'low',difficulty:'low',owns:['src/value.mjs'],after:[],
     agents:[{role:'role:lead',prompt:'Coordinate'},{role:'role:builder',prompt:'Edit'}]};

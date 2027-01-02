@@ -25,6 +25,12 @@ test('totalTokens counts writes once and requires all four counts', () => {
   }
 });
 
+test('a CLI-confirmed zero-usage command failure can have zero cost, unknown usage cannot',()=>{
+  const record:RunRecord={id:'run:zero',task:null,tenant:null,team:null,performedBy:null,agent:'claude',model:'haiku',effort:null,step:'implementation',startedAt:null,seconds:1,toolCalls:null,input:0,cached:0,cacheWrite:0,cacheWrite1h:0,output:0,usd:0,usdSource:'cli',result:'fail',firstPass:null,rework:0,tag:null,quality:'partial',lessons:null};
+  assert.doesNotThrow(()=>validateRun(record));assert.throws(()=>validateRun({...record,input:null}));assert.throws(()=>validateRun({...record,input:1}));
+  assert.doesNotThrow(()=>validateRun({...record,model:'claude-haiku-5-5',usdSource:'price-table'}));
+});
+
 test('plain Node prices and appends once without warnings from another directory', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'run-usage-'));
   t.after(() => rm(cwd, {recursive: true, force: true}));

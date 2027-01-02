@@ -65,3 +65,15 @@ test('a host team runs on the real host runner: lead and worker, checked, collec
   const records = readFileSync(join(data, 'teams', 'runs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(records.map(r => r.performedBy), ['role:lead', 'role:dev', 'role:lead']);
 });
+
+test('a slash command that edits an outside file reaches the existing ownership approval guard', {timeout:120000},async t=>{
+  const env=tempRepo(t),script=join(env.root,'command.cjs'),data=join(env.repo,'data');
+  writeFileSync(script,cli.replace("let answer = 'ok';","let answer = 'ok'; if (prompt === '/outside') writeFileSync('outside.txt', 'outside');"));
+  mkdirSync(join(data,'org'),{recursive:true});writeFileSync(join(data,'org','org.json'),JSON.stringify({version:1,tenants:[{id:'tenant:main',name:'main',topCoordinator:{id:'role:top',kind:'top',agent:'claude'},teams:[{id:'team:web',name:'web',owns:['src/web'],container:false,members:[{id:'role:dev',kind:'worker',agent:'claude'}]}]}]}));
+  const {createHostRunner}=await import('../backend/host-runner.js');let queued=false;const results:boolean[]=[];
+  const host=createHostRunner({data:join(data,'teams'),folder:task=>task.folder!,providers:async()=>[{id:'claude-code',name:'Claude',file:process.execPath,args:[]}],
+    spawn:((file:string,args:string[],options:object)=>{const child=spawn(file,[script,...args],options),input=child.stdin!,end=input.end.bind(input);input.end=((text:string)=>{if(!queued){queued=true;host.command('task:outside_a','role:dev',{name:'outside',args:''},v=>{if(v.result)results.push(v.result.ok);});}return end(text);}) as typeof input.end;return child;}) as typeof spawn});
+  const ask:Ask=async(_who,_prompt,schema)=>({ok:true,value:'tasks' in (schema as {properties:object}).properties?{summary:'plan',coverage:[{request:'work',tasks:['task:a']}],tasks:[{id:'task:a',team:'team:web',title:'web',risk:'low',difficulty:'low',owns:['src/web/web.ts'],after:[],agents:[{role:'role:dev',prompt:'write'}]}]}:{summary:'done'}});
+  const co=createCoordinator({repo:env.repo,landing:env.landing,runner:fakeRunner().runner,host,readOrg,ask,approve:async()=>{throw Error('outside must be held before approval');},command:async()=>true});t.after(()=>co.close());
+  const result=await co.start({id:'goal:outside',tenant:'tenant:main',text:'work',check:['node','--test']});assert.deepEqual(results,[true]);assert.equal(result.status,'needs-user');assert.match(result.tasks[0].approval!.reason,/담당 밖/);assert.equal(env.git('status','--porcelain'),'');
+});
