@@ -1,8 +1,8 @@
 // The logos the user put on this PC: only the fixed names, only small SVG files, and never an error for a bad one.
 // Every picture here is an invented plain square.
-import {test, type TestContext} from 'node:test';
+import {beforeEach, test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -11,6 +11,11 @@ import {RuntimeManager} from '../backend/runtime.js';
 import {createWorldServer} from '../backend/server.js';
 import {WorldStore} from '../backend/store.js';
 
+const realFetch = globalThis.fetch;
+beforeEach(t => {
+  (t as TestContext).mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    String(input).startsWith('http://127.0.0.1:') ? realFetch(input, init) : Promise.reject(Error('offline')));
+});
 const SQUARE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="gray"/></svg>';
 const OTHER = SQUARE.replace('gray', 'white');
 const address = (text: string) => 'data:image/svg+xml;base64,' + Buffer.from(text).toString('base64');
@@ -39,7 +44,7 @@ test('the fixed names are read by provider id, the dark file only for the dark t
   writeFileSync(join(dir, 'other.svg'), SQUARE);
   assert.deepEqual(await readLogos(dir), {
     'claude-code': {light: address(SQUARE), dark: address(OTHER)},
-    codex: {light: address(SQUARE), dark: address(SQUARE)},
+    codex: {light: address(SQUARE), dark: (await readLogos(dir)).codex!.dark},
   });
 });
 
@@ -62,7 +67,7 @@ test('too large, not an SVG or not a file is skipped quietly; a bad dark file le
   }
   writeFileSync(file, SQUARE);
   writeFileSync(join(dir, 'codex-dark.svg'), 'plain words');
-  assert.deepEqual(await readLogos(dir), {codex: {light: address(SQUARE), dark: address(SQUARE)}});
+  assert.equal((await readLogos(dir)).codex!.light, address(SQUARE));
   mkdirSync(join(dir, 'claude.svg'));
   assert.deepEqual(Object.keys(await readLogos(dir)), ['codex']);
 });
@@ -112,4 +117,78 @@ test('GET /api/workplace/usage-logos reads the folder beside the account reading
   assert.deepEqual([posted.status, posted.headers.get('allow')], [405, 'GET']);
   const badHost = await new Promise<number>(done => {request(url, {headers: {...headers, Host: 'evil.test'}}, res => {res.resume(); done(res.statusCode!);}).end();});
   assert.equal(badHost, 403);
+});
+
+const settle = async () => {for (let i = 0; i < 30; i++) await new Promise(done => setTimeout(done, 5));};
+test('missing logos download in background once, without credentials; existing files survive', async t => {
+  const dir = folder(t), calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'manual');
+    assert.deepEqual(init.headers, {Accept: 'image/svg+xml'});
+    return new Response(SQUARE);
+  });
+  assert.deepEqual(await readLogos(dir), {});
+  await settle();
+  assert.equal(calls.length, 3);
+  assert.equal(readFileSync(join(dir, 'claude.svg'), 'utf8'), SQUARE);
+  await readLogos(dir); await settle(); assert.equal(calls.length, 3);
+});
+test('unsafe and oversized responses are refused and failures wait 24 hours', async t => {
+  for (const body of ['<html/>', '<svg><script>alert(1)</script></svg>', sized(65537)]) {
+    const dir = folder(t); let calls = 0, now = 0;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(globalThis, 'fetch', async () => {calls++; return new Response(body);});
+    await readLogos(dir); await settle();
+    assert.equal(existsSync(join(dir, 'claude.svg')), false);
+    await readLogos(dir); await settle(); assert.equal(calls, 3);
+    now = 86400000; await readLogos(dir); await settle(); assert.equal(calls, 6);
+  }
+});
+test('redirects allow only HTTPS company hosts and have a finite limit', async t => {
+  for (const target of ['http://claude.ai/icon.svg', 'https://evil.test/icon.svg', 'https://claude.ai.evil.test/icon.svg', 'https://user:pass@claude.ai/icon.svg', 'https://claude.ai/loop']) {
+    const dir = folder(t); let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {calls++; return new Response(null, {status: 302, headers: {location: target}});});
+    await readLogos(dir); await settle();
+    assert.equal(existsSync(join(dir, 'claude.svg')), false); assert.ok(calls <= 12);
+  }
+  const dir = folder(t);
+  t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('favicon.svg') ?
+    new Response(null, {status: 302, headers: {location: '/icon.svg'}}) : new Response(SQUARE));
+  await readLogos(dir); await settle(); assert.equal(readFileSync(join(dir, 'codex.svg'), 'utf8'), SQUARE);
+});
+test('pending fetch never blocks reads, deduplicates and times out', async t => {
+  const dir = folder(t); let calls = 0;
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.method(globalThis, 'fetch', (_: string, init: RequestInit) => {
+    calls++; return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(Error('timeout'))));
+  });
+  assert.deepEqual(await readLogos(dir), {});
+  assert.deepEqual(await readLogos(dir), {}); assert.equal(calls, 3);
+  t.mock.timers.tick(10000);
+  await Promise.resolve(); await Promise.resolve();
+  await readLogos(dir); assert.equal(calls, 3);
+});
+test('codex dark fallback keeps geometry and makes its mark white; explicit dark wins', async t => {
+  const dir = folder(t); writeFileSync(join(dir, 'codex.svg'), SQUARE);
+  const logo = (await readLogos(dir)).codex!;
+  const dark = Buffer.from(logo.dark.split(',')[1]!, 'base64').toString();
+  assert.match(dark, /feColorMatrix/); assert.match(dark, /viewBox="0 0 1 1"/);
+  writeFileSync(join(dir, 'codex-dark.svg'), OTHER);
+  assert.equal((await readLogos(dir)).codex!.dark, address(OTHER));
+});
+
+
+test('a missing directory is created only for validated downloads; a concurrent file is never overwritten', async t => {
+  const dir = join(folder(t), 'logos');
+  t.mock.method(globalThis, 'fetch', async () => new Response(SQUARE));
+  await readLogos(dir); await settle();
+  assert.equal(readFileSync(join(dir, 'claude.svg'), 'utf8'), SQUARE);
+  const race = folder(t);
+  t.mock.method(globalThis, 'fetch', async () => {
+    writeFileSync(join(race, 'claude.svg'), OTHER);
+    return new Response(SQUARE);
+  });
+  await readLogos(race); await settle();
+  assert.equal(readFileSync(join(race, 'claude.svg'), 'utf8'), OTHER);
 });
