@@ -103,6 +103,10 @@ for (const provider of PROVIDERS) test(`a saved ${provider} chat resumes as a pl
   plain(provider, call);
   assert.equal(call[2].cwd, env.root);
   assert.ok(call[1].includes(session) && call[1].includes(provider === 'claude-code' ? '--resume' : provider === 'codex' ? 'resume' : '--conversation'));
+  const args = call[1];
+  folderRule(provider === 'claude-code' ? args[args.indexOf('--append-system-prompt') + 1]!
+    : provider === 'codex' ? JSON.parse(args.find(a => a.startsWith('developer_instructions='))!.slice('developer_instructions='.length))
+    : (JSON.parse(env.written.join('')) as {message: {content: string}}).message.content);
 });
 
 for (const [name, event] of [

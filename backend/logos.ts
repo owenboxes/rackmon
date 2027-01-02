@@ -9,10 +9,27 @@ const NAMES: [ProviderId, string][] = [['claude-code', 'claude'], ['codex', 'cod
 const MOST = 64 * 1024;
 const SOURCES: Record<string, string> = {claude: 'https://claude.ai/favicon.svg', codex: 'https://openai.com/favicon.svg', antigravity: 'https://antigravity.google/favicon.svg'};
 const attempts = new Map<string, {pending: boolean; retry: number}>();
+const FRAGMENT = /^#[^"'<>()\s&\\]+$/;
+const SKIP_PAINT = new Set(['none', 'transparent', 'inherit', 'initial', 'unset']);
+
 function safe(bytes: Buffer): boolean {
   const text = bytes.toString('utf8');
-  return bytes.length <= MOST && svgRoot(text) &&
-    !/<(?:script|foreignObject|image|use|style|animate|set)\b|\bon\w+\s*=|(?:href|src)\s*=|url\s*\(|<!ENTITY/i.test(text);
+  if (bytes.length > MOST || !svgRoot(text)) return false;
+  if (/<(?:script|foreignObject|image|animate|set)\b|(?:^|[\s/])on[a-z]+\s*=|<!ENTITY|@import\b/i.test(text)) return false;
+  for (const match of text.matchAll(/(?:^|[\s/:])(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)) {
+    const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!FRAGMENT.test(value)) return false;
+  }
+  for (const match of text.matchAll(/\burl\s*\(/gi)) {
+    const rest = text.slice(match.index! + match[0].length);
+    const close = rest.indexOf(')');
+    if (close < 0) return false;
+    const inner = rest.slice(0, close).trim();
+    const unwrapped = (inner.startsWith('"') && inner.endsWith('"')) || (inner.startsWith("'") && inner.endsWith("'"))
+      ? inner.slice(1, -1).trim() : inner;
+    if (!FRAGMENT.test(unwrapped)) return false;
+  }
+  return true;
 }
 async function download(file: string, name: string): Promise<void> {
   const state = {pending: true, retry: Infinity};
@@ -56,8 +73,50 @@ async function download(file: string, name: string): Promise<void> {
   } catch { /* Keep the letter, including when another writer made the file. */ }
   finally {clearTimeout(timer); state.pending = false; state.retry = Date.now() + 86400000;}
 }
+function normColor(raw: string): string | undefined {
+  const c = raw.trim().toLowerCase().replace(/\s*!important$/, '');
+  if (!c || SKIP_PAINT.has(c)) return;
+  if (c === 'black') return '#000000';
+  if (c === 'white') return '#ffffff';
+  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + c[1] + c[1] + c[2] + c[2] + c[3] + c[3];
+  return c;
+}
+function monochromeSvg(text: string): boolean {
+  if (/prefers-color-scheme/i.test(text) || /<(?:linear|radial)Gradient\b/i.test(text)) return false;
+  const styles = [...text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)].map(m => m[1]!).join('\n');
+  const markup = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(defs|clipPath|mask|style|metadata|title|desc)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+  const shapes = [...markup.matchAll(/<(rect|path|circle|ellipse|polygon|polyline|line|use|text)\b([^>]*?)>/gi)];
+  const hasVisibleRect = shapes.some(([, tag, attrs]) =>
+    tag!.toLowerCase() === 'rect' && !/\bfill\s*=\s*["']\s*(?:none|transparent)\s*["']/i.test(attrs!));
+  if (hasVisibleRect && shapes.length > 1) return false;
+  const colors = new Set<string>();
+  const add = (value: string) => {
+    const color = normColor(value);
+    if (color) colors.add(color);
+  };
+  for (const match of markup.matchAll(/\b(?:fill|stroke)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const raw = (match[1] ?? match[2] ?? '').trim();
+    if (/^url\s*\(/i.test(raw)) return false;
+    add(raw);
+  }
+  const styleText = styles + '\n' + [...markup.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join('\n');
+  let cssPaint = false;
+  for (const [, value] of styleText.matchAll(/(?:^|[;{\s])(?:fill|stroke|background-color|background)\s*:\s*([^;}"']+)/gi)) {
+    cssPaint = true;
+    const raw = value!.trim();
+    if (/^url\s*\(/i.test(raw)) return false;
+    add(raw);
+  }
+  if (!cssPaint && !/<(?:svg|g)\b[^>]*\bfill\s*=/i.test(markup)) {
+    if (shapes.some(([, , attrs]) => !/\b(?:fill|stroke|class|style)\s*=/i.test(attrs!))) colors.add('#000000');
+  }
+  return colors.size <= 1;
+}
 function darkCodex(light: string): string {
   const text = Buffer.from(light.split(',')[1]!, 'base64').toString('utf8');
+  if (!monochromeSvg(text)) return light;
   const white = text.replace(/(<svg\b[^>]*>)([\s\S]*)(<\/svg\s*>)/, '$1<defs><filter id="aw-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0"/></filter></defs><g filter="url(#aw-white)">$2</g>$3');
   return 'data:image/svg+xml;base64,' + Buffer.from(white).toString('base64');
 }
@@ -81,7 +140,7 @@ async function picture(file: string): Promise<string | undefined> {
     const found = await lstat(file);
     if (!found.isFile() || found.size > MOST) return;
     const bytes = await readFile(file);
-    if (!safe(bytes)) return;
+    if (bytes.length > MOST || !svgRoot(bytes.toString('utf8'))) return;
     return 'data:image/svg+xml;base64,' + bytes.toString('base64');
   } catch {return;}
 }

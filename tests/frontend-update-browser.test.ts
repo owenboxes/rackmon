@@ -213,3 +213,103 @@ test('downloaded state with manual reason shows reason and "Open download page" 
   await toast(page).getByRole('button', {name: '받는 곳 열기', exact: true}).click();
   assert.equal(await page.evaluate(() => (window as unknown as {__upd: {downloads: number}}).__upd.downloads), 1);
 });
+
+test('install-failed shows bottom-right box once with "Download again" and "Later" and avoids active input (ko & en)', {skip}, async t => {
+  for (const lang of ['ko', 'en'] as const) {
+    const {page} = await open(t, {
+      lang,
+      hash: `#chat/${SAVED_CHAT}`,
+      state: {current: '1.0.0', automatic: true, phase: 'failed', code: 'install-failed', version: '1.2.0'},
+      width: 1280,
+      height: 800,
+    });
+    const retryLabel = lang === 'ko' ? '다시 받기' : 'Download again';
+    const laterLabel = lang === 'ko' ? '나중에' : 'Later';
+    const failedPattern = lang === 'ko' ? /설치하지 못/ : /Could not install/i;
+
+    await toast(page).waitFor();
+    const toastBox = await assertBottomRight(page);
+    assert.match(await toast(page).innerText(), failedPattern);
+    assert.match(await toast(page).innerText(), /1\.2\.0/);
+    await toast(page).getByRole('button', {name: retryLabel, exact: true}).waitFor();
+    await toast(page).getByRole('button', {name: laterLabel, exact: true}).waitFor();
+
+    // Positioning rule: does not cover the composer.
+    const compBox = (await page.locator('.chat.talking .comp').boundingBox())!;
+    assert.equal(overlaps(toastBox, compBox), false, `toast ${JSON.stringify(toastBox)} overlaps composer ${JSON.stringify(compBox)}`);
+
+    // "Later" dismisses once across screen switches until restart.
+    await toast(page).getByRole('button', {name: laterLabel, exact: true}).click();
+    await toast(page).waitFor({state: 'detached'});
+    for (const hash of ['#work', '#settings', '#chat']) {
+      await page.evaluate(next => {location.hash = next;}, hash);
+      await page.waitForTimeout(100);
+      assert.equal(await toast(page).count(), 0);
+    }
+
+    // Restart (reload) shows it again, and "Download again" triggers downloadUpdate.
+    await page.reload();
+    await toast(page).waitFor();
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        agentWorldDesktop: {downloadUpdate: () => Promise<MockState>};
+        __upd: {state: MockState};
+      };
+      const orig = win.agentWorldDesktop.downloadUpdate;
+      win.agentWorldDesktop.downloadUpdate = async () => {
+        await orig();
+        win.__upd.state = {...win.__upd.state, phase: 'downloading', progress: 0, code: undefined};
+        return {...win.__upd.state};
+      };
+    });
+    await toast(page).getByRole('button', {name: retryLabel, exact: true}).click();
+    await toast(page).waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => (window as unknown as {__upd: {downloads: number}}).__upd.downloads), 1);
+  }
+});
+
+test('install-failed with manual reason shows reason, "Open download page" and "Later" (ko & en)', {skip}, async t => {
+  for (const lang of ['ko', 'en'] as const) {
+    for (const manual of ['location', 'permission'] as const) {
+      const {page} = await open(t, {
+        lang,
+        hash: '#work',
+        state: {current: '1.0.0', automatic: true, phase: 'failed', code: 'install-failed', version: '1.2.0', manual},
+      });
+      await toast(page).waitFor();
+      await assertBottomRight(page);
+      const failedPattern = lang === 'ko' ? /설치하지 못/ : /Could not install/i;
+      const reason = lang === 'ko'
+        ? (manual === 'location' ? /응용 프로그램 폴더/ : /권한/)
+        : (manual === 'location' ? /Applications folder/ : /permission/i);
+      const text = await toast(page).innerText();
+      assert.match(text, failedPattern);
+      assert.match(text, reason);
+      const openLabel = lang === 'ko' ? '받는 곳 열기' : 'Open download page';
+      const retryLabel = lang === 'ko' ? '다시 받기' : 'Download again';
+      const laterLabel = lang === 'ko' ? '나중에' : 'Later';
+      assert.equal(await toast(page).getByRole('button', {name: retryLabel, exact: true}).count(), 0);
+      await toast(page).getByRole('button', {name: laterLabel, exact: true}).waitFor();
+      await toast(page).getByRole('button', {name: openLabel, exact: true}).click();
+      assert.equal(await page.evaluate(() => (window as unknown as {__upd: {downloads: number}}).__upd.downloads), 1);
+    }
+  }
+});
+
+test('other failure codes and non-desktop install-failed never show the update box', {skip}, async t => {
+  for (const code of ['check-failed', 'download-failed', 'file-invalid'] as const) {
+    const {page} = await open(t, {
+      hash: '#chat',
+      state: {current: '1.0.0', automatic: true, phase: 'failed', code, version: '1.2.0'},
+    });
+    await page.waitForTimeout(150);
+    assert.equal(await toast(page).count(), 0);
+  }
+  const {page} = await open(t, {
+    desktop: false,
+    hash: '#chat',
+    state: {current: '1.0.0', automatic: true, phase: 'failed', code: 'install-failed', version: '1.2.0'},
+  });
+  await page.waitForTimeout(150);
+  assert.equal(await toast(page).count(), 0);
+});

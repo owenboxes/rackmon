@@ -178,6 +178,88 @@ test('codex dark fallback keeps geometry and makes its mark white; explicit dark
   assert.equal((await readLogos(dir)).codex!.dark, address(OTHER));
 });
 
+test('downloaded SVGs allow internal style, use, clipPath, mask and url(#id) while blocking external and active content', async t => {
+  const internalSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24">' +
+    '<style>.mark{fill:url(#g1);}</style>' +
+    '<defs><linearGradient id="g1"><stop offset="0" stop-color="#111"/><stop offset="1" stop-color="#222"/></linearGradient>' +
+    '<clipPath id="c1"><rect width="24" height="24"/></clipPath>' +
+    '<mask id="m1"><rect width="24" height="24" fill="#fff"/></mask>' +
+    '<path id="p1" d="M2 2h20v20H2z"/></defs>' +
+    '<g clip-path="url(#c1)" mask="url(\'#m1\')"><use class="mark" href="#p1"/><use xlink:href="#p1"/></g></svg>';
+  const dir = folder(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(internalSvg));
+  await readLogos(dir); await settle();
+  assert.equal(readFileSync(join(dir, 'antigravity.svg'), 'utf8'), internalSvg);
+  const read = await readLogos(dir);
+  assert.equal(read.antigravity?.light, address(internalSvg));
+
+  const blocked = [
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="#a" width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect onclick="alert(1)" width="1" height="1"/></svg>',
+    '<!DOCTYPE svg [<!ENTITY xxe "bad">]><svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.test/a.svg#x"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="other.svg#x"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><use href="javascript:alert(1)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a src="https://evil.test/a"><rect width="1" height="1"/></a></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><use href=""/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.test/a.svg#x)" width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(\'other.svg#x\')" width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>.a{fill:url(data:image/svg+xml;base64,AA==)}</style><rect class="a"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url("https://evil.test/a.css");</style><rect width="1" height="1"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(#a);</style><rect width="1" height="1"/></svg>',
+  ];
+  for (const body of blocked) {
+    const out = folder(t);
+    t.mock.method(globalThis, 'fetch', async () => new Response(body));
+    await readLogos(out); await settle();
+    assert.equal(existsSync(join(out, 'claude.svg')), false, 'must block: ' + body);
+  }
+});
+
+test('user-placed local SVGs only check size and SVG root, keeping existing custom logos', async t => {
+  const dir = folder(t);
+  const custom = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">' +
+    '<defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs>' +
+    '<rect width="16" height="16" fill="url(#g)"/></svg>';
+  const withImage = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><image href="data:image/png;base64,AA==" width="16" height="16"/></svg>';
+  writeFileSync(join(dir, 'claude.svg'), custom);
+  writeFileSync(join(dir, 'antigravity.svg'), withImage);
+  const logos = await readLogos(dir);
+  assert.equal(logos['claude-code']?.light, address(custom));
+  assert.equal(logos.antigravity?.light, address(withImage));
+});
+
+test('codex dark theme keeps SVGs with prefers-color-scheme, background rect or multiple colors; monochrome marks turn white', async t => {
+  const mediaBg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+    '<style>.bg{fill:#000}.fg{fill:#fff}@media (prefers-color-scheme:dark){.bg{fill:#fff}.fg{fill:#000}}</style>' +
+    '<rect class="bg" width="32" height="32" rx="8"/><path class="fg" d="M8 8h16v16H8z"/></svg>';
+  const plainBg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+    '<rect width="32" height="32" rx="8" fill="#111"/><path d="M8 8h16v16H8z" fill="#fff"/></svg>';
+  const twoColor = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+    '<circle cx="16" cy="16" r="14" fill="#fff"/><path d="M8 8h16v16H8z" fill="#000"/></svg>';
+  const monoWithClip = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+    '<defs><clipPath id="c"><rect width="32" height="32"/></clipPath></defs>' +
+    '<g clip-path="url(#c)"><path d="M8 8h16v16H8z" fill="#000"/></g></svg>';
+
+  for (const [label, svg] of [['prefers-color-scheme', mediaBg], ['background rect', plainBg], ['two colors', twoColor]] as const) {
+    const dir = folder(t);
+    writeFileSync(join(dir, 'codex.svg'), svg);
+    const logo = (await readLogos(dir)).codex!;
+    assert.equal(logo.dark, logo.light, `${label} must stay unchanged in dark theme`);
+  }
+
+  const dir = folder(t);
+  writeFileSync(join(dir, 'codex.svg'), monoWithClip);
+  const logo = (await readLogos(dir)).codex!;
+  const dark = Buffer.from(logo.dark.split(',')[1]!, 'base64').toString();
+  assert.match(dark, /feColorMatrix/, 'monochrome mark with clipPath rect should still turn white');
+  assert.notEqual(logo.dark, logo.light);
+});
+
 
 test('a missing directory is created only for validated downloads; a concurrent file is never overwritten', async t => {
   const dir = join(folder(t), 'logos');
