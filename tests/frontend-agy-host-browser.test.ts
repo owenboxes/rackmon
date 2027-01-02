@@ -1,0 +1,71 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {chromium} from 'playwright-core';
+import {buildUi} from '../frontend/build.js';
+import {createClient} from '../frontend/core/client.js';
+import {startFakeApi,FAKE_PROJECT} from './fakes/app-api.js';
+import {agentRow,offered,openTeam,save,saveButton,setAi,settings} from './fakes/team-screen.js';
+
+test('0.5.0 saved container adviser loads and survives other edits; new AGY choices stay disabled',async t=>{
+ const dist=await mkdtemp(join(tmpdir(),'agy-legacy-ui-'));await buildUi(dist);
+ const fake=await startFakeApi({scenario:'working',staticRoot:dist}),browser=await chromium.launch({channel:'msedge'});
+ t.after(async()=>{await browser.close();await fake.close();await rm(dist,{recursive:true,force:true});});
+ const api=createClient({base:fake.url,headers:{origin:fake.url}}),params={id:FAKE_PROJECT};
+ const initial=await api.call('GET /api/projects/:id/org',{params});
+ const org=JSON.parse(await readFile('tests/fixtures/org-default-050.json','utf8'));
+ await api.call('PUT /api/projects/:id/org',{params,request:{org,revision:initial.revision}});
+ const page=await browser.newPage();await page.addInitScript(()=>localStorage.setItem('agent-world.lang','ko'));
+ await page.goto(fake.url+'/#build/'+FAKE_PROJECT);await openTeam(page,'개발 팀');
+ const adviser=agentRow(page,'검토');
+ await adviser.getByText('Antigravity는 컨테이너 팀에서 활동하지 않습니다. 변경하거나 제거할 수 있습니다.',{exact:true}).waitFor();
+ assert.ok((await offered(page,'구현 AI','agent')).find(o=>o.text.startsWith('Antigravity'))?.disabled);
+ assert.ok((await offered(page,'검토 AI','agent')).find(o=>o.text.startsWith('Antigravity'))?.disabled);
+ await settings(page).getByRole('textbox',{name:'팀 이름',exact:true}).fill('Renamed');
+ await save(page);
+ const saved=await api.call('GET /api/projects/:id/org',{params});
+ assert.equal(saved.org!.tenants[0]!.teams[0]!.name,'Renamed');
+ assert.deepEqual(saved.org!.tenants[0]!.teams[0]!.members,org.tenants[0].teams[0].members);
+ await settings(page).getByRole('switch',{name:'컨테이너에서 실행',exact:true}).click();
+ await page.getByRole('dialog',{name:'컨테이너를 끌까요?',exact:true}).getByRole('button',{name:'컨테이너 끄기',exact:true}).click();
+ await settings(page).getByRole('switch',{name:'컨테이너에서 실행',exact:true}).check();
+ assert.equal(await settings(page).getByRole('alert').count(),0);
+ assert.equal(await agentRow(page,'검토').count(),1);
+});
+test('AGY host worker, explicit text adviser and coordinator persist; enabling container keeps incompatible members visible',async t=>{
+ const dist=await mkdtemp(join(tmpdir(),'agy-role-ui-'));await buildUi(dist);
+ const fake=await startFakeApi({scenario:'working',staticRoot:dist}),browser=await chromium.launch({channel:'msedge'});
+ t.after(async()=>{await browser.close();await fake.close();await rm(dist,{recursive:true,force:true});});
+ const api=createClient({base:fake.url,headers:{origin:fake.url}}),params={id:FAKE_PROJECT};
+ const initial=await api.call('GET /api/projects/:id/org',{params}),org=initial.org!;
+ org.tenants[0]!.teams=[{id:'team:host',name:'Host',container:false,owns:['src'],members:[
+  {id:'role:writer',name:'Writer',kind:'worker',agent:'claude'},
+  {id:'role:reader',name:'Reader',kind:'advisor',agent:'antigravity'},
+ ]}];delete org.tenants[0]!.patch;
+ await api.call('PUT /api/projects/:id/org',{params,request:{org,revision:initial.revision}});
+ const page=await browser.newPage();await page.addInitScript(()=>localStorage.setItem('agent-world.lang','ko'));
+ await page.goto(fake.url+'/#build/'+FAKE_PROJECT);await openTeam(page,'Host');
+ assert.equal((await offered(page,'Writer AI','agent')).find(o=>o.text==='Antigravity')?.disabled,false);
+ await setAi(page,'Writer AI',{agent:'antigravity'});const writer=agentRow(page,'Writer');
+ await writer.getByRole('button',{name:'세부 설정',exact:true}).click();const text=writer.getByRole('switch',{name:'글로만 답하는 역할',exact:true});
+ assert.equal(await text.isChecked(),false);await text.check();assert.ok(await text.isChecked());await text.uncheck();
+ await save(page);let saved=await api.call('GET /api/projects/:id/org',{params});
+ assert.equal(saved.org!.tenants[0]!.teams[0]!.members.find(m=>m.id==='role:writer')!.kind,'worker');
+ assert.equal(saved.org!.tenants[0]!.teams[0]!.members.find(m=>m.id==='role:reader')!.kind,'advisor');
+ await settings(page).getByRole('switch',{name:'컨테이너에서 실행',exact:true}).check();
+ assert.ok(await saveButton(page).isDisabled());
+ assert.ok(await settings(page).getByRole('alert').filter({hasText:'Writer'}).count()>0);
+ assert.equal(await settings(page).getByRole('alert').filter({hasText:'Reader'}).count(),0);
+ await settings(page).getByRole('switch',{name:'컨테이너에서 실행',exact:true}).click();
+ await page.getByRole('dialog',{name:'컨테이너를 끌까요?',exact:true}).getByRole('button',{name:'컨테이너 끄기',exact:true}).click();
+ await writer.getByRole('switch',{name:'코디네이터로 지정',exact:true}).check();await save(page);
+ saved=await api.call('GET /api/projects/:id/org',{params});assert.equal(saved.org!.tenants[0]!.teams[0]!.coordinator!.agent,'antigravity');
+ await settings(page).getByRole('switch',{name:'컨테이너에서 실행',exact:true}).check();
+ assert.equal(await agentRow(page,'Writer').count(),1);assert.equal(await agentRow(page,'Reader').count(),1);
+ assert.ok(await saveButton(page).isDisabled());
+ assert.ok(await settings(page).getByRole('alert').filter({hasText:'Writer'}).count()>0);
+ const agy=(await offered(page,'Writer AI','agent')).find(o=>o.text.startsWith('Antigravity'));
+ assert.ok(agy?.disabled);assert.ok(agy!.text.includes('컨테이너 없는 팀'));
+});

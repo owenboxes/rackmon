@@ -122,7 +122,8 @@ test('choosing OpenCode and Copilot in containerless teams, excluded spots expla
   await excluded('최상위 코디네이터 AI', ['Claude', 'Antigravity'], '컨테이너 없는 작업자만');
   assert.equal(await settings(page).getByText(/컨테이너 없는 팀의 작업자로만/).count(), 0);
   await openTeam(page, 'web');
-  await excluded('web-1 AI', usual, '컨테이너를 끄면 사용');
+  await excluded('web-1 AI', ['Claude','Codex','Antigravity (Antigravity는 컨테이너 없는 팀에서만 쓸 수 있습니다.)'], '컨테이너를 끄면 사용');
+  assert.ok((await agents('web-1 AI')).find(o=>o.text.startsWith('Antigravity'))!.disabled);
   assert.equal(await settings(page).getByText(/컨테이너를 끈 팀에서만/).count(), 0);
   await openTeam(page, '개발(호스트)');
   await excluded('docs-lead AI', usual, '코디네이터 불가');

@@ -25,7 +25,7 @@ export const EXTRA_AGENTS = ['opencode', 'copilot'] as const;
 export type ExtraAgent = (typeof EXTRA_AGENTS)[number];
 export const isExtraAgent = (agent: Agent): agent is ExtraAgent => agent === 'opencode' || agent === 'copilot';
 export const isAdvisor = (member: Pick<Member, 'agent' | 'coord' | 'advisor'>): boolean =>
-  !member.coord && (member.agent === 'antigravity' || member.advisor === member.agent);
+  !member.coord && member.advisor === member.agent;
 export const canUseExtraAgent = (team: Pick<DraftTeam, 'container'>, member: Pick<Member, 'agent' | 'coord' | 'advisor'>): boolean =>
   !team.container && !member.coord && !isAdvisor(member);
 
@@ -81,7 +81,7 @@ export function presetDraft(preset: Preset, lang: Lang): DraftTeam[] {
   switch (preset) {
     case 'solo': return [draftTeam('work', l('작업 팀', 'Work team'), ['src', 'tests', 'docs'], [member('owner', 'claude', true)])];
     case 'base': return [draftTeam('dev', l('개발 팀', 'Dev team'), ['src', 'tests'],
-      [member('lead', 'claude', true), member('builder', 'codex'), member('reviewer', 'antigravity')])];
+      [member('lead', 'claude', true), member('builder', 'codex'), member('reviewer', 'claude')])];
     case 'web': return [
       draftTeam('screen', l('화면 팀', 'Screen team'), ['frontend'], [member('screen-lead', 'claude', true), member('screen-builder', 'claude')]),
       draftTeam('server', l('서버 팀', 'Server team'), ['backend', 'shared'], [member('server-lead', 'codex', true), member('server-builder', 'codex')])];
@@ -110,12 +110,12 @@ const change = (team: DraftTeam, at: string, patch: (old: Member) => Partial<Mem
 export const withAgent = <T extends Choice>(choice: T, agent: Agent): T =>
   agent === choice.agent ? choice : {...choice, agent, model: '', effort: ''};
 export const setAgent = (team: DraftTeam, at: string, agent: Agent) =>
-  change(team, at, old => ({...withAgent(old, agent), coord: old.coord && agent !== 'antigravity' && !isExtraAgent(agent)}));
+  change(team, at, old => ({...withAgent(old, agent), advisor:agent==='antigravity'&&old.agent!==agent?null:old.advisor, coord: old.coord && !(agent === 'antigravity'&&team.container) && !isExtraAgent(agent)}));
 
-/** A team has at most one coordinator, and never Antigravity, OpenCode or Copilot. */
+/** Antigravity can coordinate without a container; OpenCode and Copilot remain workers. */
 export function setCoordinator(team: DraftTeam, at: string, on: boolean): DraftTeam {
   const agent = team.members.find(m => m.key === at)?.agent;
-  if (on && (agent === 'antigravity' || (agent !== undefined && isExtraAgent(agent)))) return team;
+  if (on && (agent === 'antigravity'&&team.container || (agent !== undefined && isExtraAgent(agent)))) return team;
   return {...team, members: team.members.map(m => ({...m, coord: m.key === at ? on : m.coord && !on}))};
 }
 /** A slug no role on screen has, so the label shown before saving is the one shown after it. */
@@ -220,11 +220,11 @@ export function check(draft: Draft): Issue[] {
     if (!team.members.length) add(team.key, 'noAgent');
     else if (team.container && !leads.length) add(team.key, 'noCoordinator');
     // Without a coordinator someone has to change files, and an advisor does not.
-    else if (!leads.length && !team.members.some(m => m.agent !== 'antigravity' && m.advisor !== m.agent)) add(team.key, 'noWorker');
+    else if (!leads.length && !team.members.some(m => !isAdvisor(m))) add(team.key, 'noWorker');
     if (leads.length > 1) add(team.key, 'manyCoordinators');
     for (const m of team.members) {
-      if (m.coord && (m.agent === 'antigravity' || isExtraAgent(m.agent))) add(m.key, 'coordinatorAgent', AGENT_NAMES[m.agent]);
-      if (team.container && isExtraAgent(m.agent)) add(m.key, 'containerAgent', AGENT_NAMES[m.agent]);
+      if (m.coord && isExtraAgent(m.agent)) add(m.key, 'coordinatorAgent', AGENT_NAMES[m.agent]);
+      if (team.container && (isExtraAgent(m.agent)||m.agent==='antigravity'&&!isAdvisor(m))) add(m.key, 'containerAgent', AGENT_NAMES[m.agent]);
       if (badName(m.name)) add(m.key, 'badName');
     }
     const folders = parseFolders(team.folders);
@@ -253,10 +253,10 @@ export const patchIssues = (draft: Draft): PatchIssue[] =>
   isEmpty(draft.patch) ? [] : validatePatch(toPatch(draft.patch), patchTenant(draft));
 
 // ---- Saving
-const allowed = (kind: RoleKind, agent: Agent) =>
-  isExtraAgent(agent) ? kind === 'worker' : kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity';
+const allowed = (kind: RoleKind, agent: Agent, container?:boolean) =>
+  isExtraAgent(agent) ? kind === 'worker' : agent==='antigravity'&&kind!=='top'&&kind!=='advisor'&&container===true?false:kind === 'top' || kind === 'advisor' ? agent !== 'codex' : agent !== 'antigravity'||container===false;
 /** The saved role with what the draft says. An unchanged one stays the very same object. */
-function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K, to: TopDraft): Role<K> {
+function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K, to: TopDraft, container?:boolean): Role<K> {
   const name = to.name === (old?.name ?? '') ? old?.name : to.name.trim() || undefined;
   const {agent} = to, model = to.model || undefined, effort = to.effort || undefined;
   if (old && old.kind === kind && old.agent === agent && old.name === name && old.model === model && old.effort === effort) return old as Role<K>;
@@ -265,7 +265,7 @@ function roleWith<K extends RoleKind>(old: Role | undefined, id: string, kind: K
   delete next.model;
   delete next.effort;
   Object.assign(next, name && {name}, model && {model}, effort && {effort});
-  if (next.fallback) next.fallback = next.fallback.filter(other => other !== agent && !isExtraAgent(other) && allowed(kind, other));
+  if (next.fallback) next.fallback = next.fallback.filter(other => other !== agent && !isExtraAgent(other) && allowed(kind, other,container));
   return next;
 }
 
@@ -291,8 +291,8 @@ export function applyDraft(org: AppOrg | null, draft: Draft): AppOrg {
     const roles = old ? rolesOf(old) : [];
     const built = team.members.map(m => {
       const before = m.id === null ? undefined : roles.find(r => r.id === m.id);
-      const kind: RoleKind = m.coord ? 'team-coordinator' : m.agent === 'antigravity' || m.advisor === m.agent ? 'advisor' : 'worker';
-      return roleWith(before, m.id ?? mint('role', m.slug), kind, m);
+      const kind: RoleKind = m.coord ? 'team-coordinator' : isAdvisor(m) ? 'advisor' : 'worker';
+      return roleWith(before, m.id ?? mint('role', m.slug), kind, m,team.container);
     });
     const coordinator = built.find(r => r.kind === 'team-coordinator');
     const next = {...old, id: team.id ?? mint('team', team.slug), name: team.name === old?.name ? old.name : team.name.trim(),

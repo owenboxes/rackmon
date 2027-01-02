@@ -78,7 +78,8 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await sees(page, 'Antigravity: 이 컴퓨터에 설치되어 있지 않아 고를 수 없습니다.');
   await sees(page, '컨테이너 1개를 함께 돌리려면 빈 메모리가 약 10GB 필요합니다');
   const lead = await offered(page, '팀장 AI', 'agent');
-  assert.ok(lead.find(o => o.text === 'Antigravity (설치되지 않음)')!.disabled);
+  assert.ok(lead.find(o => o.text.startsWith('Antigravity'))!.disabled);
+  assert.ok(lead.find(o => o.text.startsWith('Antigravity'))!.text.includes('컨테이너 없는 팀'));
   await node(page, '코디네이터 설정').click();
   assert.deepEqual(texts(await offered(page, '최상위 코디네이터 AI', 'agent')), ['Claude', 'Antigravity (설치되지 않음)']);
   await openTeam(page, '개발 팀');
@@ -87,15 +88,15 @@ test('a new project: the standard team is offered, rules block saving, and a sav
   await page.locator('.tb-top .ai-settings-trigger').filter({hasText: /· 기본$/}).first().waitFor();
   assert.deepEqual(await page.locator('.tb-top .ai-setting-summary').evaluateAll(list =>
     list.filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)), []);
-  await agentRow(page, '검토').getByText('다른 AI를 고르거나 삭제하세요.', {exact: false}).waitFor();
+  await aiButton(page,'검토 AI').filter({hasText:'Claude'}).waitFor();
   const button = saveButton(page);
 
   // A container team without a coordinator cannot be saved.
   await agentRow(page, '팀장').getByRole('switch').uncheck();
   await sees(page, '컨테이너를 쓰는 팀은 Claude 또는 Codex 코디네이터가 필요합니다.');
   assert.ok(await button.isDisabled());
-  // Antigravity cannot be switched on.
-  assert.ok(await agentRow(page, '검토').getByRole('switch').isDisabled());
+  // The new standard reviewer is Claude and can coordinate; AGY remains disabled in the AI list above.
+  assert.ok(await agentRow(page, '검토').getByRole('switch').isEnabled());
   await agentRow(page, '구현').getByRole('switch').check();
   assert.ok(await button.isEnabled());
 

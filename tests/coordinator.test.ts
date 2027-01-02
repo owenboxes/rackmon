@@ -12,6 +12,7 @@ import {landingFolder, narrowedCheck, createCoordinator, type Approve, type Goal
 import {GOAL_MODELS, roleModel} from '../backend/top-agent.js';
 import {fakeRunner, tempRepo, type Script, type Verify, type Writes} from './fakes/goal-repo.js';
 import {readOrg} from '../backend/org-store.js';
+import type {HostTask} from '../backend/coordinator.js';
 import type {Ask} from '../backend/top-agent.js';
 
 const team = (name: string, agent = 'claude') => ({id: 'team:' + name, name, owns: ['src/' + name],
@@ -827,6 +828,18 @@ test('the planner is told what to do with a file outside every team, by the kind
   await both.co.start(goal);
   assert.match(both.top.prompts[0]!, /"담당 밖 파일: 경로"/);
   assert.doesNotMatch(both.top.prompts[0]!, /팀 구성 화면/);
+});
+
+test('AGY host coordinator keeps worker kinds and outside edits still wait for user approval',async t=>{
+ const org=hostOrg();org.tenants[0]!.teams[0]={id:'team:web',name:'web',owns:['src/web'],container:false,
+  coordinator:{id:'role:web-lead',kind:'team-coordinator',agent:'antigravity'},members:[{id:'role:web-worker',kind:'worker',agent:'antigravity'}]} as never;
+ const task=work('web','web');task.owns=['src/web'];task.agents.push({role:'role:web-worker',prompt:'파일을 고치세요.\n담당 밖 파일: README.md'});
+ let seen:HostTask|undefined;
+ const env=setup(t,{org,plans:[plan(task)],command:async()=>true,host:writingHost(task=>{seen=task;writeFileSync(join(task.folder!,'README.md'),'readme\nAGY outside\n');})});
+ const held=await env.co.start(goal);assert.equal(held.status,'needs-user',String(held.reason));
+ assert.equal(seen!.coordinator!.cli,'antigravity');assert.equal((seen!.coordinator as unknown as {kind:string}).kind,'team-coordinator');
+ assert.equal((seen!.agents[0] as unknown as {kind:string}).kind,'worker');assert.equal(env.read('README.md'),'readme\n');
+ const shown=await env.co.changes(goal.id,held.tasks[0]!.id);assert.match(shown.diff,/AGY outside/);
 });
 
 test('a host team changes a file outside its folders only after the user has seen the diff and approved', async t => {

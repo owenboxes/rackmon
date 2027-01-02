@@ -11,7 +11,7 @@ import {coordinatorTargets, lowerOf, setCoordinatorTeam, setUpper, topTeams, typ
 import {words as patchWords} from '../patch/words.js';
 import {Button, Failed, FolderButton, Select, Switch} from '../ui/index.js';
 import {AiChoice, type AgentEntry} from './ai-choice.js';
-import {addFolder, addMember, AGENT_NAMES, DEFAULT_GOAL_MODELS, isCodingTeam, isExtraAgent, localModelRow, parseFolders, pickedFolder, roleLabel,
+import {addFolder, addMember, AGENT_NAMES, DEFAULT_GOAL_MODELS, isAdvisor, isCodingTeam, isExtraAgent, localModelRow, parseFolders, pickedFolder, roleLabel,
   setAgent, setCoordinator, upperRefusal, type Draft, type DraftTeam, type Issue, type Member, type TopDraft} from './logic.js';
 import {words} from './words.js';
 
@@ -41,7 +41,7 @@ export function TeamPanel({team, draft, root, limits, ais, agents, errors, savin
     setRefused(picked.ok ? null : picked.reason === 'bad' ? t.badFolder(picked.folder) : picked.reason === 'whole' ? t.wholeFolder : t.outsideFolder);
     if (picked.ok) onChange({...team, folders: addFolder(team.folders, picked.folder)});
   }
-  const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)) : [];
+  const incompatible = team.container ? team.members.filter(m => isExtraAgent(m.agent)||m.agent==='antigravity'&&!isAdvisor(m)) : [];
   const {teams} = draft;
 
   return <>
@@ -117,8 +117,8 @@ function AgentRow({team, member, ais, agents, errors, saving, onChange, openMode
   const extra = isExtraAgent(member.agent), info = extra ? ais.info(member.agent) : undefined;
   const local = extra && (info?.models ?? (member.agent === 'opencode' ? 'local' : 'own')) === 'local';
   const meta = info ? [info.version ? `v${info.version}` : null, info.verdict === 'partial' ? t.verdictPartial : null].filter(Boolean).join(' · ') : '';
-  const coordDisabled = (member.agent === 'antigravity' || extra) && !member.coord;
-  const coordReason = coordDisabled ? (member.agent === 'antigravity' ? t.textOnly : t.coordinatorAgent(AGENT_NAMES[member.agent])) : undefined;
+  const coordDisabled = (member.agent === 'antigravity'&&team.container || extra) && !member.coord;
+  const coordReason = coordDisabled ? (member.agent === 'antigravity' ? t.agyNeedHost : t.coordinatorAgent(AGENT_NAMES[member.agent])) : undefined;
 
   return <div className="tb-agent" role="group" aria-label={label}>
     <div className="tb-agent-row">
@@ -144,16 +144,17 @@ function AgentRow({team, member, ais, agents, errors, saving, onChange, openMode
         }}>{shared.remove}</Button>
     </div>
     {local && <LocalNotes team={team} member={member} ais={ais} openModels={openModels} />}
-    {extra && <>
+    {(extra||member.agent==='antigravity'&&!member.coord) && <>
       <Button className="sm mute tm-more" aria-expanded={details} onClick={() => setDetails(!details)}>{t.details}</Button>
       {details && <div className="tm-details mute sm">
+        {member.agent==='antigravity'&&<Switch label={t.textRole} checked={isAdvisor(member)} onChange={on=>patch({advisor:on?'antigravity':null})} />}
         {meta && <span>{meta}</span>}
-        {!local && <span>{t.copilotCostUnknown}</span>}
-        <span>{local ? t.opencodeLimits : t.copilotLimits}</span>
+        {extra&&!local && <span>{t.copilotCostUnknown}</span>}
+        {extra&&<span>{local ? t.opencodeLimits : t.copilotLimits}</span>}
       </div>}
     </>}
     {ais.missing(member.agent) && <span className="note sm">{t.notHere}</span>}
-    {member.agent === 'antigravity' && <span className="mute sm">{t.textOnly}</span>}
+    {member.agent === 'antigravity'&&isAdvisor(member) && <span className="mute sm">{team.container ? t.agyContainerAdvisor : t.textOnly}</span>}
     {errors(member.key)}
   </div>;
 }

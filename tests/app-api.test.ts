@@ -200,15 +200,17 @@ test('team settings follow the real rules and the revision', async t => {
   for (const change of [
     (teams: AppTeam[]) => {delete teams[0]!.coordinator;},
     (teams: AppTeam[]) => {teams[0]!.coordinator!.agent = agent;},
-    (teams: AppTeam[]) => {teams[1]!.coordinator = {id: 'role:x', kind: 'team-coordinator', agent};},
+    (teams: AppTeam[]) => {teams[0]!.members[0]!.agent = agent;},
+    (teams: AppTeam[]) => {teams[0]!.coordinator!.fallback = [agent];},
+    (teams: AppTeam[]) => {teams[0]!.members[0]!.fallback = [agent];},
     (teams: AppTeam[]) => {teams[1]!.container = true;},
     (teams: AppTeam[]) => {(teams[1] as {container: unknown}).container = 'no';},
     (_: AppTeam[], org: AppOrg) => {org.tenants[0]!.topCoordinator.agent = 'codex';},
   ]) await refused(400, 'ORG_INVALID', 'PUT /api/projects/:id/org', edit(change));
   assert.deepEqual(await call('GET /api/projects/:id/org', {id}), before);
 
-  // A host team may name a coordinator or not, and a container team may be coordinated by Codex.
-  const sent = edit(teams => {teams[0]!.coordinator!.agent = 'codex'; teams[1]!.coordinator = {id: 'role:docs-lead', kind: 'team-coordinator', agent: 'claude'};});
+  // A host team may use an AGY coordinator, and a container team may be coordinated by Codex.
+  const sent = edit(teams => {teams[0]!.coordinator!.agent = 'codex'; teams[1]!.coordinator = {id: 'role:docs-lead', kind: 'team-coordinator', agent: 'antigravity'};});
   const saved = await call('PUT /api/projects/:id/org', {id}, sent.body);
   assert.notEqual(saved.revision, before.revision);
   await event({type: 'org', project: id});

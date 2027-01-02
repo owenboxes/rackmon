@@ -67,7 +67,7 @@ export type EffectiveLimit = {state: 'set' | 'default'; value: number}
   | {state: 'released' | 'undecided'; value: null};
 export interface OrgIssue {path: string; message: string}
 
-export function allowed(kind: unknown, agent: unknown): {ok: true} | {ok: false; reason: string};
+export function allowed(kind: unknown, agent: unknown, context?: {container?: boolean}): {ok: true} | {ok: false; reason: string};
 export function validateOrg(value: unknown): {ok: boolean; errors: OrgIssue[]; warnings: OrgIssue[]};
 export function relationsOf(org: Org): [string, Relation, string][];
 export function effectiveLimits(org: Pick<Org, 'tenants'>, teamId: string): Record<TeamLimit | 'teamsRunning', EffectiveLimit>;

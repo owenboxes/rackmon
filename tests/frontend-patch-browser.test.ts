@@ -832,9 +832,9 @@ test('review and a team below together, a preset over them, and a reviewer the t
   await shot(page, '13-both-down');
   await direction(page, '가로');
 
-  // The team takes the reviewer's AI: the review is marked and the way to it is in the list.
-  await openTeam(page, 'web');
-  await setAi(page, 'web-1 AI', {agent: 'antigravity'});
+  // The reviewer takes a model used by the team: the review is marked and the way to it is in the list.
+  await box(page, '검토 설정').click();
+  await setAi(page, '검토 AI', {agent: 'claude', model:'claude-opus-5-6'});
   assert.ok(await page.locator('.fl-box.review.bad').count() > 0);
   assert.ok(await saveButton(page).isDisabled());
   await shot(page, '13-both-violation');
@@ -842,9 +842,8 @@ test('review and a team below together, a preset over them, and a reviewer the t
   assert.equal(await issues(page).getByRole('button').filter({hasText: '검토자'}).count(), 1);
   await issues(page).getByRole('button').filter({hasText: '검토자'}).click();
   assert.equal(await heading(page), '검토');
-  await aiButton(page, '검토 AI').filter({hasText: 'Antigravity'}).waitFor();
-  await openTeam(page, 'web');
-  await setAi(page, 'web-1 AI', {agent: 'codex'});
+  await aiButton(page, '검토 AI').filter({hasText: 'Claude'}).waitFor();
+  await setAi(page, '검토 AI', {agent: 'antigravity'});
   const left = await issues(page).count() ? await issues(page).innerText() : '';
   assert.equal(left, '');
   await save(page);
@@ -967,8 +966,8 @@ test('review and a team below at phone width and in English with dark colours', 
   await page.getByText('Sent back ×2').waitFor();
   await shot(page, '16-english');
   // A broken rule of a review reads in English too.
-  await openTeam(page, 'web', 'en');
-  await setAi(page, 'web-1 AI', {agent: 'antigravity'}, 'en');
+  await box(page, 'Review settings').click();
+  await setAi(page, 'Reviewing AI', {agent:'claude',model:'claude-opus-5-6'}, 'en');
   await korean('[data-screen=team]');
   assert.ok(await page.locator('.fl-box.review.bad').count() > 0);
   await openTeam(page, 'docs', 'en');
@@ -976,7 +975,7 @@ test('review and a team below at phone width and in English with dark colours', 
   await korean('.tb-list');
 });
 
-test('every preset takes a review; the standard team by another model, and the same model says whose it is', {skip}, async t => {
+test('every preset takes a review; the standard team by another AI, and the same model says whose it is', {skip}, async t => {
   const {page, saved} = await open(t);
   await page.locator('.fl-map').waitFor();
   const dialog = page.getByRole('dialog');
@@ -992,15 +991,15 @@ test('every preset takes a review; the standard team by another model, and the s
     await page.locator('.tb-flow h2').click();
   }
 
-  // The standard team uses all three AIs: the reviewer is Claude with a model of its own.
+  // The new standard team leaves AGY available; a saved older team using all three AIs still has model alternatives.
   await add(page, '검토');
   assert.equal(await heading(page), '검토');
-  await aiButton(page, '검토 AI').filter({hasText: 'Sonnet 5.6'}).waitFor();
+  await aiButton(page, '검토 AI').filter({hasText: 'Antigravity'}).waitFor();
   assert.equal(await page.locator('.fl-box.review.bad, [data-same-model]').count(), 0);
   await shot(page, '17-base-review');
-  await setAi(page, '검토 AI', {model: 'claude-opus-5-6'});
+  await setAi(page, '검토 AI', {agent:'claude',model: 'claude-opus-5-6'});
   const note = settings(page).locator('[data-same-model]');
-  assert.match(await note.innerText(), /^같은 모델로 보는 에이전트: 개발 팀 · [^,]+ \(claude-opus-5-6\)\. 다른 AI나 다른 모델을 고르세요\.$/);
+  assert.equal(await note.innerText(), '같은 모델로 보는 에이전트: 개발 팀 · 팀장 (claude-opus-5-6), 개발 팀 · 검토 (claude-opus-5-6). 다른 AI나 다른 모델을 고르세요.');
   assert.ok(await saveButton(page).isDisabled());
   assert.deepEqual(await fits(page), []);
   await shot(page, '17-base-same-model');

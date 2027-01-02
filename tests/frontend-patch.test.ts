@@ -1,6 +1,7 @@
 // The flow of the work: editing it, and saving it with the teams without losing any of it.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import type {AppOrg} from '../shared/app-api.js';
 import {validateOrg, type Org} from '../shared/org.mjs';
 import {coordinatorTeams, resolvePatch, sameModel, validatePatch} from '../shared/patch.mjs';
@@ -20,6 +21,7 @@ const saved = (patch?: Wiring): AppOrg => ({version: 1, tenants: [{id: 'tenant:m
 const easy = () => easyWiring('team:dev', 'ko');
 const valid = (org: AppOrg) => assert.deepEqual(validateOrg(org as Org).errors, []);
 const teamKeys = (draft: Draft) => draft.teams.map(t => t.key);
+const legacyBase = () => readDraft(JSON.parse(readFileSync('tests/fixtures/org-default-050.json','utf8'))).teams;
 
 test('an ordinary team save keeps the wiring as it was', () => {
   const org = saved(easy()), draft = readDraft(org);
@@ -312,8 +314,8 @@ test('the reviewer first chosen is another AI than the teams use, one the rules 
   const candidates = [{agent: 'antigravity' as const, model: ''}, {agent: 'claude' as const, model: ''}, {agent: 'opencode' as const, model: 'qwen3.5:9b'}];
   const draft = readDraft(led());
   assert.deepEqual(pickReviewer(draft, T, candidates), candidates[0]);
-  // The standard setup uses claude, codex and antigravity without models, which leaves the model of this PC.
-  const base = {...draft, teams: presetDraft('base', 'ko'), patch: emptyWiring()};
+  // The saved 0.5.0 standard setup uses all three AIs, which leaves the model of this PC.
+  const base = {...draft, teams: legacyBase(), patch: emptyWiring()};
   assert.deepEqual(pickReviewer(base, base.teams.map(t => t.key), candidates), candidates[2]);
   assert.equal(pickReviewer(base, base.teams.map(t => t.key), candidates.slice(0, 2)), null);
 });
@@ -329,11 +331,11 @@ function firstReviewer(teams: Draft['teams'], more: Partial<Parameters<typeof re
 
 test('every preset gets a reviewer: an AI it does not use, or else another named model of one it does', () => {
   assert.deepEqual(Object.fromEntries(PRESETS.map(preset => [preset, firstReviewer(presetDraft(preset, 'ko'))])),
-    {solo: 'antigravity', base: 'claude claude-sonnet-5-6', web: 'antigravity', write: 'claude claude-sonnet-5-6', own: 'antigravity'});
+    {solo: 'antigravity', base: 'antigravity', web: 'antigravity', write: 'claude claude-sonnet-5-6', own: 'antigravity'});
 });
 
 test('the reviewer first chosen avoids what the teams run, and a model of this PC comes last', () => {
-  const base = presetDraft('base', 'ko');
+  const base = legacyBase();
   const offered = reviewerCandidates({used: base.flatMap(t => t.members), catalog: CATALOG, local: ['qwen3.5:9b']});
   // A bare alias names no model, and Haiku is the last of Claude's.
   assert.ok(!offered.some(c => c.agent === 'claude' && !c.model.startsWith('claude-')));
@@ -342,7 +344,7 @@ test('the reviewer first chosen avoids what the teams run, and a model of this P
   assert.deepEqual(offered.at(-1), {agent: 'opencode', model: 'qwen3.5:9b'});
   assert.equal(offered.filter(c => c.agent === 'opencode').length, 1);
   // A team on Sonnet is reviewed by the current Opus.
-  const onSonnet = presetDraft('base', 'ko');
+  const onSonnet = legacyBase();
   onSonnet[0]!.members[0]!.model = 'claude-sonnet-5-6';
   onSonnet[0]!.members[1] = {...onSonnet[0]!.members[1]!, agent: 'claude', model: 'claude-sonnet-5-6'};
   assert.equal(firstReviewer(onSonnet), 'claude claude-opus-5-6');

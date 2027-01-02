@@ -140,6 +140,27 @@ test('a per-task check can only narrow the goal check to files', () => {
     assert.throws(() => narrow(bad), /check/);
 });
 
+test('0.5.0 saved default container team starts a goal and never assigns its Antigravity adviser', async t => {
+  const task = {id:'task:dev',team:'team:dev',title:'Edit',risk:'low',difficulty:'low',owns:['src/value.mjs'],after:[],
+    agents:[{role:'role:lead',prompt:'Coordinate'},{role:'role:builder',prompt:'Edit'}]};
+  const f = await fixture(t,{tasks:[task],files:()=>['src/value.mjs']});
+  const json = await readFile('tests/fixtures/org-default-050.json','utf8');
+  await writeFile(join(f.repo,'data/org/org.json'),json);
+  const id = await f.start(), result = await f.settled(id,'done');
+  assert.equal(result.status,'done');
+  const loaded = await f.call('GET','/api/org');
+  assert.equal(loaded.status,200);
+  assert.deepEqual(loaded.body.org,JSON.parse(json));
+  assert.equal(loaded.body.warnings.length,1);
+  const changed = structuredClone(loaded.body.org); changed.tenants[0].teams[0].name = 'Renamed';
+  assert.equal((await f.call('PUT','/api/org',{org:changed,revision:loaded.body.revision})).status,200);
+  assert.equal(f.fake.runs.length,1);
+  assert.deepEqual(f.fake.runs[0]!.task.agents.map((a: {role:string})=>a.role),['role:lead','role:builder']);
+  assert.ok(f.fake.asked.filter(who=>who.role==='role:reviewer').every(who=>who.properties.includes('decision')),
+    'the existing text-only peer approval is unchanged; the adviser is never assigned a task');
+  assert.deepEqual((await f.call('GET','/api/org')).body.org.tenants[0].teams[0].members,JSON.parse(json).tenants[0].teams[0].members);
+});
+
 test('goal view exposes the saved wiring and rule route', async t => {
   const f = await fixture(t, {tasks: [work('price')]});
   const org: any = organisation();
