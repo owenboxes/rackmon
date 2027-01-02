@@ -150,6 +150,7 @@ type Options = {
   commandResult?:(value:{ok:boolean;text:string})=>void;
   budgetExceeded?:()=>void;
   maxBudgetUsd?:number;
+  gracefulExit?:(normal:boolean)=>void;
 };
 
 const save = '한도의 80%에 도달했습니다. 작업을 저장하고 정리한 뒤 인계 메모를 작성하세요.';
@@ -193,12 +194,14 @@ export function runCli(o: Options) {
   return new Promise<boolean>(resolve => {
     let ended = false, buffer = '', session = o.session ?? (claude ? o.initial : undefined), model = o.model, turn = '', ready = false;
     let resetAt: number | undefined,answer='',fallback='',compact:string|undefined,protocolOk=false;
+    let awaitingExit=false,resultOk=false,exitTimer:ReturnType<typeof setTimeout>|undefined;
     const initialize=randomUUID();
     let messageId = 100;
     const messages = new Map<number, (ok: boolean) => void>();
     const finish = (ok = false) => {
       if (ended) return;
       ended = true;
+      clearTimeout(exitTimer);
       for (const done of messages.values()) done(false);
       messages.clear();
       o.signal.removeEventListener('abort', abort);
@@ -208,8 +211,9 @@ export function runCli(o: Options) {
       else resolve(passed);
     };
     const abort = () => finish();
+    const broken=()=>finish(awaitingExit&&!o.command?resultOk:false);
     const send = (data: unknown) => {
-      if (!ended) child.stdin.write(JSON.stringify(data)+'\n');
+      if (!ended&&!awaitingExit) child.stdin.write(JSON.stringify(data)+'\n');
     };
     function identify(id: unknown, actual: unknown) {
       if (!identifier(id) || (session && session !== id)) throw Error();
@@ -221,7 +225,7 @@ export function runCli(o: Options) {
     const user = (content: string) => send({type: 'user', message: {role: 'user', content}});
     let current: {id: string; model: string; usage: Usage} | undefined;
     function receiveClaude(m: Row) {
-      if (m.session_id && session && m.session_id !== session) return finish();
+      if (m.session_id && session && m.session_id !== session) {if(!awaitingExit)finish();return;}
       if (o.activity) {
         const content = row(m.message).content;
         if (Array.isArray(content)) for (const value of content) {
@@ -235,6 +239,7 @@ export function runCli(o: Options) {
           toolEnd(denied.tool_use_id, true, true);
         }
       }
+      if(awaitingExit)return;
       if (m.type === 'system' && m.subtype === 'init') identify(m.session_id, m.model);
       if(m.type==='control_response'){const response=row(m.response);if((response.request_id===initialize||m.request_id===initialize)&&response.subtype==='success'&&Array.isArray(row(response.response).commands))o.commands?.(commandList(row(response.response).commands));}
       if(o.command&&m.type==='assistant')for(const part of Array.isArray(row(m.message).content)?row(m.message).content as unknown[]:[]){const value=row(part);if(value.type==='text'&&typeof value.text==='string')answer=(answer+value.text).slice(-32768);}
@@ -283,10 +288,16 @@ export function runCli(o: Options) {
         if(typeof m.result==='string')fallback=m.result.slice(-32768);
         if(/max_budget|budget_exceeded/.test(String(m.subtype)))o.budgetExceeded?.();
         protocolOk=m.session_id===session&&m.subtype==='success'&&m.is_error===false;
+        resultOk=m.session_id===session&&m.is_error===false;
         if (m.usage && m.session_id === session) o.finalUsage(normalizeUsage('claude', [{id: 'result', usage: m.usage}]));
         const size = row(row(m.modelUsage)[model]).contextWindow;
         if (count(size) && size>0) o.window(model, size);
-        if(o.command)child.stdin.end();else finish(m.session_id === session && m.is_error === false);
+        if(ended)return;
+        // Freeze the first result while Claude saves its cumulative counters on normal exit.
+        // A forced cleanup must not turn the already confirmed ordinary turn into a failure.
+        awaitingExit=true;
+        exitTimer=setTimeout(()=>finish(o.command?false:resultOk),5000);
+        child.stdin.end();
       }
     }
     function receiveCodex(m: Row) {
@@ -349,28 +360,30 @@ export function runCli(o: Options) {
         o.answer?.(row(p.item).text as string);
       } else if (m.method && m.id !== undefined) send({id: m.id, error: {code: -32601, message: '지원하지 않습니다.'}});
     }
-    child.once('error', abort).once('close', code=>o.command?finish(code===0&&protocolOk):abort());
-    child.stdin.on('error', abort);
-    child.stderr.on('error', abort).resume();
-    child.stdout.setEncoding('utf8').on('error', abort).on('data', (chunk: string) => {
+    child.once('error', broken).once('close', code=>{
+      if(claude&&awaitingExit&&!ended){o.gracefulExit?.(code===0);finish(o.command?code===0&&protocolOk:resultOk);}else abort();
+    });
+    child.stdin.on('error', broken);
+    child.stderr.on('error', broken).resume();
+    child.stdout.setEncoding('utf8').on('error', broken).on('data', (chunk: string) => {
       if (ended) return;
       try {
         buffer += chunk;
-        if (buffer.length > 8*1024*1024) return finish();
+        if (buffer.length > 8*1024*1024) return broken();
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop()!;
         for (const line of lines) {
           if (ended) break;
           if (line.trim()) (claude ? receiveClaude : receiveCodex)(row(JSON.parse(line)));
         }
-      } catch { finish(); }
+      } catch { broken(); }
     });
     o.signal.addEventListener('abort', abort, {once: true});
     if (o.signal.aborted) return abort();
     if(!o.command)o.warning(() => claude ? user(save) : turn && send({id: 4, method: 'turn/steer',
       params: {threadId: session, expectedTurnId: turn, input: input(save)}}));
     if(!o.command)o.message?.(text => {
-      if (ended || !ready || (!claude && !turn)) return Promise.resolve(false);
+      if (ended || awaitingExit || !ready || (!claude && !turn)) return Promise.resolve(false);
       if (claude) {user(text); return Promise.resolve(true);}
       return new Promise<boolean>(resolve => {
         const id = ++messageId;

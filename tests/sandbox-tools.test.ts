@@ -19,6 +19,7 @@ function fixture(t: test.TestContext, missing?: string) {
   const data = Buffer.from([0, 255, 13, 10]);
   const hash = createHash('sha256').update(data).digest('hex');
   let fail = false;
+  let during=async(_image:string)=>{};
   function exec(name: string, args: string[]) {
     const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
     const child = Object.assign(new EventEmitter(), {stdin, stdout, stderr, kill: () => true});
@@ -34,13 +35,27 @@ function fixture(t: test.TestContext, missing?: string) {
   const box = {
     async prepare<T>(image: 'shell' | 'codex' | 'claude', fn: (name: string) => Promise<T>) {
       images.push(image);
+      await during(image);
       return fn(image);
     },
     execRoot: exec, exec,
   };
   const tools = new SandboxTools(dir, box);
-  return {dir, tools, images, installs, commands, data, hash, stop(value: boolean) { fail = value; }};
+  return {dir, tools, images, installs, commands, data, hash, stop(value: boolean) { fail = value; },during(fn:(image:string)=>Promise<void>){during=fn;}};
 }
+test('B090 uncached preparation broadcasts stages to all waiters and cached preparation is silent',async t=>{
+  const f=fixture(t),first:(number|null)[]=[],second:(number|null)[]=[];let entered!:()=>void,release!:()=>void;
+  const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);f.during(async image=>{if(image==='claude'){entered();await gate;}});
+  const off=(f.tools as any).onPrepare((stage:number|null)=>first.push(stage));
+  const done=f.tools.prepare(f.dir);await ready;const offSecond=(f.tools as any).onPrepare((stage:number|null)=>second.push(stage));
+  try{assert.deepEqual(first,[1,2]);assert.deepEqual(second,[2]);}finally{release();await done;off();offSecond();}
+  assert.deepEqual(first,[1,2,3,null]);assert.deepEqual(second,[2,3,null]);
+  const cached:(number|null)[]=[];const offCached=(f.tools as any).onPrepare((stage:number|null)=>cached.push(stage));await f.tools.prepare(f.dir);offCached();assert.deepEqual(cached,[]);
+});
+test('B090 a failed build clears its preparation stage',async t=>{
+  const f=fixture(t),stages:(number|null)[]=[];f.stop(true);const off=(f.tools as any).onPrepare((stage:number|null)=>stages.push(stage));
+  await assert.rejects(f.tools.prepare(f.dir));off();assert.deepEqual(stages,[1,null]);
+});
 
 test('only fresh images supply binaries, same lock reuses validated cache', async t => {
   const {dir, tools, images, installs, data, hash} = fixture(t);

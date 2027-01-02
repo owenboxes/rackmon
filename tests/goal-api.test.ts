@@ -139,6 +139,15 @@ test('a per-task check can only narrow the goal check to files', () => {
   for (const bad of ['node --test', ['true'], ['node'], ['node', '--test', '--help'], ['node', '--test', 'src/price/../x'], ['sh', '-c', 'exit 0']])
     assert.throws(() => narrow(bad), /check/);
 });
+test('B090 container preparation reason is exposed as the running task reason and then cleared',async t=>{
+  let release!:()=>void;const gate=new Promise<void>(r=>release=r),reason='컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (2/3)';
+  const f=await fixture(t,{tasks:[work('price')],script:async()=>{await gate;return {};}});
+  try{const id=await f.start();for(let i=0;i<1000&&!f.fake.runs.length;i++)await delay(10);const task=f.fake.runs[0].task.id;f.fake.states.get(task).reason=reason;
+    let shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].status,'running');assert.equal(shown.body.tasks[0].reason,reason);
+    delete f.fake.states.get(task).reason;shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].reason,null);
+    f.fake.states.get(task).reason=reason;await f.call('POST',`/api/goals/${id}/stop`,{});shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].status,'stopped');assert.equal(shown.body.tasks[0].reason,null);
+  }finally{release();}
+});
 
 test('commands route returns an empty container list and rejects command orders without history',async t=>{
   let release!:()=>void;const gate=new Promise<void>(r=>release=r);
