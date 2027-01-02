@@ -24,7 +24,26 @@ const LOADED: Record<string, number> = {'granite4.2:3b': 5e9, 'ornith-1.5:9b': 7
 const SYSTEM_MEMORY = 4e9, DISK_RESERVE = 3e9;
 
 export class ModelError extends Error {constructor(readonly status: number, readonly code: ErrorCode, message: string) {super(message);}}
-export type Gpu = {name: string; total: number; free: number};
+export type Gpu = NonNullable<ModelsView['pc']['gpu']>;
+type Command = (file: string, args: string[]) => Promise<string>;
+const command: Command = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, {timeout: 5000, windowsHide: true}, (error, out) => error ? reject(error) : resolve(String(out)));
+});
+async function readMacGpu(run: Command): Promise<Gpu | null> {
+  try {
+    const [chip, memory, displays] = await Promise.all([run('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string']),
+      run('/usr/sbin/sysctl', ['-n', 'hw.memsize']), run('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json'])]);
+    const display = JSON.parse(displays).SPDisplaysDataType?.[0];
+    if (!/^Apple\b/i.test(chip.trim())) return typeof display?.sppci_model === 'string'
+      ? {name: display.sppci_model, total: 0, free: 0} : null;
+    const bytes = Number(memory);
+    if (!Number.isFinite(bytes) || bytes <= 0) return null;
+    const wired = Number(await run('/usr/sbin/sysctl', ['-n', 'iogpu.wired_limit_mb']).catch(() => '0'));
+    const total = Number.isFinite(wired) && wired > 0 ? wired * 1048576 : bytes * (bytes <= 36 * 1073741824 ? 2 / 3 : 3 / 4);
+    const cores = Number(display?.sppci_cores);
+    return {name: chip.trim(), total, free: total, shared: true, ...(Number.isInteger(cores) && cores > 0 ? {cores} : {})};
+  } catch {return null;}
+}
 
 // ---- Names
 const NAME = /^(?:(?:hf\.co|huggingface\.co)\/[a-z0-9][\w.-]*\/|[a-z0-9][\w-]*\/)?[a-z0-9][\w.-]*(?::[a-z0-9][\w.-]*)?$/i;
@@ -159,11 +178,12 @@ async function freeDisk(): Promise<number | null> {
 }
 
 // ---- Fit and recommendations
-export function fitOf(need: number | null, gpu: {free: number} | null, memory: number): Fit {
+export function fitOf(need: number | null, gpu: {free: number; shared?: true} | null, memory: number): Fit {
   if (need === null) return 'unknown';
   const spare = Math.max(0, memory - SYSTEM_MEMORY);
   if (!gpu) return need <= spare ? 'slow' : 'hard';
   if (need <= gpu.free) return 'good';
+  if (gpu.shared) return 'hard';
   if (need > gpu.free + spare) return 'hard';
   return need <= gpu.free * 1.5 ? 'fair' : 'slow';
 }
@@ -211,6 +231,7 @@ export interface LocalModelOptions {
   gpu?: () => Promise<Gpu | null>; memory?: () => number; freeMemory?: () => number | null; diskFree?: () => Promise<number | null>;
   installed?: (server: 'ollama' | 'lmstudio') => boolean;
   platform?: NodeJS.Platform;
+  command?: Command;
 }
 type Saved = {name: string; state: DownloadView['state']; done: number; total: number | null; reason: string | null};
 type State = {downloads: Record<string, Saved>; measured: Record<string, {digest: string; size: number | null; view: Measured}>};
@@ -231,7 +252,7 @@ export function createLocalModels(options: LocalModelOptions) {
   const {data, ollama = OLLAMA, lmstudio = LMSTUDIO, memory = totalmem, organisations = () => [], busy = () => 0,
     installed = installedServer, huggingFace = HUGGING_FACE} = options;
   const room: Room = {gpu: options.gpu, freeMemory: options.freeMemory, platform: options.platform};
-  const gpu = short(3000, options.gpu ?? readGpu), disk = options.diskFree ?? freeDisk;
+  const gpu = short(3000, options.gpu ?? (() => (options.platform ?? process.platform) === 'darwin' ? readMacGpu(options.command ?? command) : readGpu())), disk = options.diskFree ?? freeDisk;
   const stateFile = join(data, 'state.json'), likesFile = join(data, 'likes.json');
   const closing = new AbortController(), deleting = new Set<string>(), testErrors = new Map<string, string>();
   const shows = new Map<string, Shown>();
@@ -306,7 +327,7 @@ export function createLocalModels(options: LocalModelOptions) {
       cachedRoles(), readJson<Likes>(likesFile, {checkedAt: 0, likes: {}})]);
     // Memory held by a model that is loaded now is given back when another one is loaded.
     const held = server.loaded.reduce((sum, m) => sum + (m.size_vram ?? 0), 0);
-    const pcGpu = card && {name: card.name, total: card.total, free: Math.min(card.total, card.free + held)};
+    const pcGpu = card && {...card, free: Math.min(card.total, card.free + held)};
     const have = new Map(server.models.map(m => [keyOf(m.tag.name), m]));
     const row = (id: string): ModelRow => {
       const key = keyOf(id), info = listed(key) ?? null, model = have.get(key);
@@ -320,7 +341,7 @@ export function createLocalModels(options: LocalModelOptions) {
       return {id: model?.tag.name ?? info?.id ?? record?.name ?? id, server: 'ollama', info: info && liked ? {...info, likes: liked} : info,
         installed: model ? {bytes: model.tag.size, vision: !!model.info?.capabilities.includes('vision'),
           tools: !!model.info?.capabilities.includes('tools'), context: model.info?.context ?? null} : null,
-        fit: fitOf(needBytes, pcGpu, memory()), needBytes, usedBy: usersOf(roles, key), download,
+        fit: fitOf(needBytes, pcGpu?.total ? pcGpu : null, memory()), needBytes, usedBy: usersOf(roles, key), download,
         testing: testing?.key === key, testError: testErrors.get(key) ?? null, measured: measured?.view ?? null};
     };
     const keys = new Set(MODEL_CATALOG.map(m => keyOf(m.id)));
@@ -331,11 +352,11 @@ export function createLocalModels(options: LocalModelOptions) {
       const needBytes = m.size_bytes > 0 ? m.size_bytes + CONTEXT_BYTES + RESERVE : null;
       return {id: m.key, server: 'lmstudio', info: null, installed: {bytes: m.size_bytes ?? 0, vision: !!m.capabilities?.vision,
         tools: !!m.capabilities?.trained_for_tool_use, context: m.max_context_length ?? null},
-        fit: fitOf(needBytes, pcGpu, memory()), needBytes, usedBy: [], download: null, testing: false, testError: null, measured: null};
+        fit: fitOf(needBytes, pcGpu?.total ? pcGpu : null, memory()), needBytes, usedBy: [], download: null, testing: false, testError: null, measured: null};
     });
     return {pc: {gpu: pcGpu, memory: memory(), diskFree},
       servers: [{id: 'ollama', state: server.state, version: server.version}, {id: 'lmstudio', state: lm.state, version: null}],
-      recommended: recommend(rows, !!pcGpu), models: [...rows, ...others]};
+      recommended: recommend(rows, !!pcGpu?.total), models: [...rows, ...others]};
   }
 
   // Anonymous, at most once a day, and only after the screen asked. Nothing about this PC is sent.
