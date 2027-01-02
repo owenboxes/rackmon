@@ -660,7 +660,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
     },
     'GET /api/projects/:id/goals/:goal/tasks/:task/commands': ({params}) => {
       const {g} = target(params), t = taskOf(g, params.task!);
-      const eligible = !t.container && t.agents.some(a => a.cli === 'claude');
+      const eligible = t.agents.some(a => a.cli === 'claude');
       if (!eligible) return {commands: []};
       if (typeof cliCommands === 'function') {
         const answer = cliCommands(t);

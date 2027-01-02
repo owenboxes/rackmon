@@ -161,14 +161,14 @@ test('Claude host running worker loads Claude-only commands, drops collisions, s
   await box.press('Escape');
   await menu(page).waitFor({state: 'detached'});
 
-  // Container team (web-1 Codex and web-lead Claude coordinator) never fetches or shows Claude-only commands.
-  const countBefore = commandFetches.length;
+  // A container team: its Claude coordinator has the commands too, its Codex member does not.
   await page.locator('.fl-map').getByRole('button', {name: 'web', exact: true}).click();
   await page.getByRole('group', {name: 'api 작업', exact: true}).getByRole('button', {name: /web-lead/}).click();
   await orderBox(page).waitFor();
-  assert.equal(await cmdPanel(page).getByRole('heading', {name: 'Claude 전용'}).count(), 0);
+  await cmdPanel(page).getByRole('heading', {name: 'Claude 전용'}).waitFor();
+  const countBefore = commandFetches.length;
   await page.getByRole('group', {name: 'api 작업', exact: true}).getByRole('button', {name: /web-1/}).click();
-  assert.equal(await cmdPanel(page).getByRole('heading', {name: 'Claude 전용'}).count(), 0);
+  await cmdPanel(page).getByRole('heading', {name: 'Claude 전용'}).waitFor({state: 'detached'});
 
   // Top coordinator, Chat, and Project goal box never show Claude-only commands.
   await page.locator('.fl-map').getByRole('button', {name: '코디네이터', exact: true}).click();
