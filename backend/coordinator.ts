@@ -439,7 +439,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
     return true;
   };
   const localAsk = (j: Job): Ask => classifier?.(j.abort.signal).localAsk ??
-    (async () => ({ok: false, reason: '내 PC의 모델을 호출할 수 없습니다.'}));
+    (async () => ({ok: false, reason: '내 컴퓨터의 모델을 호출할 수 없습니다.'}));
   const end = (j: Job, status: State['status'], reason?: string) => {
     const state = j.state;
     // What already reached the user's branch is reported as it is, also when a stop came too late.

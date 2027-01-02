@@ -9,7 +9,7 @@ import {UsageDock} from '../usage/usage-dock.js';
 import {Icon} from './icons.js';
 
 /** waiting: the word to add while something behind the shut list waits for the user. */
-export function TitleBar({listOpen, waiting, toggle}: {listOpen: boolean; waiting?: string; toggle(): void}) {
+export function TitleBar({listOpen, waiting, toggle, children}: {listOpen: boolean; waiting?: string; toggle(): void; children?: React.ReactNode}) {
   const {route, navigate, projects} = useApp(), shared = useWords(common), t = useWords(shellWords), ends = useHistoryEnds();
   const label = listOpen ? t.closeList : t.openList, spoken = waiting ? `${label} · ${waiting}` : label;
   return <header className="aw-title">
@@ -25,5 +25,6 @@ export function TitleBar({listOpen, waiting, toggle}: {listOpen: boolean; waitin
         <span aria-hidden="true">/</span><b>{route.view === 'build' ? t.team : t.work}</b></>}
     </> : <b>{route.view === 'chat' ? shared.chat : route.view === 'settings' ? shared.settings : route.view === 'models' ? shared.models : shared.work}</b>}</nav>
     {!listOpen && <UsageDock place="bar" />}
+    {children}
   </header>;
 }

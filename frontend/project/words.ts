@@ -6,7 +6,7 @@ export const words = dict({
   projects: '프로젝트',
   notFound: '프로젝트를 찾을 수 없습니다. 왼쪽 목록에서 다른 프로젝트를 고르세요.',
   newWork: '새 작업',
-  workPlaceholder: (name: string) => `${name}에 맡길 일을 적어 주세요 (${keys('Enter')}로 시작)`,
+  workPlaceholder: (name: string) => `${name}에 맡길 일을 적어 주세요 (${keys('Enter')}로 시작, /로 명령어)`,
   start: '맡기기',
   starting: '시작하는 중…',
   folderInline: (label: string) => `폴더: ${label}`,
@@ -54,7 +54,7 @@ export const words = dict({
 
   team: '팀',
   containerTeam: '컨테이너',
-  hostTeam: 'PC에서 실행',
+  hostTeam: '컴퓨터에서 실행',
   agentCount: (n: number) => `에이전트 ${n}개`,
   teamSummary: (teams: number, agents: number, containers: number) =>
     `팀 ${teams}개, 에이전트 ${agents}개, 컨테이너 ${containers}개`,
@@ -123,7 +123,7 @@ export const words = dict({
   projects: 'Projects',
   notFound: 'Project not found. Pick another project from the left list.',
   newWork: 'New work',
-  workPlaceholder: name => `Describe the work for ${name} (${keys('Enter')} to start)`,
+  workPlaceholder: name => `Describe the work for ${name} (${keys('Enter')} to start, / for commands)`,
   start: 'Start',
   starting: 'Starting…',
   folderInline: label => `Folder: ${label}`,
@@ -171,7 +171,7 @@ export const words = dict({
 
   team: 'Team',
   containerTeam: 'Container',
-  hostTeam: 'Runs on PC',
+  hostTeam: 'Runs on this computer',
   agentCount: n => `${n} agent(s)`,
   teamSummary: (teams, agents, containers) =>
     `${teams} team(s), ${agents} agent(s), ${containers} container(s)`,

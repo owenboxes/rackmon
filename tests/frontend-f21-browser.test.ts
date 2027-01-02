@@ -81,6 +81,8 @@ test('chat: empty stays centred; talking fills height with bottom input and wide
   const {page, go} = await open(t, 'working', {width: 1720, height: 1000, theme: 'dark'});
   await go();
   await page.getByText('무엇을 도와드릴까요?').waitFor();
+  // The widths below are those of the screen with the command panel folded.
+  await page.getByRole('button', {name: '명령어', exact: true}).click();
 
   // Empty chat: centred column with list open AND with list closed.
   const emptyOpen = await page.locator('.comp').boundingBox();
@@ -163,7 +165,7 @@ test('run: panel appears only when picked, closes, expands to full main area, ke
   assert.ok(splitWidths.graph < fullGraph.graph - 250, 'graph shares space with side panel');
 
   // Type text and scroll .main so we can verify both survive expand -> back.
-  const input = panel.getByRole('textbox', {name: '지시'});
+  const input = panel.getByRole('combobox', {name: '지시'});
   await input.fill('초안 메시지입니다');
   await page.setViewportSize({width: 1280, height: 560});
   await page.locator('.main').evaluate(e => {e.scrollTop = 140;});

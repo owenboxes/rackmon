@@ -22,7 +22,7 @@ test('percent left is unknown without a reading that still counts, and never rou
 
 test('of two limits the one with less left is shown, as a whole', () => {
   const view = (first: [AccountWindow, AccountWindow], second: [AccountWindow, AccountWindow]): AccountView =>
-    ({number: 1, label: '이 PC', inUse: false,
+    ({number: 1, label: '이 컴퓨터', inUse: false,
       limits: [{name: 'first', fivehour: first[0], weekly: first[1]}, {name: 'second', fivehour: second[0], weekly: second[1]}]});
   assert.equal(shown(view([window(10), window(10)], [window(20), window(5)]), now).name, 'second');
   assert.equal(shown(view([window(10), window(99)], [window(50), window(5)]), now).name, 'first');

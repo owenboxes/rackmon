@@ -6,7 +6,7 @@ import {statusKind} from '../core/format.js';
 import {aiState, recentProjects, recentWorks, waitsForUser, type Work} from '../core/works.js';
 import {common, goalWords} from '../i18n/common.js';
 import {shellWords} from '../i18n/shell.js';
-import {folderLabel, goalReason} from '../project/logic.js';
+import {carriedText, folderLabel, goalReason} from '../project/logic.js';
 import {Icon} from './icons.js';
 import {Failed} from './index.js';
 import {ProjectForm} from './project-form.js';
@@ -17,9 +17,13 @@ export function WorkHome() {
   const works = useWorks(), list = projects.items;
   const open = (project: ProjectInfo) => navigate({view: 'project', project: project.id});
   const failed = projects.error !== undefined && <Failed error={projects.error} retry={() => void projects.reload()} />;
+  // Text from /work that no project has taken yet.
+  const waitingText = carriedText();
+  const carried = waitingText && <div role="status" className="note sm">{t.carried}<div className="prewrap">{waitingText}</div></div>;
   if (!list) return <>{failed || <div className="mute">{shared.loading}</div>}</>;
   if (!list.length) return <div className="aw-home aw-first">{failed}
     <div><h1>{t.asking}</h1><p className="mute">{t.askingHint}</p></div>
+    {carried}
     <ProjectForm done={open} />
     <Connections />
   </div>;
@@ -40,6 +44,7 @@ export function WorkHome() {
   return <div className="aw-home">
     <h1 className="hidden-text">{shared.work}</h1>
     {failed}
+    {carried}
     {works.data?.failed.map(id => <div key={id} role="alert" className="failed"><span className="err">{t.unread(name(id))}</span>
       <button type="button" className="sec" onClick={() => void works.reload()}>{shared.retry}</button></div>)}
     {waiting.length > 0 && <section><h2>{t.waiting}</h2>{waiting.map(w => row(w, true))}</section>}

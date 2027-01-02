@@ -5,6 +5,12 @@ import type {ModelSettingsView} from '../../shared/workplace.js';
 import {money, relativeTime} from '../core/format.js';
 import type {Lang} from '../i18n/dict.js';
 
+// What /work took from the Chat box, until a project's goal box takes it.
+let carried = '';
+export const carry = (text: string) => {carried = carried ? `${carried}\n${text}` : text;};
+export const carriedText = () => carried;
+export function takeCarried() {const text = carried; carried = ''; return text;}
+
 export type CommandError = 'unclosed-quote' | 'trailing-escape' | 'invalid-char' | 'empty-arg' | 'too-many' | 'arg-too-long';
 export type ParsedCommand = {ok: true; args: string[]} | {ok: false; reason: CommandError};
 

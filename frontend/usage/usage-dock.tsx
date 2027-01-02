@@ -93,23 +93,31 @@ export function UsageDock({place}: {place: 'list' | 'bar'}) {
   </div>;
 }
 
-function Card({id, anchor, dock, place, ais, usage, onClose}: {id: string; anchor: HTMLButtonElement; dock: RefObject<HTMLDivElement | null>;
-  place: 'list' | 'bar'; ais: AiUsage[]; usage: Usage; onClose(): void}) {
+/** The same card without a row that opened it, in the middle of the window: /usage. */
+export function UsageCard({onClose}: {onClose(): void}) {
+  const {api} = useApp(), usage = useUsage(api), ais = useEntries(usage), id = useId();
+  return <Card id={id} ais={ais} usage={usage} onClose={onClose} />;
+}
+
+function Card({id, anchor, dock, place, ais, usage, onClose}: {id: string; anchor?: HTMLButtonElement; dock?: RefObject<HTMLDivElement | null>;
+  place?: 'list' | 'bar'; ais: AiUsage[]; usage: Usage; onClose(): void}) {
   const {api, lang} = useApp(), t = useWords(words), describe = useAccount(usage.now), logos = useLogos(api);
   const dialog = useRef<HTMLDialogElement>(null), outside = useRef(false), heading = useId();
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
     // The row that opened it can leave the first four while the card is open.
-    return () => {element.close(); (anchor.isConnected ? anchor : dock.current?.querySelector('button'))?.focus();};
+    // Without one, the dialog gives the focus back by itself.
+    return () => {element.close(); (anchor?.isConnected ? anchor : dock?.current?.querySelector('button'))?.focus();};
   }, []);
   // Above the list's rows, or below the title bar button. A phone's style sheet ignores this and uses the full width.
   useLayoutEffect(() => {
     const move = () => {
       const element = dialog.current!, size = element.getBoundingClientRect();
-      const from = (place === 'list' ? dock.current! : anchor.isConnected ? anchor : dock.current!).getBoundingClientRect();
-      const y = place === 'list' ? from.top - size.height - 8 : from.bottom + 8;
-      element.style.setProperty('--usage-x', Math.max(8, Math.min(from.left, innerWidth - size.width - 8)) + 'px');
+      const from = (place === 'list' ? dock!.current! : anchor?.isConnected ? anchor : dock?.current)?.getBoundingClientRect();
+      const x = from ? from.left : (innerWidth - size.width) / 2;
+      const y = !from ? (innerHeight - size.height) / 2 : place === 'list' ? from.top - size.height - 8 : from.bottom + 8;
+      element.style.setProperty('--usage-x', Math.max(8, Math.min(x, innerWidth - size.width - 8)) + 'px');
       element.style.setProperty('--usage-y', Math.max(8, Math.min(y, innerHeight - size.height - 8)) + 'px');
     };
     move();

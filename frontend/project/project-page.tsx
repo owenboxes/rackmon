@@ -1,13 +1,14 @@
 // Project screen: start works, answer pending decisions, browse works, and edit project/team settings in place.
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {OrgView} from '../../shared/app-api.js';
 import {errorText} from '../core/client.js';
 import {useApp, useLoad, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {common, goalWords} from '../i18n/common.js';
+import {CommandTextarea, useCommandBox} from '../ui/command-box.js';
 import {Button, Confirm, Empty, Failed, Status} from '../ui/index.js';
 import {Decisions} from './decisions.js';
-import {canStartGoal, folderLabel, goalProgress, goalReason, pendingDecisions, topModelLabel} from './logic.js';
+import {canStartGoal, carriedText, folderLabel, goalProgress, goalReason, pendingDecisions, takeCarried, topModelLabel} from './logic.js';
 import {ProjectSidebar} from './sidebar.js';
 import {words} from './words.js';
 
@@ -51,6 +52,16 @@ export function ProjectPage({projectId}: {projectId: string}) {
   const [notice, setNotice] = useState('');
 
   const project = projects.data?.find(p => p.id === projectId);
+  const found = !!project && !projects.loading;
+  const box = useCommandBox({place: 'work', can: ['team'], shown: found, room: 880, draft, setDraft: typeDraft,
+    run: () => navigate({view: 'build', project: projectId})});
+  // What /work carried over from Chat goes under what is already written here. Nothing is started.
+  useEffect(() => {
+    if (!found || !carriedText()) return;
+    const old = drafts.get(projectId), text = takeCarried();
+    typeDraft(old ? `${old}\n${text}` : text);
+    box.area.current?.focus();
+  }, [found]);
 
   if (projects.loading) {
     return <section data-screen="project" data-project={projectId} className="mute sm" role="status">{shared.loading}</section>;
@@ -80,7 +91,8 @@ export function ProjectPage({projectId}: {projectId: string}) {
   }
 
   async function startWork() {
-    if (!canStart || !orgDoc?.tenants[0]) return;
+    // A "/" command is never given to the team.
+    if (box.take(draft) || !canStart || !orgDoc?.tenants[0]) return;
     const text = draft.trim();
     setStarting(true);
     setStartError(null);
@@ -121,7 +133,8 @@ export function ProjectPage({projectId}: {projectId: string}) {
     <div className="prj-cols">
       <div>
         <div className="prj-comp">
-          <textarea
+          <CommandTextarea
+            box={box}
             rows={3}
             aria-label={t.newWork}
             placeholder={t.workPlaceholder(project.name)}

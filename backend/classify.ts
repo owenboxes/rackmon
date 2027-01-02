@@ -109,7 +109,7 @@ export function createLocalAsk({prepare, acquire = acquireLocalTurn, signal = ne
         usage: {input: said.prompt_eval_count, cached: 0, cacheWrite: 0, cacheWrite1h: 0, output: said.eval_count}};
     } catch (error) {
       if (ended.aborted) return failure(reason());
-      return failure(error instanceof ModelError ? error.message : '내 PC의 분류 모델을 호출하지 못했습니다. Ollama와 모델을 확인하세요.');
+      return failure(error instanceof ModelError ? error.message : '내 컴퓨터의 분류 모델을 호출하지 못했습니다. Ollama와 모델을 확인하세요.');
     } finally {
       if (loading && !loaded) void loading.catch(() => {}).then(release);
       else release();

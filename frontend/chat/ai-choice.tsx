@@ -9,11 +9,11 @@ import {blockedBy} from './logic.js';
 import {words} from './words.js';
 export type ChatAgent='claude'|'codex'|'antigravity'|'local';
 const providerOf={claude:'claude-code',codex:'codex',antigravity:'antigravity'} as const;
-export function ChatAiSettings({provider,localModel,localModels,onProvider,onLocal,agentLocked,modelLocked,disabled}: {
- provider?:ProviderId;localModel?:string;localModels:string[];onProvider(value:ProviderId):void;onLocal(value:string):void;
+export function ChatAiSettings({provider,localModel,localModels,noModels,onProvider,onLocal,agentLocked,modelLocked,disabled}: {
+ provider?:ProviderId;localModel?:string;localModels:string[];/** No model is downloaded here: the box offers to get one. */noModels?:boolean;onProvider(value:ProviderId):void;onLocal(value:string):void;
  agentLocked?:string;modelLocked?:string;disabled?:boolean;
 }) {
- const {api,lang,snapshot,auth}=useApp(),t=useWords(words),settings=useLoad('models',()=>api.call('GET /api/workplace/model-settings'));
+ const {api,lang,snapshot,auth,navigate}=useApp(),t=useWords(words),settings=useLoad('models',()=>api.call('GET /api/workplace/model-settings'));
  const catalog=settings.data?.catalog??[];
  const choiceFor=(agent:ChatAgent):AiChoice<ChatAgent>=>agent==='local'?{agent,model:localModel||localModels[0]||'',effort:''}:{
   agent,model:settings.data?.policy.agents?.[agent]?.model??settings.data?.next[agent].model??'cli',
@@ -35,6 +35,7 @@ export function ChatAiSettings({provider,localModel,localModels,onProvider,onLoc
  }
  return <>
   <AiSettings choice={choiceFor(selected)} agents={agents} catalog={catalog} models={models} onApply={apply} disabled={disabled}
+   more={noModels?{label:t.computerModels,action:t.get,run:()=>navigate({view:'models'})}:undefined}
    agentLocked={agentLocked} modelLocked={choice=>modelLocked||(choice.agent!=='local'&&!settings.data?.available?(lang==='ko'?'모델 설정을 불러오지 못했습니다.':'Model settings are unavailable.'):undefined)}
    defaultModel={agent=>agent==='local'?undefined:settings.data?.next[agent].model} />
   {settings.error!==undefined&&<Failed error={settings.error} retry={()=>void settings.reload()} />}

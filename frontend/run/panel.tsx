@@ -7,8 +7,9 @@ import {errorText} from '../core/client.js';
 import {useApp, useResource, useWords} from '../core/context.js';
 import {statusKind} from '../core/format.js';
 import {agentWords, common, goalWords, taskWords} from '../i18n/common.js';
-import {Button, Failed, Status, Time} from '../ui/index.js';
-import {agentKind, canChangeModel, canDecide, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
+import {CommandTextarea, useCommandBox} from '../ui/command-box.js';
+import {Button, Confirm, Failed, Status, Time} from '../ui/index.js';
+import {agentKind, canChangeModel, canDecide, isActive, isQueued, orderState, ordersFor, type GraphTeam} from './logic.js';
 import {queueWords, words} from './words.js';
 import {AiSettings,type AiChoice} from '../ui/ai-settings.js';
 
@@ -116,11 +117,20 @@ function Orders({orders, status}: {orders: OrderView[]; status: GoalView['status
 }
 
 function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string; note: string}) {
-  const {api} = useApp(), t = useWords(words), {busy, error, run} = useAction();
+  const {api, navigate} = useApp(), t = useWords(words), {busy, error, run} = useAction();
   const [text, setText] = useTyped(`order:${goal.id}:${role}`);
   const [said, setSaid] = useState<{ok: boolean; text: string} | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const box = useCommandBox({place: 'work', can: ['team', ...(isActive(goal.status) ? ['stop'] as const : [])], shown: true, room: 1100,
+    draft: text, setDraft: value => {setSaid(null); setText(value);},
+    run: command => command === 'stop' ? setStopping(true) : navigate({view: 'build', project: projectId})});
+  async function stop() {
+    await api.call('POST /api/projects/:id/goals/:goal/stop', {params: {id: projectId, goal: goal.id}, request: {}});
+    await reload();
+  }
   async function send() {
-    if (busy) return;
+    // A "/" command is never sent to an agent.
+    if (box.take(text) || busy) return;
     const value = text;
     if (!value.trim()) return setSaid({ok: false, text: t.emptyOrder});
     setSaid(null);
@@ -137,12 +147,13 @@ function OrderBox({projectId, goal, reload, role, note}: Shared & {role: string;
     });
   }
   return <div className="stack">
-    <textarea rows={3} maxLength={4000} aria-label={t.order} placeholder={t.orderHint} value={text}
+    <CommandTextarea box={box} rows={3} maxLength={4000} aria-label={t.order} placeholder={t.orderHint} value={text}
       onChange={event => {setSaid(null); setText(event.target.value);}} />
     <div className="bar"><span className="mute sm grow">{note}</span>
       <Button kind="pri" disabled={busy} onClick={() => void send()}>{busy ? t.sending : t.send}</Button></div>
     <div role="status" className={'sm ' + (said?.ok ? 'mute' : 'note')}>{said?.text}</div>
     {error !== null && <div><Failed error={error} /><div className="mute sm">{t.keep}</div></div>}
+    {stopping && <Confirm title={t.stopTitle} body={t.stopBody} action={t.stop} run={stop} onClose={() => setStopping(false)} />}
   </div>;
 }
 

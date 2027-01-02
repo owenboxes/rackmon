@@ -81,8 +81,8 @@ test('the list has this PC first, then the registered accounts of every project,
   store.keep('account:spare', {fivehour: {percent: 0, resetAt: now + hour, at: now}});
   const views = await accountViews(runtime({}, {running: ['claude-code']}), store, [a, b, join(dir, 'none')], now);
   assert.deepEqual(views.map(v => [v.ai, v.number, v.label, v.inUse]), [
-    ['claude-code', 1, '이 PC', true], ['claude-code', 2, '계정 2', false], ['claude-code', 3, '계정 3', false],
-    ['codex', 1, '이 PC', false], ['antigravity', 1, '이 PC', false]]);
+    ['claude-code', 1, '이 컴퓨터', true], ['claude-code', 2, '계정 2', false], ['claude-code', 3, '계정 3', false],
+    ['codex', 1, '이 컴퓨터', false], ['antigravity', 1, '이 컴퓨터', false]]);
   assert.deepEqual(views[1]!.limits, [{fivehour: null, weekly: null}], 'never read is not 0 or 100');
   const ais = await aiUsage(runtime(), store, [a], now);
   assert.deepEqual(ais.map(x => [x.id, x.name]), [['claude-code', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]);
@@ -160,7 +160,7 @@ test('the usage route adds the accounts from the app data folder, and nothing wi
   org(own, ['account:owen-work']);
   usageStore(dir).keep('account:owen-work', {fivehour: {percent: 25, resetAt: Date.now() + hour, at: Date.now()}});
   const view = await read();
-  assert.deepEqual(logins(view.ais!).map(v => v.label), ['이 PC', '계정 2', '이 PC', '이 PC']);
+  assert.deepEqual(logins(view.ais!).map(v => v.label), ['이 컴퓨터', '계정 2', '이 컴퓨터', '이 컴퓨터']);
   assert.equal((logins(view.ais!)[1]!.limits[0]!.fivehour as {usedPercent: number}).usedPercent, 25);
   assert.doesNotMatch(JSON.stringify(view) + saved(dir), /owen|account:/);
 });

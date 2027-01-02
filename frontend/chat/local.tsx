@@ -6,6 +6,8 @@ import {errorText} from '../core/client.js';
 import {useApp, useWords} from '../core/context.js';
 import {writePref} from '../core/prefs.js';
 import {Button, Failed} from '../ui/index.js';
+import {CommandTextarea, useCommandBox, useToWork} from '../ui/command-box.js';
+import type {CommandId} from '../ui/commands.js';
 import {common} from '../i18n/common.js';
 import {drafts} from './logic.js';
 import {Messages} from './messages.js';
@@ -30,7 +32,8 @@ function Answer({message}: {message: LocalMessage}) {
 
 export function LocalChat({conversation, choices, model: chosen, onModel}: {conversation: string | undefined;
   choices: {data: LocalModelChoices | undefined; error: unknown; reload(): Promise<void>}; model: string; onModel(model: string): void}) {
-  const {api, lang, chats, adoptChat, navigate} = useApp(), t = useWords(words), shared = useWords(common);
+  const {api, lang, chats, adoptChat, newChat, route} = useApp(), t = useWords(words), shared = useWords(common);
+  const toWork = useToWork();
   const [opened] = useState(conversation);
   const [fresh] = useState(() => crypto.randomUUID());
   const id = conversation ?? fresh, draftKey = opened ?? 'new';
@@ -85,8 +88,18 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
   const busy = !!view?.busy;
   const canSend = !!draft.trim() && !sending && !busy && installed.includes(model) && !broken && (!opened || !!view);
 
+  const box = useCommandBox({place: 'chat', shown: route.view === 'chat', room: 640, draft, setDraft: type, run: runCommand,
+    can: ['new', ...(sending ? [] : ['model'] as const), ...(busy ? ['stop'] as const : []), 'work']});
+  function runCommand(command: CommandId, text: string) {
+    if (command === 'new') newChat();
+    else if (command === 'stop') void stop();
+    else if (command === 'work') toWork(text);
+    else if (command === 'model') root.current!.querySelector<HTMLButtonElement>('.ai-settings-trigger')!.click();
+  }
+
   async function send() {
-    if (!canSend) return;
+    // A "/" command is never sent to a model.
+    if (box.take(draft) || !canSend) return;
     const text = draft, key = last.current?.text === text ? last.current.key : crypto.randomUUID();
     last.current = {text, key};
     setSending(true);
@@ -133,7 +146,7 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
     <div className="composer">
       {problem && <div role="alert" className="err sm">{problem}</div>}
       <div className="comp">
-        <textarea rows={2} aria-label={t.message} placeholder={t.placeholder} value={draft} onChange={event => type(event.target.value)}
+        <CommandTextarea box={box} rows={2} aria-label={t.message} placeholder={t.placeholder} value={draft} onChange={event => type(event.target.value)}
           onKeyDown={event => {
             // Enter that ends a Korean syllable being composed must not send.
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {event.preventDefault(); void send();}
@@ -141,6 +154,7 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
         <div className="bar">
           <div className="two">
             <ChatAiSettings localModel={model} localModels={installed.includes(model)?installed:[model,...installed].filter(Boolean)} disabled={sending}
+              noModels={!!choices.data && installed.length === 0}
               agentLocked={conversation?t.fixedAi:undefined} modelLocked={busy?t.answering:undefined} onProvider={chooseAi}
               onLocal={name=>{setPicked(name);if(!conversation)onModel(name);}} />
           </div>
@@ -152,7 +166,6 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
       {choices.error !== undefined && <Failed error={choices.error} retry={() => void choices.reload()} />}
       {choices.data && (choices.data.server !== 'ready' || !installed.includes(model)) && <div className="blocked sm">
         <span className="mute">{choices.data.server !== 'ready' ? t.off : installed.length ? t.deleted : t.noLocal}</span>
-        <a href="#models" onClick={event => {event.preventDefault(); navigate({view: 'models'});}}>{t.getModels}</a>
         <Button kind="sec" onClick={() => void choices.reload()}>{shared.retry}</Button>
       </div>}
       {empty && <div className="mute sm local-only">{t.localOnly}</div>}

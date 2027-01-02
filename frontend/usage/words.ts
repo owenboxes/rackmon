@@ -1,7 +1,7 @@
 import {dict} from '../i18n/dict.js';
 
 export const words = dict({
-  title: '남은 사용량', thisPc: '이 PC', account: (n: number) => `계정 ${n}`,
+  title: '남은 사용량', thisPc: '이 컴퓨터', account: (n: number) => `계정 ${n}`,
   fivehour: '5시간', weekly: '주간', signedOut: '연결 안 됨', inUse: '사용 중',
   other: '다른 모델', unknownUsage: '사용량 모름',
   accounts: (n: number) => `계정 ${n}개`, using: (account: string) => `${account} 사용 중`,
@@ -13,7 +13,7 @@ export const words = dict({
   never: '사용량 모름 (아직 읽은 적 없음)', expired: '지난 값의 기간이 끝나 새로 읽기 전까지 모름',
   readAgo: (ago: string) => `${ago} 읽음`, failed: '지금은 새로 읽지 못했습니다.', close: '닫기',
 }, {
-  title: 'Usage left', thisPc: 'This PC', account: (n: number) => `Account ${n}`,
+  title: 'Usage left', thisPc: 'This computer', account: (n: number) => `Account ${n}`,
   fivehour: '5-hour', weekly: 'Weekly', signedOut: 'Signed out', inUse: 'In use',
   other: 'Other models', unknownUsage: 'Usage unknown',
   accounts: (n: number) => n === 1 ? '1 account' : `${n} accounts`, using: (account: string) => `${account} in use`,

@@ -157,7 +157,7 @@ test('sections, filters, sort, details, null facts, scores disclaimer, coding wa
   const huge = page.locator('[data-model="gpt-oss:120b"]');
   await huge.locator('> button').click();
   const hugeMem = huge.locator('[data-section=memory]');
-  await hugeMem.locator('[data-memory-hard]').getByText('이 PC에는 메모리가 모자랍니다.').waitFor();
+  await hugeMem.locator('[data-memory-hard]').getByText('이 컴퓨터에는 메모리가 모자랍니다.').waitFor();
 
   // Filters: use, vision, search, and sort (fit, downloads, likes with null last, newest).
   const rows = () => page.locator('.md-all-list .md-row').evaluateAll(els => els.map(e => e.getAttribute('data-model')));
@@ -284,7 +284,7 @@ test('server missing opens https://ollama.com/download; server stopped tells use
     const res = await route.fetch(), data = await res.json() as ModelsView;
     data.pc = {gpu: null, memory: 0, diskFree: null};
     data.servers = [{id: 'ollama', state: 'stopped', version: null}];
-    data.recommended = [{use: 'coding', model: null, why: {ko: '이 PC 메모리에 맞는 코딩 모델이 없습니다.', en: 'No coding model fits this PC.'}}];
+    data.recommended = [{use: 'coding', model: null, why: {ko: '이 컴퓨터 메모리에 맞는 코딩 모델이 없습니다.', en: 'No coding model fits this computer.'}}];
     const noNeed = data.models.find(m => m.id === 'lfm3:1.7b');
     if (noNeed) noNeed.needBytes = null;
     await route.fulfill({response: res, json: data});
@@ -293,7 +293,7 @@ test('server missing opens https://ollama.com/download; server stopped tells use
   await page.getByRole('heading', {name: 'Ollama가 실행되고 있지 않습니다'}).waitFor();
   assert.ok((await page.locator('.md-pc').getByText('알 수 없음').count()) >= 3, 'unknown GPU, memory, and disk say unknown');
   await page.locator('.md-rec').getByText('추천할 모델이 없습니다').waitFor();
-  await page.locator('.md-rec').getByText('이 PC 메모리에 맞는 코딩 모델이 없습니다.').waitFor();
+  await page.locator('.md-rec').getByText('이 컴퓨터 메모리에 맞는 코딩 모델이 없습니다.').waitFor();
 
   // No graphics card read: says "그래픽 카드 정보를 읽지 못함" and puts everything under normal memory.
   await page.locator('[data-model="ornith-1.5:9b"] > button').click();

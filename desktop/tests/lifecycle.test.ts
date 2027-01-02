@@ -113,7 +113,7 @@ test('the page gets only frozen narrow functions, and the folder dialog belongs 
 
   // The button of the new project form, through the real preload and main process.
   await page.evaluate(()=>(globalThis as unknown as Page).localStorage.setItem('agent-world.lang','ko'));await page.reload();
-  await page.getByRole('button',{name:'Work'}).click();await page.getByRole('button',{name:'+ 새 프로젝트'}).click();
+  await page.getByRole('button',{name:'Work',exact:true}).click();await page.getByRole('button',{name:'+ 새 프로젝트'}).click();
   const form=page.getByRole('dialog'),folder=form.locator('.aw-path'),choose=form.getByRole('button',{name:'폴더 선택'});
   await answer(false);await choose.focus();await page.keyboard.press('Enter');
   await folder.getByText(picked).waitFor();

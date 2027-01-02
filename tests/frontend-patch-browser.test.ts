@@ -331,7 +331,7 @@ test('one draft: a name, an effort and the teams the coordinator splits between;
   await page.locator('.fl-map').waitFor();
   await setAi(page, 'web-1 AI', {effort: 'high'});
   await openTeam(page, 'docs');
-  await settings(page).getByText('PC에서 바로 실행됩니다. 파일이 분리되지 않습니다.').waitFor();
+  await settings(page).getByText('컴퓨터에서 바로 실행됩니다. 파일이 분리되지 않습니다.').waitFor();
   await settings(page).getByRole('textbox', {name: '팀 이름'}).fill('문서');
   assert.deepEqual(await boxes(page, 'card'), ['web', '문서']);
 

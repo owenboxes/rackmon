@@ -41,10 +41,10 @@ const iso = (at: number) => new Date(at).toISOString();
 const win = (percentLeft: number, hours: number, age = 60_000): AccountWindow =>
   ({usedPercent: 100 - percentLeft, resetsAt: iso(START + hours * HOUR), validUntil: iso(START + hours * HOUR), readAt: iso(START - age)});
 const account = (number: number, fivehour: AccountWindow, weekly: AccountWindow, more: Partial<AccountView> = {}): AccountView =>
-  ({number, label: number === 1 ? '이 PC' : '계정 ' + number, limits: [{fivehour, weekly}], inUse: false, ...more});
+  ({number, label: number === 1 ? '이 컴퓨터' : '계정 ' + number, limits: [{fivehour, weekly}], inUse: false, ...more});
 const ai = (id: string, name: string, ...accounts: AccountView[]): AiUsage => ({id, name, accounts});
 const agy = (gemini: [AccountWindow, AccountWindow], other: [AccountWindow, AccountWindow]) => ai('antigravity', 'Antigravity',
-  {number: 1, label: '이 PC', inUse: true,
+  {number: 1, label: '이 컴퓨터', inUse: true,
     limits: [{name: 'Gemini', fivehour: gemini[0], weekly: gemini[1]}, {rest: true, fivehour: other[0], weekly: other[1]}]});
 const DESIGN = [ai('claude-code', 'Claude', account(1, win(72, 6.2), win(60, 80), {inUse: true}), account(2, win(100, 4), win(91, 90))),
   ai('codex', 'Codex', account(1, win(18, 4.7), win(45, 60), {inUse: true})),
@@ -115,10 +115,10 @@ const levels = (page: Page, ai: ProviderId) => icon(page, ai).evaluate(button =>
 
 test('icons say everything in words; the percent left is under them in the list only', {skip}, async t => {
   const {page} = await open(t, {places: ['list', 'bar']});
-  assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, 이 PC: 5시간 72% 남음, 주간 60% 남음, 사용 중, 계정 2개');
+  assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, 이 컴퓨터: 5시간 72% 남음, 주간 60% 남음, 사용 중, 계정 2개');
   assert.equal(await icon(page, 'claude-code').getAttribute('title'), await icon(page, 'claude-code').getAttribute('aria-label'));
   assert.equal(await icon(page, 'antigravity').getAttribute('aria-label'),
-    'Antigravity, 이 PC: Gemini 5시간 94% 남음, 주간 88% 남음. 다른 모델 5시간 97% 남음, 주간 95% 남음, 사용 중, 계정 1개');
+    'Antigravity, 이 컴퓨터: Gemini 5시간 94% 남음, 주간 88% 남음. 다른 모델 5시간 97% 남음, 주간 95% 남음, 사용 중, 계정 1개');
   assert.deepEqual(await page.locator('.usage-list .usage-text').allTextContents(), ['72%', '18%', '94%']);
   assert.deepEqual(await page.locator('.usage-list .usage-title').allTextContents(), ['Claude', 'Codex', 'Antigravity']);
   assert.deepEqual(await page.locator('.usage-list .usage-note').allTextContents(),
@@ -169,14 +169,14 @@ test('low, nearly empty, unknown and signed out stay apart, and unknown is never
   const {page} = await open(t, {ais: BAD, signedOut: ['codex']});
   assert.deepEqual(await levels(page, 'claude-code'), {ring: 'bad', week: '20', dots: '- - -'});
   assert.match((await icon(page, 'claude-code').getAttribute('aria-label'))!, /5시간 4% 남음, 주간 20% 남음, 3시간 전 읽음, 계정 3개$/);
-  assert.equal(await icon(page, 'codex').getAttribute('aria-label'), 'Codex, 이 PC: 연결 안 됨, 계정 1개');
+  assert.equal(await icon(page, 'codex').getAttribute('aria-label'), 'Codex, 이 컴퓨터: 연결 안 됨, 계정 1개');
   assert.deepEqual(await levels(page, 'codex'), {ring: 'unknown', week: 'unknown', dots: '-'});
   assert.equal(await icon(page, 'codex').locator('.usage-slash').count(), 1);
   // As drawn: a signed out letter is all grey and struck through.
   assert.equal(await icon(page, 'codex').locator('.usage-colour').count(), 0);
   assert.equal(await icon(page, 'codex').locator('.usage-spent .usage-letter').count(), 1);
   assert.equal(await icon(page, 'antigravity').getAttribute('aria-label'),
-    'Antigravity, 이 PC: 사용량 모름, 사용 중, 계정 1개');
+    'Antigravity, 이 컴퓨터: 사용량 모름, 사용 중, 계정 1개');
   assert.deepEqual(await levels(page, 'antigravity'), {ring: 'unknown', week: 'unknown', dots: 'use'});
   assert.equal(await icon(page, 'antigravity').locator('.usage-slash').count(), 0);
   assert.deepEqual(await page.locator('.usage-list .usage-text').allTextContents(), ['4%', '연결 안 됨', '사용량 모름']);
@@ -190,7 +190,7 @@ test('low, nearly empty, unknown and signed out stay apart, and unknown is never
   assert.match(await row('claude-code', 2).innerText(), /Claude · 계정 2\s+5시간 모름, 주간 모름\s+지난 값의 기간이 끝나 새로 읽기 전까지 모름\s+9시간 전 읽음/);
   assert.match(await row('claude-code', 3).innerText(), /0% 남음[\s\S]*5시간 한도 13:00에 다시 채워짐\s+주간 한도 1월 4일.*10:00에 다시 채워짐[\s\S]*한도로 멈춤, 13:00까지/);
   assert.match(await row('antigravity', 1).innerText(), /Gemini 사용량 모름 \(아직 읽은 적 없음\)\s+다른 모델 사용량 모름 \(아직 읽은 적 없음\)/);
-  assert.match(await row('codex', 1).innerText(), /Codex · 이 PC\s+연결 안 됨$/);
+  assert.match(await row('codex', 1).innerText(), /Codex · 이 컴퓨터\s+연결 안 됨$/);
   await shot(page, 'card-bad-dark');
 });
 
@@ -201,7 +201,7 @@ test('the card lists every account; Escape and an outside click close it and the
   await page.keyboard.press('Enter');
   await card.waitFor();
   assert.deepEqual(await card.locator('.usage-name span').allTextContents(),
-    ['Claude · 이 PC', 'Claude · 계정 2', 'Codex · 이 PC', 'Antigravity · 이 PC']);
+    ['Claude · 이 컴퓨터', 'Claude · 계정 2', 'Codex · 이 컴퓨터', 'Antigravity · 이 컴퓨터']);
   assert.equal(await card.locator('.usage-name em').count(), 3);
   assert.equal(await card.locator('.usage-dot, .usage-count').count(), 0, 'a row of the card is one account: no dots');
   assert.match(await card.locator('[data-usage="codex"]').innerText(), /5시간 18% 남음, 주간 45% 남음\s+5시간 한도 16:42에 다시 채워짐\s+1분 전 읽음/);
@@ -232,7 +232,7 @@ test('from the title bar the card opens below, in both themes and in English', {
     await card.waitFor();
     const [box, button] = [await card.boundingBox(), await icon(page, 'claude-code', 'bar').boundingBox()];
     assert.ok(box!.y >= button!.y + button!.height && box!.x + box!.width <= 900 - 8);
-    assert.match(await card.innerText(), /Claude · This PC[\s\S]*5-hour 72% left, Weekly 60% left[\s\S]*Claude · Account 2/);
+    assert.match(await card.innerText(), /Claude · This computer[\s\S]*5-hour 72% left, Weekly 60% left[\s\S]*Claude · Account 2/);
     await shot(page, 'card-bar-' + theme);
   }
   const {page} = await open(t, {theme: 'light'});
@@ -381,7 +381,7 @@ test('logos from the PC stand in place of the letters, in both themes, list, tit
       for (const mark of marks) assert.ok(mark.corner < 17.5 - 1.2 && mark.bottom < mark.dots, JSON.stringify(mark));
     }
     // The words for screen readers are those of the letters' time.
-    assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, 이 PC: 5시간 72% 남음, 주간 60% 남음, 사용 중, 계정 2개');
+    assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, 이 컴퓨터: 5시간 72% 남음, 주간 60% 남음, 사용 중, 계정 2개');
     assert.equal(await page.locator('.usage-glyph:not([aria-hidden="true"])').count(), 0);
     await shot(page, 'logos-' + theme);
     await icon(page, 'codex').click();
@@ -602,7 +602,7 @@ test('a dot for each account, the one in use teal and larger; a number from six;
   }
   for (const [count, text] of [[1, '1 account'], [3, '3 accounts']] as const) {
     const {page} = await open(t, {lang: 'en', ais: [many(count, count)]});
-    assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, This PC: 5-hour 72% left, Weekly 60% left' +
+    assert.equal(await icon(page, 'claude-code').getAttribute('aria-label'), 'Claude, This computer: 5-hour 72% left, Weekly 60% left' +
       (count === 1 ? ', In use' : ', Account 3 in use') + ', ' + text);
   }
   const {page} = await open(t, {ais: [DESIGN[0]!, EIGHT[4]!]});
