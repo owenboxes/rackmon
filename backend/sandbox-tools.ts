@@ -19,7 +19,6 @@ type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'> & Partial<Pick<Sandbox
 export type CliVersions = {claude: string; codex: string};
 export type ToolsPreparationStep=NonNullable<TaskView['preparing']>;
 export type ToolsPreparationProgress=(step:ToolsPreparationStep|null)=>void;
-export const toolsPreparationReason=(step:ToolsPreparationStep)=>`컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${step}/3)`;
 type Hashes = Record<typeof cliFiles[number], string>;
 type Manifest = {versions: Record<string, string>; hashes: Record<File, string>};
 

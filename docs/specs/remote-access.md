@@ -1,6 +1,6 @@
 # 외부 접속 명세 (0.7.0)
 
-상태: **승인** (2026-12-31). 방향은 D-047을 따른다. 0.4.0(`app-ui.md`)을 마친 뒤 시작한다.
+상태: **승인** (2026-12-31). 방향은 D-047을 따른다. **아직 시작하지 않았다.** 0.6.0(`team-design.md`)을 마친 뒤 시작한다(D-078).
 
 ## 1. 범위
 
@@ -104,13 +104,17 @@ Chat은 PC와 휴대폰 모두에서 파일을 고치거나 명령을 실행하�
 
 ## 5. 과제
 
-R1~R3은 F11, F13, F14를 합친 뒤 시작한다.
+R1~R3은 0.6.0을 공개한 뒤 시작한다. 명세를 쓴 뒤 앱이 크게 바뀌었으므로(0.4.1~0.6.0) 시작할 때 다음을 먼저 맞춘다.
+
+- `shared/app-api.ts`에 늘어난 길(패치, 모델, 프로그램 설치, 앱과 CLI 업데이트, 명령어, 팀 추천)을 2절의 기준으로 모두 나눈다. 모델 내려받기, 프로그램 설치, 업데이트, 로고, 팀 구성은 "PC에서만"이다. 작업 중인 에이전트에게 보내는 CLI 명령어는 직접 지시와 같은 조건으로 본다.
+- Mac에서도 되어야 한다. 인증 파일의 권한은 Windows의 ACL 대신 `0600`, 터널 프로그램은 Mac용 공식 파일(arm64, x64)을 같은 방식으로 버전과 SHA-256을 고정해 받는다. 잠자기에 들어가면 접속이 끊긴다고 화면에 알린다.
+- 이 명세의 "PC"는 앱이 켜진 컴퓨터를 뜻하며 Mac도 포함한다. 네트워크 확인(7844)은 이 명세를 쓴 Windows PC의 결과다. 다른 네트워크에서는 다시 확인한다.
 
 | 번호 | 내용 | 담당 파일 | 먼저 | 맡길 AI |
 |---|---|---|---|---|
-| R1 | 외부 전용 입구, 분류표, 항목 거르기, 지금 서버의 비밀값. `RISK: high` — PC를 밖에 여는 경계 | `backend/remote/gateway.ts`, `policy.ts`, `backend/server.ts`, `lifecycle.ts`, `runtime.ts` | 0.4.0 | Codex(`gpt-6.3-astra`) |
-| R2 | 로그인 증명 검사, 기기 등록, 패스키, 차단, 접속 기록. `RISK: high` — 잘못되면 다른 사람이 들어옴 | `backend/remote/auth.ts`, `devices.ts` | 0.4.0 | Claude |
-| R3 | 터널 내려받기 확인, 실행, 설정 변경 감지, 다시 연결. `RISK: high` — 외부 프로그램을 실행함 | `backend/remote/tunnel.ts` | 0.4.0 | Antigravity |
+| R1 | 외부 전용 입구, 분류표, 항목 거르기, 지금 서버의 비밀값. `RISK: high` — PC를 밖에 여는 경계 | `backend/remote/gateway.ts`, `policy.ts`, `backend/server.ts`, `lifecycle.ts`, `runtime.ts` | 0.6.0 | Codex(`gpt-6.3-astra`) |
+| R2 | 로그인 증명 검사, 기기 등록, 패스키, 차단, 접속 기록. `RISK: high` — 잘못되면 다른 사람이 들어옴 | `backend/remote/auth.ts`, `devices.ts` | 0.6.0 | Claude |
+| R3 | 터널 내려받기 확인, 실행, 설정 변경 감지, 다시 연결. `RISK: high` — 외부 프로그램을 실행함 | `backend/remote/tunnel.ts` | 0.6.0 | Antigravity |
 | R4 | 설정 화면, 기기 등록 화면, 밖에서 쓰는 화면. `RISK: mid` — 막힌 기능을 되는 것처럼 보이면 안 됨 | `frontend/remote/`, `frontend/settings/`, `frontend/core/`, `desktop/` | R1, R2 | Claude |
 | R5 | 합친 뒤 보안 리뷰와 실제 연결 시험. `RISK: high` — 처음으로 외부에 노출됨 | `scripts/remote-acceptance.mjs`, 결함 수정 | R1~R4, 1절의 시작 조건 | 리뷰는 구현하지 않은 AI |
 
