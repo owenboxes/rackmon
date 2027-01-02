@@ -11,22 +11,27 @@ import type {CommandId} from '../ui/commands.js';
 import {common} from '../i18n/common.js';
 import {drafts} from './logic.js';
 import {Messages} from './messages.js';
+import {WorkHintCard} from './work-hint.js';
 import {words} from './words.js';
 import {ChatAiSettings} from './ai-choice.js';
+import {parseWorkHint} from '../../shared/work-hint.js';
 
 const POLL = 300;
 const PROBLEMS = {off: 'off', deleted: 'deleted', memory: 'memory', prepare: 'prepare', 'too-long': 'tooLong', server: 'serverError',
   empty: 'emptyAnswer', save: 'saveFailed'} as const satisfies Record<LocalProblem, string>;
 
-function Answer({message}: {message: LocalMessage}) {
+function Answer({message, isLast, busy, conversationId}: {message: LocalMessage; isLast: boolean; busy: boolean; conversationId: string}) {
   const t = useWords(words);
+  const streaming = message.state === 'answering';
   const mark = message.state === 'stopped' ? t.answerStopped : message.state === 'cut' ? t.answerCut
     : message.state === 'failed' ? t.answerFailed : null;
+  const hint = isLast && !busy && message.state === 'done' ? parseWorkHint(message.text).hint : null;
   return <>
-    {message.text && <Messages items={[{role: 'assistant', text: message.text}]} />}
+    {message.text && <Messages items={[{role: 'assistant', text: message.text}]} streaming={streaming} />}
     {mark && <div className={message.state === 'stopped' ? 'mute sm' : 'err sm'} role="status">
       {mark}{message.problem && ' ' + t[PROBLEMS[message.problem]]}{message.detail && <div className="prewrap">{message.detail}</div>}</div>}
     {message.tokens && <div className="mute sm">{t.localTokens(message.tokens.input, message.tokens.output)}</div>}
+    {hint && <WorkHintCard hint={hint} conversationId={conversationId} />}
   </>;
 }
 
@@ -138,7 +143,8 @@ export function LocalChat({conversation, choices, model: chosen, onModel}: {conv
     <div className="chat-log" aria-live="polite">
       {view?.messages.map((message, i) => <div key={i} className="turn">
         {view.noticeAt === i && <div className="mute sm note-line">{t.trimmed}</div>}
-        {message.role === 'user' ? <Messages items={[{role: 'user', text: message.text}]} /> : <Answer message={message} />}
+        {message.role === 'user' ? <Messages items={[{role: 'user', text: message.text}]} />
+          : <Answer message={message} isLast={i === view.messages.length - 1} busy={busy} conversationId={view.id} />}
       </div>)}
     </div>
     {busy && <div className="mute sm" role="status">

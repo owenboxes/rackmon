@@ -160,8 +160,9 @@ type Handlers = {[K in Exclude<ApiRoute, 'GET /api/events'>]: (input: Input) => 
 
 /** chunks above 1 streams a reply: one item that grows over that many snapshots, as Antigravity's does. */
 /** askAgents: the question about automatic agent updates is still open. */
-export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = []}:
-  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean; agents?: AgentInfo[]}) {
+export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 300, chunks = 1, askAgents = false, agents = [], reply: replyText, localReply}:
+  {scenario: Scenario; port?: number; staticRoot?: string; replyMs?: number; chunks?: number; askAgents?: boolean; agents?: AgentInfo[];
+    reply?: (text: string) => string; localReply?: (text: string) => string}) {
   if (!SCENARIOS.includes(scenario)) throw Error('알 수 없는 시나리오입니다: ' + SCENARIOS.join(', '));
   const token = randomBytes(32).toString('hex'), started = Date.now(), state = projects(scenario, started);
   const streams = new Set<ServerResponse>(), sockets = new WebSocketServer({noServer: true, maxPayload: 16384, handleProtocols: () => 'agent-world'});
@@ -683,7 +684,7 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
         saved.push(row);
         chat.conversation = desk.conversationId = row.id;
       }
-      const said = input.text as string, answer = '가짜 서버의 답입니다.';
+      const said = input.text as string, answer = replyText ? replyText(said) : '가짜 서버의 답입니다.';
       row.lastUsedAt = new Date().toISOString();
       row.entries.push({kind: 'user', text: said});
       chat.items.push({role: 'user', text: said});
@@ -860,7 +861,8 @@ export async function startFakeApi({scenario, port = 0, staticRoot, replyMs = 30
       chat.messages.push({role: 'user', text: input.text}, reply);
       Object.assign(chat, {model: input.model, lastUsedAt: new Date().toISOString(), busy: true, phase: 'answering'});
       modelTimers.set('chat:' + id, setTimeout(() => {
-        Object.assign(reply, {text: '이 컴퓨터의 가짜 답입니다.', state: 'done', tokens: {input: 12, output: 7}});
+        const text = localReply ? localReply(input.text as string) : '이 컴퓨터의 가짜 답입니다.';
+        Object.assign(reply, {text, state: 'done', tokens: {input: 12, output: 7}});
         Object.assign(chat, {busy: false, phase: null});
       }, replyMs));
       return structuredClone(chat);

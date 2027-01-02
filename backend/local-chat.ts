@@ -9,6 +9,7 @@ import {isConversationUUID, type LocalChatItem, type LocalChatView, type LocalMe
 import {acquireLocalTurn} from './host-runner.js';
 import {ModelError, OLLAMA, type LocalModels} from './local-models.js';
 import {tokenEquals} from './token-compare.js';
+import {CHAT_RULE} from './top-agent.js';
 
 const FILE_LIMIT = 16 * 2 ** 20, SEND_LIMIT = FILE_LIMIT / 2, TEXT_LIMIT = 100_000, BODY_LIMIT = 512 * 1024;
 /** Room left in the context for the answer. */
@@ -50,13 +51,15 @@ const visible = (raw: string) => {
   return end < 0 ? '' : start.slice(end + 8).trimStart();
 };
 /** High on purpose for most text; what is still too long the server refuses, and then more is left out. */
-const estimate = (message: LocalMessage) => Math.ceil(Buffer.byteLength(message.text) / 3) + 8;
+const estimateText = (content: string) => Math.ceil(Buffer.byteLength(content) / 3) + 8;
+const estimate = (message: LocalMessage) => estimateText(message.text);
+const systemCost = estimateText(CHAT_RULE);
 /** Server tokens per estimated token, by the last answer that has the server's count. */
 function ratio(chat: Stored) {
   for (let at = chat.messages.length - 1; at > 0; at -= 2) {
     const {tokens} = chat.messages[at]!;
     if (!tokens?.input) continue;
-    const covered = chat.messages.slice(Math.min(chat.from, at - 1), at + 1).reduce((sum, m) => sum + estimate(m), 0);
+    const covered = systemCost + chat.messages.slice(Math.min(chat.from, at - 1), at + 1).reduce((sum, m) => sum + estimate(m), 0);
     return Math.min(3, Math.max(0.3, (tokens.input + tokens.output) / covered));
   }
   return 1;
@@ -209,7 +212,7 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
       for (let at = chat.from; at < current; at += 2) if (chat.messages[at + 1]!.text) turns.push(at);
       const scale = ratio(chat), budget = context - Math.min(ANSWER_ROOM, Math.floor(context / 4));
       const cost = (at: number) => (estimate(chat.messages[at]!) + estimate(chat.messages[at + 1]!)) * scale;
-      let size = turns.reduce((sum, at) => sum + cost(at), estimate(chat.messages[current]!)), dropped = 0;
+      let size = turns.reduce((sum, at) => sum + cost(at), (systemCost + estimate(chat.messages[current]!)) * scale), dropped = 0;
       while (dropped < turns.length && size > budget) size -= cost(turns[dropped++]!);
 
       const silent = new AbortController();
@@ -221,7 +224,7 @@ export function createLocalChat({dir, models, ollama = OLLAMA, acquire = acquire
         response = await fetch(ollama + '/api/chat', {method: 'POST', redirect: 'error', signal: AbortSignal.any([job.abort.signal, silent.signal]),
           // truncate and shift off: the server must refuse, not silently leave out the start of the conversation.
           body: JSON.stringify({model: name, stream: true, truncate: false, shift: false, ...(thinks ? {think: false} : {}),
-            messages: sent.map(m => ({role: m.role, content: m.text}))})});
+            messages: [{role: 'system', content: CHAT_RULE}, ...sent.map(m => ({role: m.role, content: m.text}))]})});
         if (response.ok) break;
         const body = await response.text();
         let message = body;
