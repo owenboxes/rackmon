@@ -546,7 +546,10 @@ test('a long work text never scrolls a screen sideways: list, project and run sc
   const wide = () => page.evaluate(() => [
     ...document.documentElement.scrollWidth > innerWidth ? [`page ${document.documentElement.scrollWidth}`] : [],
     ...[...document.querySelectorAll('.aw, .main, .side, [data-screen]')].filter(e => e.scrollWidth > e.clientWidth + 1)
-      .map(e => `${e.className || e.getAttribute('data-screen')} ${e.scrollWidth}/${e.clientWidth}`),
+      // Names what sticks out: this has failed on a Mac only, where nobody can look.
+      .map(e => `${e.className || e.getAttribute('data-screen')} ${e.scrollWidth}/${e.clientWidth}: ${[...e.querySelectorAll('*')]
+        .filter(x => x.getBoundingClientRect().right > e.getBoundingClientRect().right + 1 || x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 300)
+        .slice(0, 12).map(x => `${x.tagName}.${x.getAttribute('class') ?? ''} ${Math.round(x.getBoundingClientRect().left)}-${Math.round(x.getBoundingClientRect().right)} sw${x.scrollWidth}`).join(', ')}`),
   ]);
   const screens: [string, string, string][] = [
     ['project', `#project/${FAKE_PROJECT}`, '[data-screen=project] .prj-rowb'],

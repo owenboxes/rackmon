@@ -214,6 +214,11 @@ test('the work graph: selection, orders and typed text survive live updates', {s
   await input.focus();
   // Opening a session scrolls it into view in the next frame; on a slow computer that came after the line below.
   await page.waitForFunction(() => document.querySelector('.main')!.scrollTop > 0);
+  // The commands of the agent arrive on their own and may move it once more, so wait until it rests.
+  for (let last = -1, same = 0; same < 5;) {
+    const now = await page.locator('.main').evaluate(e => new Promise<number>(done => requestAnimationFrame(() => done(e.scrollTop))));
+    same = now === last ? same + 1 : 0; last = now;
+  }
   await page.locator('.main').evaluate(e => {e.scrollTop = 120;});
   const scrolled = await page.locator('.main').evaluate(e => e.scrollTop);
   assert.ok(scrolled > 0);
