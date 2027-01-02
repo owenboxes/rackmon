@@ -198,6 +198,7 @@ export function createGoalApi({classifier, prepareModel, repo, data=join(repo,'d
       // A running task keeps no saved reason; a team without a container says here what it is waiting for.
       const liveReason=status==='running'&&t.container===false&&run?.reason?redact(run.reason).replace(/\p{Cc}+/gu,' ').trim().slice(0,500):null;
       const base = {id: t.id, team: t.team, title: t.title, risk: t.risk, status, after: t.after, reason: liveReason||t.reason,
+        ...(status==='running'&&t.preparing!==undefined?{preparing:t.preparing}:{}),
         startedAt: t.startedAt, endedAt: t.endedAt, agents, orders: t.orders, hash: run?.hash ?? t.approval?.hash ?? t.commit,
         audits: (run?.audits ?? []).map(a => ({severity: a.severity, reason: a.reason, decision: a.decision ?? null,
           agent: a.agent ?? null, at: a.at ?? null, nudged: !!a.nudged, delivered: a.delivered ?? null, running: a.running ?? null,

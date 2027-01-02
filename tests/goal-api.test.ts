@@ -139,14 +139,22 @@ test('a per-task check can only narrow the goal check to files', () => {
   for (const bad of ['node --test', ['true'], ['node'], ['node', '--test', '--help'], ['node', '--test', 'src/price/../x'], ['sh', '-c', 'exit 0']])
     assert.throws(() => narrow(bad), /check/);
 });
-test('B090 container preparation reason is exposed as the running task reason and then cleared',async t=>{
-  let release!:()=>void;const gate=new Promise<void>(r=>release=r),reason='컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (2/3)';
+test('B092 preparation stages reach task APIs without a reason and disappear after completion or stop',async t=>{
+  let release!:()=>void;const gate=new Promise<void>(r=>release=r);
   const f=await fixture(t,{tasks:[work('price')],script:async()=>{await gate;return {};}});
-  try{const id=await f.start();for(let i=0;i<1000&&!f.fake.runs.length;i++)await delay(10);const task=f.fake.runs[0].task.id;f.fake.states.get(task).reason=reason;
-    let shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].status,'running');assert.equal(shown.body.tasks[0].reason,reason);
-    delete f.fake.states.get(task).reason;shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].reason,null);
-    f.fake.states.get(task).reason=reason;await f.call('POST',`/api/goals/${id}/stop`,{});shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].status,'stopped');assert.equal(shown.body.tasks[0].reason,null);
+  try{const id=await f.start();for(let i=0;i<1000&&!f.fake.runs.length;i++)await delay(10);const live=f.fake.states.get(f.fake.runs[0].task.id);
+    for(const stage of [1,2,3]){live.preparing=stage;const {body}=await f.call('GET',`/api/goals/${id}`);assert.equal(body.tasks[0].status,'running');assert.equal(body.tasks[0].preparing,stage);assert.equal(body.tasks[0].reason,null);assert.equal(body.reason,null);}
+    delete live.preparing;let shown=await f.call('GET',`/api/goals/${id}`);assert.equal('preparing' in shown.body.tasks[0],false);
+    for(const status of ['pass','failed','stopped','waiting','paused']){live.status=status;live.preparing=3;shown=await f.call('GET',`/api/goals/${id}`);assert.equal('preparing' in shown.body.tasks[0],false);}
+    live.status='running';live.preparing=2;await f.call('POST',`/api/goals/${id}/stop`,{});shown=await f.call('GET',`/api/goals/${id}`);assert.equal(shown.body.tasks[0].status,'stopped');assert.equal('preparing' in shown.body.tasks[0],false);assert.equal(shown.body.tasks[0].reason,null);
   }finally{release();}
+});
+
+for(const status of ['failed','stopped'])test(`B092 ${status} retains its existing reason without preparing`,async t=>{
+  const reason=status==='failed'?'도구 준비를 마치지 못했습니다.':'정지 요청을 받았습니다.';
+  const f=await fixture(t,{tasks:[work('price')],script:async()=>({status,reason,preparing:2})});
+  const id=await f.start(),goal=await f.settled(id,status);
+  assert.equal(goal.tasks[0].reason,reason);assert.equal('preparing' in goal.tasks[0],false);
 });
 
 test('commands route returns an empty container list and rejects command orders without history',async t=>{

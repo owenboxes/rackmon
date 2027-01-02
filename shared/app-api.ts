@@ -74,6 +74,7 @@ export type ReviewView = {module: string; name: string; agent: Agent; model: str
 export type TaskView = {
   id: string; team: string; title: string; risk: 'low' | 'mid' | 'high'; status: TaskStatus; after: string[];
   reason: string | null; startedAt: string | null; endedAt: string | null;
+  preparing?: 1 | 2 | 3;
   agents: AgentView[]; orders: OrderView[];
   hash: string | null; audits: AuditView[]; sessionContinued: boolean | null; queued: QueueInfo | null;
 } & {container: boolean; approval: ApprovalView | null;

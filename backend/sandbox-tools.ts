@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import type {Admission} from './admission.js';
 import type {Sandbox, Launch} from './sandbox.js';
+import type {TaskView} from '../shared/app-api.js';
 
 const node = '22.16.0';
 // https://nodejs.org/dist/v22.16.0/SHASUMS256.txt (linux-x64.tar.gz)
@@ -16,7 +17,7 @@ const files = [archive, ...cliFiles] as const;
 type File = typeof files[number];
 type Box = Pick<Sandbox, 'prepare' | 'exec' | 'execRoot'> & Partial<Pick<Sandbox, 'list'>>;
 export type CliVersions = {claude: string; codex: string};
-export type ToolsPreparationStep=1|2|3;
+export type ToolsPreparationStep=NonNullable<TaskView['preparing']>;
 export type ToolsPreparationProgress=(step:ToolsPreparationStep|null)=>void;
 export const toolsPreparationReason=(step:ToolsPreparationStep)=>`컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${step}/3)`;
 type Hashes = Record<typeof cliFiles[number], string>;

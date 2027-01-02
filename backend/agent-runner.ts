@@ -8,7 +8,7 @@ import {openGuard, recoverAgents, type CliHashes} from './guest-guard.js';
 import {LimitLedger, type Call, type Limits} from './limit-ledger.js';
 import {Sandbox, type Size} from './sandbox.js';
 import {CheckError, SandboxFiles} from './sandbox-files.js';
-import {SandboxTools,toolsPreparationReason,type ToolsPreparationProgress} from './sandbox-tools.js';
+import {SandboxTools,type ToolsPreparationProgress,type ToolsPreparationStep} from './sandbox-tools.js';
 import {appendRun, normalizeUsage, priceUsage, type RunRecord} from './run-records.js';
 import {count, emptyUsage, totalTokens, type Usage} from '../shared/run-usage.mjs';
 import {EFFORTS, supportedEfforts, resolve as resolveModel, validateModelId, type Effort} from '../shared/model-settings.mjs';
@@ -47,6 +47,7 @@ type Member = Session & {cli: Cli; model: string; effort?: string; context: numb
   /** A fixed sentence about the current step. Never a command or a file's text. */
   doing?: string};
 type State = {
+  preparing?: ToolsPreparationStep;
   status: 'running' | 'waiting' | 'paused' | 'failed' | 'stopped' | 'pass'; reason?: string; name?: string; hash?: string;
   audits?: (AuditEntry & {paused?: boolean})[]; auditsUsed?: number;
   // True once every agent that was started again kept its earlier session.
@@ -400,6 +401,7 @@ export class TeamRunner {
       rmSync(file+'.patch', {force: true});
       state.status = 'running';
       delete state.reason;
+      delete state.preparing;
       delete state.hash;
       delete state.waitingAccounts;
       delete state.continueWith;
@@ -501,10 +503,9 @@ export class TeamRunner {
       // The first run builds the Linux tools in sandboxes of their own: before the team takes memory, or the two can
       // never fit together. Any other failure shows again at install and is reported there.
       let tooling = '';
-      let preparationReason:string|undefined;
       const preparation:ToolsPreparationProgress=step=>{
-        if(step!==null){preparationReason=state.reason=toolsPreparationReason(step);persist();}
-        else if(preparationReason!==undefined&&state.reason===preparationReason){delete state.reason;preparationReason=undefined;persist();}
+        if(step!==null){state.preparing=step;persist();}
+        else if(state.preparing!==undefined){delete state.preparing;persist();}
       };
       try{await this.deps.tools.check(preparation).catch(error => {if (/^Linux 도구 준비 대기 중/.test(error?.message)) tooling = error.message;});}
       finally{preparation(null);}
