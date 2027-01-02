@@ -58,22 +58,27 @@ async function writeReceipt(data:string,record:object){
 }
 const receipt=(data:string)=>join(data,'pending-mac-update.json');
 async function clean(stage:string,data:string){
- await rm(stage,{recursive:true,force:true});
+ await rm(stage,{recursive:true,force:true,maxRetries:3,retryDelay:100});
  await rm(receipt(data),{force:true});
 }
 
 // The receipt names only our private sibling, never an arbitrary cleanup path.
 // After a power loss the installed bundle is either old or new, never missing.
-export async function recoverMac(data:string,current:string){
+export async function recoverMac(data:string,current:string,installed=bundle){
  const pending=await readFile(receipt(data),'utf8').catch(()=>'');
  if(!pending)return;
- const {name,target,version,ino,pid}=JSON.parse(pending);
- if(target!==bundle||typeof name!=='string'||!/^\.desktop-update-[a-zA-Z0-9]{6}$/.test(name))return;
- const stage=join(dirname(bundle),name);
+ const record=JSON.parse(pending);
+ const {name,target,version,ino,pid}=record;
+ if(target!==installed||typeof name!=='string'||!/^\.desktop-update-[a-zA-Z0-9]{6}$/.test(name))return;
+ const stage=join(dirname(installed),name);
  const info=await lstat(stage,{bigint:true}).catch(()=>undefined);
- if(!info?.isDirectory()||String(info.ino)!==ino||Number(info.uid)!==process.getuid!()||(info.mode&0o077n)!==0n)return;
+ if(!info?.isDirectory()||String(info.ino)!==ino)return;
+ if(process.platform!=='win32'&&(Number(info.uid)!==process.getuid!()||(info.mode&0o077n)!==0n))return;
  const marker=join(stage,'started');
- const alive=()=>{try{if(pid>1){process.kill(pid,0);return true;}}catch{}return false;};
+ const alive=()=>{
+  if(!Number.isSafeInteger(pid)||pid<=1)return false;
+  try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code!=='ESRCH';}
+ };
  if(version===current&&!await exists(join(stage,'failed'))){
   try{await writeFile(marker,'ready',{flag:'wx'});}
   catch{
@@ -83,11 +88,20 @@ export async function recoverMac(data:string,current:string){
  }
  const permission=await exists(join(stage,'permission'));
  const failed=version!==current||await exists(join(stage,'failed'));
- // Never remove the backup while its helper may still need it.
- for(let i=0;i<100&&alive();i++)await pause(50);
+ // Delivery is independent of removal. A locked folder must not replay a failure.
+ const notify=failed&&!record.reported;
+ if(notify)await writeReceipt(data,{...record,reported:true});
+ // Allow the successful swap to observe the marker. If the helper is still
+ // alive, preserve the receipt and retry cleanup on the next launch.
+ for(let i=0;i<(failed?10:100)&&alive();i++)await pause(50);
  // If even rollback was denied, candidate.app is the only backup.
- if(!alive()&&!(failed&&version===current))await clean(stage,data).catch(()=>{});
- if(failed)return {phase:'failed' as const,version,code:'install-failed' as const,manual:permission?'permission' as const:undefined};
+ if(!alive()&&!(failed&&version===current)){
+  try{await clean(stage,data);}
+  catch(error){
+   await writeReceipt(data,{...record,reported:failed,cleanupError:(error as NodeJS.ErrnoException).code});
+  }
+ }
+ if(notify)return {phase:'failed' as const,version,code:'install-failed' as const,manual:permission?'permission' as const:undefined};
 }
 
 export async function prepareMac(zip:string,version:string,assets:string,data:string,guard:number,arm:boolean){

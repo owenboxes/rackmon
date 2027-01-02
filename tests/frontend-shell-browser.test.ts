@@ -220,6 +220,24 @@ test('in the desktop app a narrow window keeps the title bar and the list, and t
   await page.waitForFunction(() => (window as unknown as {stub: Stub}).stub.themes.join() === 'system,light');
 });
 
+test('390px keeps wide title text inside the frame during the switch to phone controls', {skip}, async t => {
+  const {page, go} = await open(t, 'working', {width: 390, height: 844, bridge: true});
+  await go('#project/' + FAKE_PROJECT);
+  await page.locator('.aw-crumb button').first().waitFor();
+  // Freeze the frame between the CSS media change and React replacing the title with the phone bar.
+  const sizes = await page.evaluate(() => {
+    document.documentElement.removeAttribute('data-desktop');
+    const title = document.querySelector<HTMLElement>('.aw-title')!;
+    for (const el of title.querySelectorAll<HTMLElement>('span,button,b')) el.style.letterSpacing = '6px';
+    return {width: title.scrollWidth, buttons: [...title.querySelectorAll('button')].map(b => {
+      const {left, right, width, height} = b.getBoundingClientRect();
+      return {left, right, width, height};
+    })};
+  });
+  assert.ok(sizes.width <= 390, JSON.stringify(sizes));
+  for (const b of sizes.buttons) assert.ok(b.left >= 0 && b.right <= 390 && b.width >= 42 && b.height >= 42, JSON.stringify(b));
+});
+
 test('a phone keeps its own bar, without the title bar or data-list', {skip}, async t => {
   const {page, go} = await open(t, 'working', {width: 390, height: 844});
   await page.addInitScript(() => localStorage.setItem('agent-world.list', 'closed'));

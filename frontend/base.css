@@ -233,6 +233,12 @@ dialog.aw-find{padding:8px;width:min(560px,calc(100vw - 32px));margin-top:12vh;m
 
 @media(max-width:779px),(max-height:500px){
   *{-webkit-tap-highlight-color:transparent}
+  /* The phone button sizes apply before React swaps out the title on resize.
+     Reserve a touch target for the path, and let the product name yield first. */
+  :where(:root:not([data-desktop])) .aw-title>.aw-brand{min-width:0;flex-shrink:1}
+  :where(:root:not([data-desktop])) .aw-brand>span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  :where(:root:not([data-desktop])) .aw-title>.aw-crumb{flex:1 0 80px}
+  :where(:root:not([data-desktop])) .aw-crumb>button:first-child{max-width:100%}
   html,body,#root{height:100dvh;overflow-x:clip}
   .aw-chat-wrap{min-height:100%;display:flex;flex-direction:column}
   /* Phones only: a narrow desktop window keeps the desktop frame (data-desktop). :where adds no weight to the rules. */

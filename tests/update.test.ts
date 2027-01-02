@@ -1,12 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Updates,updateReceiver,newerStable,UpdatePermissionError} from '../desktop/updates.js';
-import {manualReason,matchesArchitecture} from '../desktop/mac-install.js';
+import {manualReason,matchesArchitecture,recoverMac} from '../desktop/mac-install.js';
 import {cleanStop} from '../desktop/update-stop.js';
 import {EventEmitter} from 'node:events';
 import {plainNotes} from '../desktop/update-notes.js';
 import {verifyDownload} from '../desktop/update-file.js';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdir,lstat,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
@@ -122,4 +122,25 @@ test('Mach-O verification rejects a wrong chip and truncated universal headers',
  assert.ok(matchesArchitecture(fat,true));assert.ok(matchesArchitecture(fat,false));
  assert.equal(matchesArchitecture(fat.subarray(0,32),true),false);
  assert.equal(matchesArchitecture(Buffer.alloc(0),false),false);
+});
+
+test('rollback reports once while the helper is live, then removes its stage on a later start',async()=>{
+ const data=await mkdtemp(join(tmpdir(),'rollback-'));
+ try{
+  const name='.desktop-update-123abc',stage=join(data,name),target=join(data,'Example.app');
+  await mkdir(stage,{mode:0o700});
+  const info=await lstat(stage,{bigint:true}),file=join(data,'pending-mac-update.json');
+  const record={name,target,version:'2.0.0',ino:String(info.ino),pid:process.pid};
+  await writeFile(file,JSON.stringify(record));
+  await writeFile(join(stage,'failed'),'');
+  const start=()=>recoverMac(data,'1.0.0',target);
+  assert.deepEqual(await start(),{phase:'failed',code:'install-failed',version:'2.0.0',manual:undefined});
+  assert.equal(await start(),undefined);
+  await lstat(stage);
+  const pending=JSON.parse(await readFile(file,'utf8'));
+  assert.equal(pending.reported,true);
+  await writeFile(file,JSON.stringify({...pending,pid:0}));
+  assert.equal(await start(),undefined);
+  await assert.rejects(lstat(stage));await assert.rejects(lstat(file));
+ }finally{await rm(data,{recursive:true,force:true});}
 });

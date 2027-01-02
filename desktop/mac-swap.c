@@ -15,13 +15,16 @@ static int mark(const char *name) {
     return 0;
 }
 
-static int launch(const char *app) {
+static int launch(const char *app, int wait_for_open) {
     pid_t child = fork();
     if (child < 0) return -1;
     if (!child) {
+        if (chdir("/") != 0) _exit(1);
         execl("/usr/bin/open", "open", app, (char *)NULL);
         _exit(1);
     }
+    // The restored app may already be waiting for us to exit before cleaning up.
+    if (!wait_for_open) return 0;
     int status;
     return waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
@@ -44,7 +47,7 @@ int main(int argc, char **argv) {
     if (renamex_np("candidate.app", app, RENAME_SWAP)) {
         if (errno == EPERM || errno == EACCES || errno == EROFS) mark("permission");
     } else {
-        if (launch(app) == 0) {
+        if (launch(app, 1) == 0) {
             for (int i = 0; i < 900; ++i) {
                 if (access("started", F_OK) == 0) return 0;
                 usleep(100000);
@@ -55,5 +58,5 @@ int main(int argc, char **argv) {
         if (renamex_np("candidate.app", app, RENAME_SWAP)) mark("permission");
     }
     mark("failed");
-    return launch(app);
+    return launch(app, 0);
 }
