@@ -17,6 +17,12 @@ const PROVIDERS: ProviderId[] = ['claude-code', 'codex', 'antigravity'];
 // What a terminal session of each AI gets. A chat must never carry it.
 const full = {codex: '--dangerously-bypass-approvals-and-sandbox', 'claude-code': '--dangerously-skip-permissions', antigravity: '--dangerously-skip-permissions'};
 
+function folderRule(rule: string) {
+  assert.match(rule, /이 대화에는 작업 폴더가 없다/);
+  assert.match(rule, /현재 폴더.*앱 내부 경로.*말하지/);
+  assert.match(rule, /Chat은 폴더와 연결되지 않으며 파일 작업은 Work에서/);
+}
+
 async function app(t: TestContext, provider: ProviderId) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'chat-access-'))), layoutFile = join(root, 'workplace.json'), desks = defaultDesks();
   Object.assign(desks[0]!, {provider, projectCwd: root});
@@ -74,6 +80,11 @@ for (const provider of PROVIDERS) test(`a new ${provider} chat is a plain conver
   assert.equal(terminal.approvalSupported, false);
   env.runtime.sendDeskChat({deskId: 1, runId, text: 'write a file', key: 'chat-access-send-0001'});
   plain(provider, env.calls[0]!);
+  assert.equal(env.calls[0]![2].cwd, env.root);
+  const args = env.calls[0]![1];
+  folderRule(provider === 'claude-code' ? args[args.indexOf('--append-system-prompt') + 1]!
+    : provider === 'codex' ? JSON.parse(args.find(a => a.startsWith('developer_instructions='))!.slice('developer_instructions='.length))
+    : (JSON.parse(env.written.join('')) as {message: {content: string}}).message.content);
   if (provider === 'antigravity') {
     assert.equal((JSON.parse(env.written.join('')) as {message: {content: string}}).message.content, CHAT_RULE + '\n\nwrite a file');
     assert.deepEqual(env.runtime.snapshot().desks[1]!.chat!.items.map(item => 'text' in item ? item.text : ''), ['write a file'], 'the screen shows what was typed');
@@ -90,6 +101,7 @@ for (const provider of PROVIDERS) test(`a saved ${provider} chat resumes as a pl
   env.runtime.sendDeskChat({deskId: 0, runId, text: 'write a file', key: 'chat-access-send-0002'});
   const call = env.calls.at(-1)!;
   plain(provider, call);
+  assert.equal(call[2].cwd, env.root);
   assert.ok(call[1].includes(session) && call[1].includes(provider === 'claude-code' ? '--resume' : provider === 'codex' ? 'resume' : '--conversation'));
 });
 
