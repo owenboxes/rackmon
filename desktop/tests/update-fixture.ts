@@ -27,7 +27,7 @@ updater.setFeedURL({provider:'generic',url:F23_CONFIG.feed});
 const updates=new Updates(app.getVersion(),{check:()=>updater.release(),download:async()=>{try{await updater.verifiedDownload();}catch(error){const e=error as {code?:string;message?:string};downloadFailure={code:e.code,verification:e.message==='update not downloaded'?'missing':e.message==='update checksum mismatch'?'checksum':undefined};throw error;}},verify:()=>updater.verifyDownloaded(),install:async()=>{
  if(Number(backend.count)>0&&!await allowQuit(async options=>{question=options;return {response:choice};},true,Number(backend.count)))return false;
  await cleanStop(service);serviceStopped=true;await updater.verifyDownloaded();updater.quitAndInstall(true,true);return true;
-}},async()=>{});
+}},async()=>{},false);
 const result=join(data,'result.json');
 async function record(nonce:number){await writeFile(result,JSON.stringify({nonce,name:app.getName(),version:app.getVersion(),state:updates.value,login:app.getLoginItemSettings().openAtLogin,marker:await readFile(join(data,'marker'),'utf8').catch(()=>''),pid:process.pid,backend,question,serviceStopped,downloadFailure}));}
 await record(0);let busy=false,last=0;

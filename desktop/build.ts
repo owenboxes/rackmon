@@ -21,6 +21,7 @@ export async function build(plan:Plan=buildPlan(process.platform,process.arch,[]
  }
  await buildUi(join(runtime,'dist'));
  if(mac){
+  execFileSync('/usr/bin/clang',['-Wall','-Werror',join(dir,'mac-swap.c'),'-o',join(runtime,'mac-swap')]);
   // The guard is one script, run by the packaged node (mac-guard.ts).
   const bundle=await rolldown({input:join(dir,'job-guard.ts'),platform:'node',resolve:{extensionAlias:{'.js':['.ts','.js']}}});
   try{await bundle.write({file:join(runtime,'desktop/job-guard.mjs'),format:'es',sourcemap:false,codeSplitting:false});}finally{await bundle.close();}
