@@ -8,7 +8,7 @@ import {join, resolve, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {freeBytes} from './admission.js';
 import {hostChanges} from './host-runner.js';
-import {toolsPreparationReason} from './sandbox-tools.js';
+import type {ToolsPreparationStep} from './sandbox-tools.js';
 import {dataFolder} from './platform.js';
 import {configuredTask, type Task} from './agent-runner.js';
 import {readImports, type ImportGraph} from './import-graph.js';
@@ -28,6 +28,7 @@ export type GoalTask = Task;
 export type AuditRecord = {severity: string; kind?: string; reason: string; at?: string; paused?: boolean; decision?: string;
   agent?: string; nudged?: boolean; delivered?: boolean; running?: boolean; decidedBy?: string; fallback?: string};
 export type RunState = {status: 'running' | 'waiting' | 'paused' | 'failed' | 'stopped' | 'pass'; reason?: string; hash?: string;
+  preparing?: ToolsPreparationStep;
   applied?: boolean; waitUntil?: number; waitingAccounts?: {account: string; resetAt?: number}[];
   usage?: {tokens?: number | null; usd?: number | null; knownUsd?: number; partial?: boolean};
   agents?: {role: string; cli: string; model: string; active?: boolean; doing?: string}[];
@@ -370,11 +371,10 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
   // Built field by field so that prompts, sessions and commands stay inside.
   function view(state: State) {
     const job = jobs.get(state.id), lost = state.status === 'running' && !job;
-    const taskReason=(r:Row)=>{
-      if(r.reason)return r.reason;
-      if(r.container===false||r.status!=='running'||job?.stopped||!job?.running.has(r.id))return null;
+    const preparation=(r:Row)=>{
+      if(r.container===false||r.status!=='running'||job?.stopped||!job?.running.has(r.id))return {};
       const live=peek(r);
-      return live?.status==='running'&&([1,2,3] as const).some(step=>live.reason===toolsPreparationReason(step))?live.reason!:null;
+      return live?.status==='running'&&live.preparing!==undefined?{preparing:live.preparing}:{};
     };
     return {
       ...(state.wiring ? {wiring: structuredClone(state.wiring)} : {}),
@@ -385,7 +385,7 @@ export function createCoordinator({repo, data:storage=join(repo,'data'), ask, ru
       checked: !!state.check?.length, landed: !!state.landed, landing: !!job?.landing,
       hold: state.hold ? {code: 'unsaved-files' as const, files: [...state.hold.files]} : null,
       orders: (state.orders ?? []).map(order => ({...order})),
-      tasks: state.rows.map(r => ({id: r.id, team: r.team, title: r.title, status: r.status, reason: taskReason(r), after: [...r.after],
+      tasks: state.rows.map(r => ({id: r.id, team: r.team, title: r.title, status: r.status, reason: r.reason||null, ...preparation(r), after: [...r.after],
         risk: r.risk, was: r.was, startedAt: r.startedAt ?? null, endedAt: r.endedAt ?? null, owns: [...r.owns],
         agents: r.agents.map(({role, cli, model, effort}) => ({role, cli, model, ...(effort ? {effort} : {})})), approval: r.approval ?? null, asking: !!r.question,
         tokens: r.tokens, usd: r.usd, container: r.container !== false, base: r.base ?? null, commit: r.commit ?? null,

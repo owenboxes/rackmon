@@ -6,7 +6,7 @@ import {mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium, type Browser, type Page} from 'playwright-core';
-import type {AppOrg, GoalView} from '../shared/app-api.js';
+import type {AppOrg, GoalView, TaskView} from '../shared/app-api.js';
 import {buildUi} from '../frontend/build.js';
 import {createClient} from '../frontend/core/client.js';
 import {reasoningName} from '../frontend/ui/ai-settings-logic.js';
@@ -30,8 +30,9 @@ after(async () => {
   if (dist) await rm(dist, {recursive: true, force: true});
 });
 
-async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900} = {}) {
-  const fake = await startFakeApi({scenario, staticRoot: dist});
+async function open(t: TestContext, scenario: Scenario, {lang = 'ko', theme = 'dark' as 'dark' | 'light', width = 1280, height = 900, preparing}:
+  {lang?: string; theme?: 'dark' | 'light'; width?: number; height?: number; preparing?: TaskView['preparing']} = {}) {
+  const fake = await startFakeApi({scenario, staticRoot: dist, preparing});
   t.after(() => fake.close());
   const context = await browser.newContext({viewport: {width, height}, colorScheme: theme, locale: 'ko-KR'});
   t.after(() => context.close());
@@ -497,4 +498,45 @@ test('names and models chosen on the team screen are saved and shown on the work
   // Nothing inside a card, the top card or the panel is wider than it.
   assert.equal(await page.locator('.rn-node, .rn-panel').evaluateAll(list => list.filter(e => e.scrollWidth > e.clientWidth + 1).length), 0);
   await shot(page, '23-run-long-name-ko-dark-780');
+});
+
+test('B-092: preparing stages localize in Korean and English, and normal reasons stay intact', {skip}, async t => {
+  const cases = [
+    {lang: 'ko' as const, text: (step: number) => `컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${step}/3)`, noKorean: false},
+    {lang: 'en' as const, text: (step: number) => `Downloading programs for the container. This only happens the first time and can take over 10 minutes depending on your internet speed. (${step}/3)`, noKorean: true},
+  ];
+  for (const {lang, text, noKorean} of cases) {
+    const {fake, page, go} = await open(t, 'working', {lang, preparing: 1});
+    await go(run('run'));
+    const taskCard = box(page, 'api 작업');
+    await taskCard.waitFor();
+    await taskCard.getByRole('button', {name: /web-1/}).click();
+    const panel = page.locator('.rn-panel'), banner = page.locator('.rn-banners .rn-banner');
+
+    for (const step of [1, 2, 3] as const) {
+      if (step > 1) fake.setPreparing(step);
+      const wanted = text(step);
+      const cardNote = taskCard.locator('.note');
+      await cardNote.filter({hasText: wanted}).waitFor();
+      assert.equal(await cardNote.getAttribute('title'), wanted);
+      const panelNote = panel.locator('.rn-card .note');
+      await panelNote.filter({hasText: wanted}).waitFor();
+      await banner.filter({hasText: wanted}).waitFor();
+      if (noKorean) {
+        assert.equal(/[가-힣]/u.test((await cardNote.textContent()) ?? ''), false);
+        assert.equal(/[가-힣]/u.test((await panelNote.textContent()) ?? ''), false);
+        assert.equal(/[가-힣]/u.test((await banner.textContent()) ?? ''), false);
+      }
+    }
+
+    // Another task without preparing keeps showing its normal reason.
+    await box(page, 'audit 작업').locator('.note').filter({hasText: '감사가 잠시 멈췄습니다.'}).waitFor();
+
+    // Once preparing ends, a normal reason is shown in the same place instead.
+    const fallbackReason = '일반 안내 문구입니다.';
+    fake.setPreparing(null, fallbackReason);
+    await taskCard.locator('.note').filter({hasText: fallbackReason}).waitFor();
+    await panel.locator('.rn-card .note').filter({hasText: fallbackReason}).waitFor();
+    await banner.waitFor({state: 'detached'});
+  }
 });

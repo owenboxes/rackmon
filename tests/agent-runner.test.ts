@@ -435,26 +435,26 @@ for(const limits of [undefined,{tokens:100},{usd:1}])test(`C52 reset cumulative 
   f.during(()=>{if(!queued){queued=true;f.runner.command(f.task.id,'role:x',{name:'context',args:''},v=>{if(v.result)results.push(v.result);});}});
   const state=await f.runner.run(f.task);assert.equal(state.status,limits?'stopped':'pass');assert.equal(state.usage?.partial,true);assert.equal(results[0].ok,!limits);
 });
-test('B090 a preparing task stays running, shows each stage and clears the notice on completion',async t=>{
+test('B092 a preparing task exposes numeric stages without a reason and omits them on completion',async t=>{
   let entered!:()=>void,release!:()=>void,notify:((stage:1|2|3|null)=>void)|undefined,calls=0;
   const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
   const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){if(++calls===1){notify=progress;progress?.(1);entered();await gate;}return Buffer.alloc(0);},async install(){return {claude:'a',codex:'b','codex-exec-server':'c','codex-code-mode-host':'d'};}}});
   const done=f.runner.run(f.task);await ready;
-  try{for(const stage of [1,2,3] as const){notify?.(stage);const state=f.runner.status(f.task.id);assert.equal(state.status,'running');assert.equal(state.reason,`컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${stage}/3)`);}}
+  try{for(const stage of [1,2,3] as const){notify?.(stage);const state=f.runner.status(f.task.id);assert.equal(state.status,'running');assert.equal(state.preparing,stage);assert.equal(state.reason,undefined);}}
   finally{release();await done;}
-  assert.equal(f.runner.status(f.task.id).reason,undefined);
+  assert.equal(f.runner.status(f.task.id).reason,undefined);assert.equal('preparing' in f.runner.status(f.task.id),false);
 });
-test('B090 stop during preparation waits for the existing build and clears the notice afterwards',async t=>{
+test('B092 stop during preparation waits for the existing build and clears the notice afterwards',async t=>{
   let entered!:()=>void,release!:()=>void,settled=false,calls=0;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
   const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){if(++calls===1){progress?.(1);entered();await gate;}return Buffer.alloc(0);},async install(){return {claude:'a',codex:'b','codex-exec-server':'c','codex-code-mode-host':'d'};}}});
   const done=f.runner.run(f.task).then(s=>{settled=true;return s;});await ready;
   let state:Awaited<typeof done>|undefined;
-  try{f.runner.stop(f.task.id);await new Promise(r=>setTimeout(r,30));assert.equal(settled,false);assert.match(f.runner.status(f.task.id).reason!,/받는 중/);}finally{release();state=await done;}
-  assert.equal(state.status,'stopped');assert.doesNotMatch(state.reason??'',/받는 중/);
+  try{f.runner.stop(f.task.id);await new Promise(r=>setTimeout(r,30));assert.equal(settled,false);assert.equal(f.runner.status(f.task.id).preparing,1);assert.equal(f.runner.status(f.task.id).reason,undefined);}finally{release();state=await done;}
+  assert.equal(state.status,'stopped');assert.equal(state.reason,'정지 요청을 받았습니다.');assert.equal('preparing' in state,false);
 });
-test('B090 preparation failure does not leave the receiving notice on the failed task',async t=>{
+test('B092 preparation failure preserves its failure reason and omits preparing',async t=>{
   const f=fixture(t,'claude',{tools:{async check(progress?:(stage:1|2|3|null)=>void){progress?.(1);throw Error('Linux 도구를 준비하거나 전송하지 못했습니다.');},async install(){throw Error('Linux 도구를 준비하거나 전송하지 못했습니다.');}}});
-  const state=await f.runner.run(f.task);assert.equal(state.status,'failed');assert.doesNotMatch(state.reason??'',/받는 중/);
+  const state=await f.runner.run(f.task);assert.equal(state.status,'failed');assert.equal(state.reason,'팀을 시작하지 못했습니다. 샌드박스와 도구를 확인하세요.');assert.equal('preparing' in state,false);
 });
 
 test('C52 container commands run FIFO after success, are separate from steer, and close admission',async t=>{

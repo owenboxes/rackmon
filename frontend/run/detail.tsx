@@ -13,7 +13,7 @@ import {Button, Status} from '../ui/index.js';
 import {agentKind, flowWiring, type MapTeam} from './logic.js';
 import {modelName, useQueueText, type Catalog, type Label} from './panel.js';
 import {waitingFor} from './rack.js';
-import {words} from './words.js';
+import {taskReason, words} from './words.js';
 
 export type Session = {task: string; role: string};
 type Shared = {goal: GoalView; teams: MapTeam[]; label: Label; catalog: Catalog; session: Session | null;
@@ -56,6 +56,7 @@ function TaskBlock({task, coordinator, goal, teams, label, catalog, session, ope
   const dependencies = waitingFor(task, goal, new Map(teams.map(x => [x.key, x.name])));
   const parent = task.parent ? goal.tasks.find(x => x.id === task.parent) : undefined;
   const parts = (task.parts ?? []).flatMap(id => goal.tasks.filter(x => x.id === id));
+  const reason = taskReason(task, lang);
   return <div className="rn-task" role="group" aria-label={task.title}>
     <div className="tm-head"><span className="tm-grow rn-clamp" title={task.title}>{task.title}</span>
       <Status kind={statusKind(task.status)}>{tasks[task.status]}</Status></div>
@@ -66,7 +67,7 @@ function TaskBlock({task, coordinator, goal, teams, label, catalog, session, ope
         {teamName(teams, part.team)} · {part.title} <Status kind={statusKind(part.status)}>{tasks[part.status]}</Status></button>)}
     </div>}
     {task.queued ? <span className="note sm">{queued(task.queued)}</span>
-      : task.reason && <span className="note sm rn-clamp" title={task.reason}>{task.reason}</span>}
+      : reason && <span className="note sm rn-clamp" title={reason}>{reason}</span>}
     {(waiting || task.status === 'waiting') && dependencies.length > 0 &&
       <span className="mute sm">{t.waitingFor}: {dependencies.join(', ')}</span>}
     {task.reviews && <Reviews reviews={task.reviews} />}

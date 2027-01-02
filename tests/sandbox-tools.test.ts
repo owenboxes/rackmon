@@ -57,6 +57,12 @@ test('B090 a failed build clears its preparation stage',async t=>{
   await assert.rejects(f.tools.prepare(f.dir));off();assert.deepEqual(stages,[1,null]);
 });
 
+for(const failed of [false,true])test(`B092 a late subscriber has no preparation stage after ${failed?'failure':'completion'}`,async t=>{
+  const f=fixture(t),stages:(number|null)[]=[];f.stop(failed);
+  if(failed)await assert.rejects(f.tools.prepare(f.dir));else await f.tools.prepare(f.dir);
+  const off=f.tools.onPrepare(stage=>stages.push(stage));off();assert.deepEqual(stages,[]);
+});
+
 test('only fresh images supply binaries, same lock reuses validated cache', async t => {
   const {dir, tools, images, installs, data, hash} = fixture(t);
   await tools.prepare(dir);

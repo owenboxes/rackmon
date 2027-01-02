@@ -12,7 +12,7 @@ import {cliCommandsToList, commandIn, hasSlashCommandName, isEntry, type Command
 import {Button, Confirm, Failed, Status, Time} from '../ui/index.js';
 import {agentKind, canChangeModel, canDecide, canUseCliCommands, commandOrderState, isActive, isQueued, isShortResult, orderState, ordersFor, type GraphTeam} from './logic.js';
 import {Markdown} from './markdown.js';
-import {queueWords, words} from './words.js';
+import {queueWords, taskReason, words} from './words.js';
 import {AiSettings,type AiChoice} from '../ui/ai-settings.js';
 
 export type Catalog = ModelSettingsView['catalog'] | undefined;
@@ -73,10 +73,11 @@ export function TopPanel({projectId, goal, reload, role, agent, controls}: Share
 
 export function AgentPanel({projectId, goal, reload, label, task, agent, team, catalog, details, setDetails, controls}:
   Shared & {label: Label; task: TaskView; agent: AgentView; team: GraphTeam; catalog: Catalog; details: boolean; setDetails(open: boolean): void; controls?: ReactNode}) {
-  const t = useWords(words), agents = useWords(agentWords), tasks = useWords(taskWords), queued = useQueueText();
+  const {lang} = useApp(), t = useWords(words), agents = useWords(agentWords), tasks = useWords(taskWords), queued = useQueueText();
   const coordinator = agent.role === team.coordinator;
   const after = task.after.map(id => goal.tasks.find(x => x.id === id)?.title ?? id);
   const risk = {low: t.riskLow, mid: t.riskMid, high: t.riskHigh}[task.risk];
+  const reason = taskReason(task, lang);
   return <>
     <div className="rn-phead">
       <div className="bar grow rn-phead-main"><h2 className="grow rn-name">{label(agent.role)}</h2>{coordinator && <span className="rn-tag">{t.coordinator}</span>}</div>
@@ -90,7 +91,7 @@ export function AgentPanel({projectId, goal, reload, label, task, agent, team, c
       <div className="rn-name"><b>{task.title}</b></div>
       <div className="bar"><Status kind={statusKind(task.status)}>{tasks[task.status]}</Status>
         <span className="mute sm">{risk} · {team.container ? t.container : t.host}</span></div>
-      {task.reason && <div className="note sm prewrap">{task.reason}</div>}
+      {reason && <div className="note sm prewrap">{reason}</div>}
       {task.queued && <div className="note sm">{t.queued}: {queued(task.queued)}</div>}
       {after.length > 0 && <div className="mute sm rn-name">{t.after}: {after.join(', ')}</div>}
     </div>

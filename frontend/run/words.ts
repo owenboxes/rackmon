@@ -1,5 +1,5 @@
-import type {QueueInfo} from '../../shared/app-api.js';
-import {dict} from '../i18n/dict.js';
+import type {QueueInfo, TaskView} from '../../shared/app-api.js';
+import {dict, type Lang} from '../i18n/dict.js';
 
 export const words = dict({
   waitingFor: '기다리는 작업', resultCheck: '결과 확인', taskLimits: '과제 한도', tokens: '토큰', cost: '비용', session: '세션',
@@ -13,6 +13,7 @@ export const words = dict({
   expand: '전체 화면으로 보기', closePanel: '세션 창 닫기', backToGraph: '흐름으로 돌아가기',
   asked: '맡긴 일', result: '결과', task: '과제', after: '먼저 끝나야 하는 과제', idle: '아직 맡은 일이 없습니다.',
   riskLow: '위험도 낮음', riskMid: '위험도 보통', riskHigh: '위험도 높음', queued: '대기 이유',
+  preparing: (step: NonNullable<TaskView['preparing']>) => `컨테이너에 넣을 프로그램을 받는 중입니다. 처음 한 번만 하며, 인터넷 속도에 따라 10분 넘게 걸릴 수 있습니다. (${step}/3)`,
   orders: '보낸 지시', delivered: '전달됨', undelivered: '전달하지 못함', later: '대기 중: 다음 차례에 전달합니다', onResume: '대기 중: 이어가면 전달합니다', order: '지시', orderHint: '이 세션에 지시하기 · /로 명령어', stopTitle: '작업을 멈출까요?', stopBody: '멈춘 작업은 이어가기를 누르면 계속합니다.', send: '보내기', sending: '보내는 중…',
   toTop: '이 작업 전체에 적용됩니다', toPair: '이 에이전트와 팀 코디네이터에게만 전달', toAgent: '이 에이전트에게만 전달',
   emptyOrder: '지시할 내용을 적어 주세요.', sent: '지시를 보냈습니다.', kept: '지시를 받았습니다. 다음 차례에 전달합니다.', keptStopped: '지시를 받았습니다. 이어가면 전달합니다.',
@@ -50,6 +51,7 @@ export const words = dict({
   expand: 'Expand', closePanel: 'Close session', backToGraph: 'Back to flow',
   asked: 'What you asked for', result: 'Result', task: 'Task', after: 'Waits for', idle: 'Nothing assigned yet.',
   riskLow: 'Low risk', riskMid: 'Medium risk', riskHigh: 'High risk', queued: 'Waiting because',
+  preparing: step => `Downloading programs for the container. This only happens the first time and can take over 10 minutes depending on your internet speed. (${step}/3)`,
   orders: 'Orders sent', delivered: 'Delivered', undelivered: 'Not delivered', later: 'Queued: goes with the next turn', onResume: 'Queued: goes when you resume', order: 'Order', orderHint: 'Give this session an order · / for commands', stopTitle: 'Stop this work?', stopBody: 'Press Continue to go on with a stopped work.', send: 'Send', sending: 'Sending…',
   toTop: 'Applies to the whole work', toPair: 'Goes to this agent and its coordinator only', toAgent: 'Goes to this agent only',
   emptyOrder: 'Write the order first.', sent: 'Order sent.', kept: 'Order kept. It goes with the next turn.', keptStopped: 'Order kept. It goes when you resume.',
@@ -84,3 +86,6 @@ export const queueWords = dict<Record<QueueInfo['code'], string>>({'same-files':
   {'same-files': 'Waiting for a task that edits the same files.', 'shared-file': 'A task that edits a shared file goes first.',
     order: 'Waiting for an earlier task.', memory: 'Waiting for free memory.', cap: 'The number of tasks running together is full.',
     'team-limit': 'Waiting for the team count limit.', 'account-limit': 'Waiting for an account limit.'});
+
+export const taskReason = (task: Pick<TaskView, 'preparing' | 'reason'>, lang: Lang) =>
+  task.preparing ? words[lang].preparing(task.preparing) : task.reason;

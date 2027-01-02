@@ -147,6 +147,8 @@ function Work({projectId, goal, view, reload, org, orgRead, expanded, setExpande
     void action.run(async () => {await api.call(route, {params, request: {}}); await reload();});
 
   const shared = {projectId, goal, reload};
+  const preparing = goal.status === 'running' ? goal.tasks.find(x => x.status === 'running' && x.preparing)?.preparing : undefined;
+  const bannerReason = goal.reason ?? (preparing ? t.preparing(preparing) : null);
   const topText = [view.top.id && names.get(view.top.id), view.top.agent && AGENT_NAMES[view.top.agent]].filter(Boolean).join(' · ');
   const controls = !isExpanded ? <div className="rn-panel-acts">
     <button type="button" ref={expandBtn} className="rn-ib" aria-label={t.expand} title={t.expand} onClick={expand}>
@@ -178,7 +180,7 @@ function Work({projectId, goal, view, reload, org, orgRead, expanded, setExpande
         {goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className="err prewrap">{goal.reason}</div>}
         <div className="bar"><span className="grow">{t.failedNext}</span>
           <Button kind="sec" onClick={() => navigate({view: 'project', project: projectId})}>{t.toProject}</Button></div>
-      </div> : goal.reason && !repeatsStatus(goal.reason, status[goal.status]) && <div className="rn-banner rn-warn note prewrap">{goal.reason}</div>}
+      </div> : bannerReason && !repeatsStatus(bannerReason, status[goal.status]) && <div className="rn-banner rn-warn note prewrap">{bannerReason}</div>}
       {goal.status === 'unchecked' && <div className="rn-banner rn-warn note">{t.uncheckedNext}</div>}
       {goal.status === 'stopped' && !goal.limit && <div className="mute sm">{t.stoppedNext}</div>}
       {goal.summary && <div className="rn-banner"><b>{t.result}</b> <span className="prewrap">{goal.summary}</span></div>}
