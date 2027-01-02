@@ -57,8 +57,18 @@ async function writeReceipt(data:string,record:object){
  await rename(file+'.new',file);
 }
 const receipt=(data:string)=>join(data,'pending-mac-update.json');
-async function clean(stage:string,data:string){
- await rm(stage,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+async function sameStage(stage:string,ino:string){
+ const info=await lstat(stage,{bigint:true}).catch(()=>undefined);
+ return info?.isDirectory()&&String(info.ino)===ino&&
+  (process.platform==='win32'||Number(info.uid)===process.getuid!()&&(info.mode&0o077n)===0n);
+}
+async function clean(stage:string,data:string,ino:string){
+ // The helper may have taken time to exit. A replacement at this name is not ours.
+ if(!await sameStage(stage,ino))return;
+ // Electron's recursive fs can descend into candidate.app/Contents/Resources/app.asar.
+ // Use the OS for this one directory without disabling ASAR for the running app.
+ if(process.platform==='darwin')await run('/bin/rm',['-rf','--',stage]);
+ else await rm(stage,{recursive:true,force:true,maxRetries:3,retryDelay:100});
  await rm(receipt(data),{force:true});
 }
 
@@ -71,9 +81,7 @@ export async function recoverMac(data:string,current:string,installed=bundle){
  const {name,target,version,ino,pid}=record;
  if(target!==installed||typeof name!=='string'||!/^\.desktop-update-[a-zA-Z0-9]{6}$/.test(name))return;
  const stage=join(dirname(installed),name);
- const info=await lstat(stage,{bigint:true}).catch(()=>undefined);
- if(!info?.isDirectory()||String(info.ino)!==ino)return;
- if(process.platform!=='win32'&&(Number(info.uid)!==process.getuid!()||(info.mode&0o077n)!==0n))return;
+ if(!await sameStage(stage,ino))return;
  const marker=join(stage,'started');
  const alive=()=>{
   if(!Number.isSafeInteger(pid)||pid<=1)return false;
@@ -96,7 +104,7 @@ export async function recoverMac(data:string,current:string,installed=bundle){
  for(let i=0;i<(failed?10:100)&&alive();i++)await pause(50);
  // If even rollback was denied, candidate.app is the only backup.
  if(!alive()&&!(failed&&version===current)){
-  try{await clean(stage,data);}
+  try{await clean(stage,data,ino);}
   catch(error){
    await writeReceipt(data,{...record,reported:failed,cleanupError:(error as NodeJS.ErrnoException).code});
   }
@@ -105,11 +113,12 @@ export async function recoverMac(data:string,current:string,installed=bundle){
 }
 
 export async function prepareMac(zip:string,version:string,assets:string,data:string,guard:number,arm:boolean){
- let stage:string|undefined;
+ let stage:string|undefined,ino:string|undefined;
  try{
   stage=await mkdtemp(join(dirname(bundle),prefix));
   await chmod(stage,0o700);
-  const record={name:basename(stage),target:bundle,version,ino:String((await lstat(stage,{bigint:true})).ino)};
+  ino=String((await lstat(stage,{bigint:true})).ino);
+  const record={name:basename(stage),target:bundle,version,ino};
   await writeReceipt(data,record);
   const unpack=join(stage,'unpack');
   await run('/usr/bin/ditto',['-x','-k',zip,unpack]);
@@ -127,10 +136,10 @@ export async function prepareMac(zip:string,version:string,assets:string,data:st
   const dir=stage;
   return {
    arm:()=>new Promise<void>((ok,fail)=>proc.stdin.end('Y',(error?:Error)=>error?fail(error):ok())),
-   cancel:async()=>{proc.stdin.destroy();await clean(dir,data);}
+   cancel:async()=>{proc.stdin.destroy();await clean(dir,data,record.ino);}
   };
  }catch(error){
-  if(stage)await clean(stage,data).catch(()=>{});
+  if(stage&&ino)await clean(stage,data,ino).catch(()=>{});
   if(['EPERM','EACCES','EROFS'].includes((error as NodeJS.ErrnoException).code??''))throw new UpdatePermissionError();
   throw error;
  }
