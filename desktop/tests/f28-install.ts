@@ -24,10 +24,11 @@ const exists=(path:string)=>stat(path).then(()=>true,()=>false);
 const before=await snapshot();assert.equal(before.folders,1,'locate production before installing');
 const dir=await realpath(await mkdtemp(join(tmpdir(),'f28-accept-'))),stamp=Number(process.env.F28_STAMP)||Date.now(),appId='org.agentworld.f28.'+stamp;
 const rel=relative(await realpath(tmpdir()),dir);assert.ok(!isAbsolute(rel)&&!rel.startsWith('..')&&basename(dir).startsWith('f28-accept-'),'only an owned temporary directory may be removed');
-type Version='0.4.0'|'0.4.1'|'0.4.2'|'0.5.0';
-const names:Record<Version,string>={'0.4.0':'Agent World f28 '+stamp,'0.4.1':'Rakmo f28 '+stamp,'0.4.2':PRODUCT+' f28 '+stamp,'0.5.0':PRODUCT+' f28 '+stamp};
+type Version='0.4.0'|'0.4.1'|'0.4.2'|'0.5.0'|'0.5.1';
+const NEW_VERSION='0.5.1' as const;
+const names:Record<Version,string>={'0.4.0':'Agent World f28 '+stamp,'0.4.1':'Rakmo f28 '+stamp,'0.4.2':PRODUCT+' f28 '+stamp,'0.5.0':PRODUCT+' f28 '+stamp,'0.5.1':PRODUCT+' f28 '+stamp};
 assert.equal(new Set(Object.values(names)).size,3,'three different names');
-const sources={'0.4.0':'v0.4.0','0.4.1':'feat/app-shell','0.4.2':'v0.4.2','0.5.0':'copy of the worktree'};
+const sources={'0.4.0':'v0.4.0','0.4.1':'feat/app-shell','0.4.2':'v0.4.2','0.5.0':'v0.5.0','0.5.1':'copy of the worktree'};
 // Versions before 0.4.1 set no app id of their own, so their login entry has Electron's name; here a throwaway one.
 const legacy=appId+'-legacy';
 const dataName='agent-world-f28-'+stamp,profileName=dataName+'-desktop';
@@ -35,12 +36,13 @@ const local=process.env.LOCALAPPDATA!,data=join(local,dataName),profile=join(loc
 const parent=join(dir,'f28-programs'),folderOf=(v:Version)=>join(parent,names[v]),exeOf=(v:Version)=>join(folderOf(v),names[v]+'.exe');
 const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
 const results:Record<string,unknown>[]=[];let app:ElectronApplication|undefined,payload=Buffer.alloc(0),changedProduction=false,seeds=0;
-const artifact=names['0.5.0'].replaceAll(' ','-')+'-0.5.0-Setup.exe';
-const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml')){const sha=createHash('sha512').update(payload).digest('base64');res.end(`version: 0.5.0\nfiles:\n  - url: ${artifact}\n    sha512: ${sha}\n    size: ${payload.length}\npath: ${artifact}\nsha512: ${sha}\n`);}else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
+const artifact=names[NEW_VERSION].replaceAll(' ','-')+`-${NEW_VERSION}-Setup.exe`;
+const server=createServer((req,res)=>{if(req.url?.startsWith('/latest.yml')){const sha=createHash('sha512').update(payload).digest('base64');res.end(`version: ${NEW_VERSION}\nfiles:\n  - url: ${artifact}\n    sha512: ${sha}\n    size: ${payload.length}\npath: ${artifact}\nsha512: ${sha}\n`);}else{res.setHeader('Content-Length',payload.length);res.end(payload);}});
 await new Promise<void>(done=>server.listen(Number(process.env.F28_FEED_PORT)||0,'127.0.0.1',done));const address=server.address();assert.ok(address&&typeof address==='object');const feed='http://127.0.0.1:'+address.port+'/';
 console.log(JSON.stringify({stamp,feedPort:address.port}));
 const helper=join(dir,'f28-desktop.exe');
-const env={...process.env,PATH:[join(process.env.SystemRoot!,'System32'),process.env.SystemRoot!].join(';')};
+const gitFolder=await ps('(Get-Command git -ErrorAction SilentlyContinue).Source').then(p=>p?dirname(p):'').catch(()=>'');
+const env={...process.env,PATH:[join(process.env.SystemRoot!,'System32'),process.env.SystemRoot!,...(gitFolder?[gitFolder]:[])].join(';')};
 const guard=async()=>{const now=await snapshot(),changed=Object.keys(before).filter(key=>JSON.stringify(before[key])!==JSON.stringify(now[key]));if(changed.length){changedProduction=true;assert.fail('STOP: production changed: '+changed.join(', '));}};
 
 // ---- Builds
@@ -52,16 +54,16 @@ async function copyWorktree(copy:string){
 async function build(version:Version){
  const name=names[version],saved=resolve('.cache/f28-reuse',stamp+'-'+version+'.exe');if(process.env.F28_STAMP&&await exists(saved))return saved;
  const copy=join(dir,'f28-source-'+version);await mkdir(copy);
- if(version==='0.5.0')await copyWorktree(copy);
+ if(version===NEW_VERSION)await copyWorktree(copy);
  else{const archive=join(dir,'f28-'+version+'.tar');await run('git',['archive','--format=tar','--output='+archive,sources[version]],root);await run('tar',['-xf',archive,'-C',copy]);}
  // Install exact lockfiles for the oldest source; reuse already installed current dependencies otherwise.
  if(version==='0.4.0'){await run('cmd.exe',['/c','npm ci'],copy);await run('cmd.exe',['/c','npm ci'],join(copy,'desktop'));}
  else{await cp(join(root,'node_modules'),join(copy,'node_modules'),{recursive:true});await cp(resolve('node_modules'),join(copy,'desktop/node_modules'),{recursive:true});}
  const edit=async(file:string,change:(text:string)=>string)=>{const path=join(copy,file);await writeFile(path,change(await readFile(path,'utf8')));};
  await edit('desktop/package.json',text=>{const pkg=JSON.parse(text);assert.equal(pkg.version,version,'source version');pkg.name=dataName;return JSON.stringify(pkg);});
- // The folder names: in main.ts up to 0.4.2. Since the mac support the window's is in desktop/platform.ts and the
+ // The folder names: in main.ts up to 0.4.2. Since 0.5.0 the window's is in desktop/platform.ts and the
  // service's in backend/platform.ts, which the window and the whole backend read.
- if(version==='0.5.0'){
+ if(version==='0.5.0'||version===NEW_VERSION){
   await edit('desktop/platform.ts',text=>swap(text,"'agent-world-desktop'",JSON.stringify(profileName)));
   await edit('backend/platform.ts',text=>swap(text,"'agent-world'",JSON.stringify(dataName)));
  }else await edit('desktop/main.ts',text=>{
@@ -81,7 +83,7 @@ async function build(version:Version){
  await run(process.execPath,[join(copy,'node_modules/tsx/dist/cli.mjs'),'package.ts'],join(copy,'desktop'));
  const release=join(copy,'desktop/release'),main=extractFile(join(release,'win-unpacked/resources/app.asar'),'build/main.cjs').toString();
  assert.ok(main.includes(profileName)&&!/["']agent-world(-desktop)?["']/.test(main)&&!/["']org\.agentworld\.desktop["']/.test(main),'the built app has only throwaway identities');
- if(version==='0.5.0'){
+ if(version==='0.5.0'||version===NEW_VERSION){
   const service=await readFile(join(release,'win-unpacked/resources/runtime/backend/platform.mjs'),'utf8');
   assert.ok(service.includes(dataName)&&!/["'`]agent-world["'`]/.test(service),'the built service has only the throwaway data folder');
  }
@@ -151,23 +153,46 @@ async function clean(){
 async function reset(){await clean();assert.deepEqual(await found(),{uninstall:[],links:[],run:[]},'clean start');await mkdir(parent,{recursive:true});}
 
 // ---- The user's data
-async function read(page:Page,id:string,chat?:string){
- const state=await page.evaluate(async({id,chat})=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json()),chats=chat?{list:await fetch('/api/local-chats',{headers}).then(r=>r.json()),view:await fetch('/api/local-chats/'+chat,{headers}).then(r=>r.json())}:null;return {projects:JSON.stringify(projects),goals:JSON.stringify(goals),chats,lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},{id,chat:chat??''});
+/** Default base team preset saved in 0.5.0 (matches frontend/team/logic.ts presetDraft('base')). */
+const defaultTeamOrg={
+ version:1,
+ tenants:[{
+  id:'tenant:main',name:'메인',topCoordinator:{id:'role:top',kind:'top',agent:'claude'},
+  teams:[{
+   id:'team:dev',name:'개발 팀',owns:['src','tests'],
+   coordinator:{id:'role:lead',kind:'team-coordinator',agent:'claude'},
+   members:[{id:'role:builder',kind:'worker',agent:'codex'},{id:'role:reviewer',kind:'advisor',agent:'antigravity'}],
+  }],
+ }],
+};
+async function read(page:Page,id:string,chat?:string,hasOrg=false){
+ const state=await page.evaluate(async({id,chat,hasOrg})=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const headers={Origin:origin,'x-agent-world-token':token};const projects=await fetch('/api/projects',{headers}).then(r=>r.json()),goals=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json()),chats=chat?{list:await fetch('/api/local-chats',{headers}).then(r=>r.json()),view:await fetch('/api/local-chats/'+chat,{headers}).then(r=>r.json())}:null,org=hasOrg?(await fetch('/api/projects/'+encodeURIComponent(id)+'/org',{headers}).then(r=>r.json())).org:undefined;return {projects:JSON.stringify(projects),goals:JSON.stringify(goals),chats,org,lang:localStorage.getItem('agent-world.lang'),theme:localStorage.getItem('agent-world.theme')};},{id,chat:chat??'',hasOrg});
  const window=await readFile(join(profile,'window.json'),'utf8').then(JSON.parse).catch(()=>({})) as {theme?:string};
- return {project:state.projects.includes(id),finishedRecord:state.goals.includes('goal:f28-finished'),lang:state.lang,theme:state.theme,windowTheme:window.theme??null,...(chat?{chats:state.chats}:{})};
+ return {project:state.projects.includes(id),finishedRecord:state.goals.includes('goal:f28-finished'),lang:state.lang,theme:state.theme,windowTheme:window.theme??null,...(chat?{chats:state.chats}:{}),...(hasOrg?{org:state.org}:{})};
 }
 /** A clean install of an old version with a project, a finished record, language, theme and login start; left running. */
-async function seed(version:'0.4.0'|'0.4.1'|'0.4.2'){
+async function seed(version:'0.4.0'|'0.4.1'|'0.4.2'|'0.5.0'){
  await reset();const folder=folderOf(version),name=names[version];
  await install(setupOf(version),folder);let page=await launch(folder,name);
  await app!.evaluate(({app})=>app.setLoginItemSettings({openAtLogin:true,path:process.execPath,args:['--hidden']}));
  // Create the project with the real API; credentials remain within the renderer.
  const repo=join(dir,'f28-project-'+(++seeds));await mkdir(repo);
  const project=await page.evaluate(async repo=>{const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());const response=await fetch('/api/projects',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-agent-world-token':token},body:JSON.stringify({name:'f28 project',rootCwd:repo})});if(!response.ok)throw Error('project create failed');return response.json();},repo) as {id:string};
+ const hasOrg=version==='0.5.0';
+ if(hasOrg){
+  await page.evaluate(async({id,org})=>{
+   const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());
+   const headers={Origin:origin,'Content-Type':'application/json','x-agent-world-token':token};
+   const gitRes=await fetch('/api/projects/'+encodeURIComponent(id)+'/git',{method:'POST',headers,body:JSON.stringify({action:'init'})});
+   if(!gitRes.ok)throw Error('git init failed: '+gitRes.status);
+   const orgRes=await fetch('/api/projects/'+encodeURIComponent(id)+'/org',{method:'PUT',headers,body:JSON.stringify({org,revision:null})});
+   if(!orgRes.ok)throw Error('org save failed: '+orgRes.status);
+  },{id:project.id,org:defaultTeamOrg});
+ }
  const own=join(data,'projects',createHash('sha256').update(project.id).digest('hex'),'goals');await mkdir(own,{recursive:true});
  await writeFile(join(own,'f28-finished.json'),JSON.stringify({id:'goal:f28-finished',tenant:'tenant:f28',text:'f28 finished record',check:[],base:'f28',order:1,status:'done',round:1,attempts:0,errors:[],replanned:false,answers:[],rows:[],usage:{calls:0,tokens:0,usd:0,partial:false}}));
  // A chat with a model on this PC, as the app saves one. Reading it back asks no model.
- const chat=version==='0.4.2'?randomUUID():undefined;
+ const chat=version==='0.4.2'||version==='0.5.0'?randomUUID():undefined;
  if(chat){
   await mkdir(join(data,'local-chats'),{recursive:true});
   await writeFile(join(data,'local-chats',chat+'.json'),JSON.stringify({version:1,id:chat,model:'f28-model:latest',customName:'f28 chat',lastUsedAt:'2026-01-01T00:00:00.000Z',from:0,noticeAt:null,key:null,messages:[{role:'user',text:'f28 question'},{role:'assistant',text:'f28 answer',state:'done'}]}));
@@ -175,26 +200,51 @@ async function seed(version:'0.4.0'|'0.4.1'|'0.4.2'){
  await page.evaluate(async()=>{localStorage.setItem('agent-world.lang','en');localStorage.setItem('agent-world.theme','dark');await (window as unknown as {agentWorldDesktop?:{setTheme?(value:string):Promise<void>}}).agentWorldDesktop?.setTheme?.('dark');});
  // A restart, so that the values are on disk before anything ends the app by force.
  await close();page=await launch(folder,name);
- const kept=await read(page,project.id,chat);assert.ok(kept.project&&kept.finishedRecord,'seeded');
+ const kept=await read(page,project.id,chat,hasOrg);assert.ok(kept.project&&kept.finishedRecord,'seeded');
  if(chat)assert.ok(JSON.stringify(kept.chats).includes('f28 answer'),'the old app reads the chat');
+ if(hasOrg)assert.deepEqual(kept.org,defaultTeamOrg,'default team org saved in 0.5.0');
  // 0.4.0 takes a new port, so a new web origin, at every start: it forgets language and theme by itself.
  assert.deepEqual([kept.lang,kept.theme,kept.windowTheme],version==='0.4.0'?[null,null,null]:['en','dark','dark'],'settings after a restart of the old app');
- return {page,id:project.id,chat,kept,login:version==='0.4.0'?legacy:appId};
+ return {page,id:project.id,chat,hasOrg,kept,login:version==='0.4.0'?legacy:appId};
 }
 /** The new app, started by the test: its name, version, screen title and the data of before. */
-async function newApp(id:string,kept:unknown,chat?:string){
- const page=await launch(folderOf('0.5.0'),names['0.5.0']);
- assert.equal(await app!.evaluate(({app})=>app.getName()),names['0.5.0'],'new name');
- assert.equal(await app!.evaluate(({app})=>app.getVersion()),'0.5.0');
+async function newApp(id:string,kept:unknown,chat?:string,hasOrg=false){
+ const page=await launch(folderOf(NEW_VERSION),names[NEW_VERSION]);
+ assert.equal(await app!.evaluate(({app})=>app.getName()),names[NEW_VERSION],'new name');
+ assert.equal(await app!.evaluate(({app})=>app.getVersion()),NEW_VERSION);
  assert.equal(await page.title(),PRODUCT,'window title');
- const after=await read(page,id,chat);assert.deepEqual(after,kept,'project, record, language, theme and any chat kept');
- await close();return after;
+ const after=await read(page,id,chat,hasOrg);assert.deepEqual(after,kept,'project, record, language, theme, org and any chat kept');
+ let newGoal:{status:number;accepted:boolean;stopped?:boolean;code?:string|null;error?:string|null}|undefined;
+ if(hasOrg){
+  // Check whether the kept 0.5.0 default team org accepts a new goal in 0.5.1 (stopped immediately when accepted).
+  newGoal=await page.evaluate(async id=>{
+   const origin=location.origin,{token}=await fetch('/api/bootstrap',{headers:{Origin:origin}}).then(r=>r.json());
+   const headers={Origin:origin,'Content-Type':'application/json','x-agent-world-token':token};
+   const res=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{method:'POST',headers,body:JSON.stringify({tenant:'tenant:main',text:'f28 goal check'})});
+   const body=await res.json().catch(()=>({})) as {id?:string;code?:string;error?:string};
+   if(res.status===202&&body.id){
+    const stopRes=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals/'+encodeURIComponent(body.id)+'/stop',{method:'POST',headers,body:'{}'});
+    // Wait until the goal is settled as stopped and the desktop 1s status poll observes count 0 so app.quit() does not prompt.
+    const end=Date.now()+15000;
+    while(Date.now()<end){
+     const list=await fetch('/api/projects/'+encodeURIComponent(id)+'/goals',{headers}).then(r=>r.json()) as {goals?:{id:string;status:string}[]};
+     const current=list.goals?.find(g=>g.id===body.id);
+     if(!current||['stopped','failed','done','unchecked'].includes(current.status))break;
+     await new Promise(done=>setTimeout(done,200));
+    }
+    await new Promise(done=>setTimeout(done,1500));
+    return {status:res.status,accepted:true,stopped:stopRes.ok};
+   }
+   return {status:res.status,accepted:false,code:body.code??null,error:body.error??null};
+  },id);
+ }
+ await close();return {...after,...(newGoal?{newGoal}:{})};
 }
 
 // ---- Scenarios
 /** What the user does in the old app: look for the update and download it, then let it install. */
 async function download(page:Page){
- payload=await readFile(setupOf('0.5.0'));
+ payload=await readFile(setupOf(NEW_VERSION));
  const state=await page.evaluate(async()=>{const desktop=(window as unknown as {agentWorldDesktop:{checkUpdate():Promise<unknown>;downloadUpdate():Promise<unknown>}}).agentWorldDesktop;await desktop.checkUpdate();return desktop.downloadUpdate();}) as {phase:string};
  assert.equal(state.phase,'downloaded','test feed download must complete');
 }
@@ -205,63 +255,65 @@ async function inApp(){
  const old=await seed('0.4.1');const baseline=await counts('0.4.1',old.login);
  await download(old.page);await installUpdate(old.page);
  // The test starts nothing from here: the new app has to appear by itself.
- const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf('0.5.0'))),180000);
+ const running=await wait(processes,v=>v.some(p=>same(p.path,exeOf(NEW_VERSION))),180000);
  assert.equal(await title(),PRODUCT,'the restarted app serves the new name');
  const all=await processes();assert.ok(!all.some(p=>p.path.toLowerCase().startsWith((folderOf('0.4.1')+'\\').toLowerCase())),'nothing of the old app runs');
- const after=await counts('0.5.0',old.login);
+ const after=await counts(NEW_VERSION,old.login);
  const startedWithUpdatedFlag=[...running,...all].some(p=>p.updated);
  await stopTest();const kept=await newApp(old.id,old.kept);
- return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.5.0',old.login),kept};
+ return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts(NEW_VERSION,old.login),kept};
 }
-/** The published 0.4.2 updates itself. Both have one name, so the folder, exe and shortcuts must stay the only ones. */
-async function inAppSameName(){
- const old=await seed('0.4.2');const baseline=await counts('0.4.2',old.login);
+/** A published version with the same name updates itself. Folder, exe and shortcuts must stay the only ones. */
+async function inAppSameName(from:'0.4.2'|'0.5.0'){
+ const old=await seed(from);const baseline=await counts(from,old.login);
  await download(old.page);
  const oldIds=new Set((await processes()).map(p=>p.pid));assert.ok(oldIds.size,'the old app runs');
  await installUpdate(old.page);
  // The test starts nothing from here. The exe has the old one's path, so the restart is a process that was not there
- // before, with none of the old processes left, of an install that says 0.5.0. The archive is not opened before that:
- // the installer is still replacing it.
+ // before, with none of the old processes left, of an install that says NEW_VERSION. The archive is not opened before
+ // that: the installer is still replacing it.
  const restarted=await wait(async()=>{
-  const running=await processes(),fresh=running.some(p=>same(p.path,exeOf('0.5.0')))&&running.every(p=>!oldIds.has(p.pid));
-  return {running,version:fresh?versionIn(folderOf('0.5.0')):''};
- },v=>v.version==='0.5.0',180000);
+  const running=await processes(),fresh=running.some(p=>same(p.path,exeOf(NEW_VERSION)))&&running.every(p=>!oldIds.has(p.pid));
+  return {running,version:fresh?versionIn(folderOf(NEW_VERSION)):''};
+ },v=>v.version===NEW_VERSION,180000);
  assert.equal(await title(),PRODUCT,'the restarted app serves its screen');
  const startedWithUpdatedFlag=[...restarted.running,...await processes()].some(p=>p.updated);
- const after=await counts('0.5.0',old.login);
- await stopTest();const kept=await newApp(old.id,old.kept,old.chat);
- return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts('0.5.0',old.login),kept};
+ const after=await counts(NEW_VERSION,old.login);
+ await stopTest();const kept=await newApp(old.id,old.kept,old.chat,old.hasOrg);
+ return {download:'downloaded',restartedByItself:true,startedWithUpdatedFlag,baseline,after,afterRestart:await counts(NEW_VERSION,old.login),kept};
 }
-async function hand(version:'0.4.0'|'0.4.1',running:boolean){
+async function hand(version:'0.4.0'|'0.4.1'|'0.5.0',running:boolean){
  const old=await seed(version);if(!running)await close();
  const baseline=await counts(version,old.login);
  assert.equal((await processes()).some(p=>same(p.path,exeOf(version))),running,'old app '+(running?'runs':'is closed')+' before setup');
- const dialogs=await byHand(setupOf('0.5.0'));
+ const dialogs=await byHand(setupOf(NEW_VERSION));
  if(running){await app!.close().catch(()=>{});app=undefined;}
- assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names['0.5.0'])),'the setup names the new product: '+dialogs.join(' || '));
+ assert.ok(dialogs.some(d=>d.includes('Running works will stop')&&d.includes(names[NEW_VERSION])),'the setup names the new product: '+dialogs.join(' || '));
  // The wizard has no "run the app" box (runAfterFinish: false), so nothing of the app runs when it ends.
  assert.deepEqual(await processes(),[],'nothing of either app runs after the setup');
- const kept=await newApp(old.id,old.kept);
+ const kept=await newApp(old.id,old.kept,old.chat,old.hasOrg);
  // A login entry under the old name moves to the app id when the new app has started once.
- return {dialogs,baseline,after:await counts('0.5.0',appId),kept};
+ return {dialogs,baseline,after:await counts(NEW_VERSION,appId),kept};
 }
 async function fresh(){
- await reset();const folder=folderOf('0.5.0'),name=names['0.5.0'];
- await install(setupOf('0.5.0'),folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
- const installed=await counts('0.5.0',null);await uninstall(folder);
+ await reset();const folder=folderOf(NEW_VERSION),name=names[NEW_VERSION];
+ await install(setupOf(NEW_VERSION),folder);const page=await launch(folder,name);assert.equal(await page.title(),PRODUCT);await close();
+ const installed=await counts(NEW_VERSION,null);await uninstall(folder);
  const f=await found();assert.deepEqual(f,{uninstall:[],links:[],run:[]},'uninstall leaves no entry or shortcut');
  assert.deepEqual(await readdir(folder).catch(()=>[]),[],'uninstall leaves no file');
  return {installed,uninstalled:f,dataKept:await exists(data)};
 }
 // uses: the versions a scenario installs; no other is built.
 const scenarios:[id:string,check:string,uses:Version[],run:()=>Promise<object>][]=[
- ['inapp','in-app update 0.4.1 to 0.5.0 under the new name',['0.4.1','0.5.0'],inApp],
- ['inapp42','in-app update of the published 0.4.2 to 0.5.0 under the same name',['0.4.2','0.5.0'],inAppSameName],
- ['closed','by hand, 0.4.1, app closed',['0.4.1','0.5.0'],()=>hand('0.4.1',false)],
- ['running','by hand, 0.4.1, app running',['0.4.1','0.5.0'],()=>hand('0.4.1',true)],
- ['closed40','by hand, 0.4.0, app closed',['0.4.0','0.5.0'],()=>hand('0.4.0',false)],
- ['running40','by hand, 0.4.0, app running',['0.4.0','0.5.0'],()=>hand('0.4.0',true)],
- ['fresh','fresh install, start and uninstall',['0.5.0'],fresh],
+ ['inapp','in-app update 0.4.1 to 0.5.1 under the new name',['0.4.1','0.5.1'],inApp],
+ ['inapp42','in-app update of the published 0.4.2 to 0.5.1 under the same name',['0.4.2','0.5.1'],()=>inAppSameName('0.4.2')],
+ ['inapp50','in-app update of the published 0.5.0 to 0.5.1 under the same name',['0.5.0','0.5.1'],()=>inAppSameName('0.5.0')],
+ ['closed','by hand, 0.4.1, app closed',['0.4.1','0.5.1'],()=>hand('0.4.1',false)],
+ ['running','by hand, 0.4.1, app running',['0.4.1','0.5.1'],()=>hand('0.4.1',true)],
+ ['running50','by hand, 0.5.0, app running',['0.5.0','0.5.1'],()=>hand('0.5.0',true)],
+ ['closed40','by hand, 0.4.0, app closed',['0.4.0','0.5.1'],()=>hand('0.4.0',false)],
+ ['running40','by hand, 0.4.0, app running',['0.4.0','0.5.1'],()=>hand('0.4.0',true)],
+ ['fresh','fresh install, start and uninstall',['0.5.1'],fresh],
 ];
 const reason=(error:unknown)=>{const message=(error as Error).message;return (message.startsWith('Command failed:')?'external test command failed, exit '+(error as {code?:unknown}).code:message).replaceAll(dir,'<temporary>').replaceAll(root,'<workspace>').slice(0,1500);};
 const report=(row:Record<string,unknown>)=>{results.push(row);console.log(JSON.stringify(row));};
